@@ -166,7 +166,12 @@ impl RouteOwner {
         Ok(owner)
     }
 
-    #[cfg(all(test, target_os = "linux", any(feature = "client", feature = "server")))]
+    #[cfg(all(
+        test,
+        feature = "experimental-roaming",
+        target_os = "linux",
+        any(feature = "client", feature = "server")
+    ))]
     pub(super) fn test_attach_session(&self, session: Arc<super::persistent::native::Session>) {
         self.0
             .persistent
@@ -545,7 +550,7 @@ pub(super) fn created_records(owner: &RouteOwner) -> Vec<Vec<String>> {
         .routes
         .clone()
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "experimental-roaming"))]
 pub(super) fn take_created(owner: &RouteOwner) -> Vec<Vec<String>> {
     let mut state = registry();
     let entry = state

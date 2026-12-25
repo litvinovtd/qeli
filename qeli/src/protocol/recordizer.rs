@@ -604,6 +604,16 @@ impl Reassembler {
         &mut self,
         record: &mut Vec<u8>,
     ) -> Result<bool, RecordizerError> {
+        // Large TCP batches cannot contain just one whole packet. Avoid a
+        // second clock read and header parse before the general decoder.
+        if record.len()
+            > self
+                .config
+                .max_packet_bytes
+                .saturating_add(MAGIC.len() + FRAME_HEADER_LEN)
+        {
+            return Ok(false);
+        }
         self.decode_single_whole_in_place_at(record, Instant::now())
     }
 
@@ -646,8 +656,8 @@ impl Reassembler {
 
     pub fn decode(&mut self, record: &[u8]) -> Result<Vec<Vec<u8>>, RecordizerError> {
         let mut completed = Vec::new();
-        self.decode_with_at(record, Instant::now(), |packet| {
-            completed.push(packet.to_vec());
+        self.decode_owned_with(record, |packet| {
+            completed.push(packet.into_owned());
         })?;
         Ok(completed)
     }
@@ -673,7 +683,26 @@ impl Reassembler {
         &mut self,
         record: &[u8],
         now: Instant,
-        completed: impl FnMut(&[u8]),
+        mut completed: impl FnMut(&[u8]),
+    ) -> Result<(), RecordizerError> {
+        self.decode_owned_with_at(record, now, |packet| completed(&packet))
+    }
+
+    /// Whole packets borrow the input. Forward a completed reassembly allocation
+    /// directly to an owning consumer, still only after the entire record validates.
+    pub(crate) fn decode_owned_with<'a>(
+        &mut self,
+        record: &'a [u8],
+        completed: impl FnMut(std::borrow::Cow<'a, [u8]>),
+    ) -> Result<(), RecordizerError> {
+        self.decode_owned_with_at(record, Instant::now(), completed)
+    }
+
+    fn decode_owned_with_at<'a>(
+        &mut self,
+        record: &'a [u8],
+        now: Instant,
+        completed: impl FnMut(std::borrow::Cow<'a, [u8]>),
     ) -> Result<(), RecordizerError> {
         let result = self.decode_record(record, now, completed);
         if result.is_err() {
@@ -686,11 +715,11 @@ impl Reassembler {
         result
     }
 
-    fn decode_record(
+    fn decode_record<'a>(
         &mut self,
-        record: &[u8],
+        record: &'a [u8],
         now: Instant,
-        mut completed: impl FnMut(&[u8]),
+        mut completed: impl FnMut(std::borrow::Cow<'a, [u8]>),
     ) -> Result<(), RecordizerError> {
         self.expire(now);
         if record.len() < MAGIC.len() {
@@ -701,7 +730,7 @@ impl Reassembler {
         }
         // Keep the common single-packet case allocation-free. Whole packets still borrow
         // record; completed fragments transfer their existing allocation without copying.
-        let mut first_packet: Option<std::borrow::Cow<'_, [u8]>> = None;
+        let mut first_packet: Option<std::borrow::Cow<'a, [u8]>> = None;
         let mut extra_packets = Vec::new();
         let mut defer = |packet| {
             if first_packet.is_none() {
@@ -841,7 +870,7 @@ impl Reassembler {
             return Err(RecordizerError::InvalidMetadata);
         }
         for packet in first_packet.into_iter().chain(extra_packets) {
-            completed(&packet);
+            completed(packet);
         }
         Ok(())
     }
@@ -1583,6 +1612,32 @@ mod tests {
             got.extend(rx.decode(&record).unwrap());
         }
         assert_eq!(got, vec![packet.clone(), packet]);
+    }
+
+    #[test]
+    fn owning_decoder_moves_reassembled_bytes_and_borrows_whole_packets() {
+        let mut rx = Reassembler::new(config(256));
+        let mut head = MAGIC.to_vec();
+        head.extend(frame(7, 6, 0, b"abc"));
+        assert!(rx.decode(&head).unwrap().is_empty());
+        let allocation = rx.pending[&7].bytes.as_ptr();
+        let mut record = MAGIC.to_vec();
+        record.extend(frame(7, 6, 3, b"def"));
+        record.extend(frame(8, 3, 0, b"xyz"));
+        let mut out = Vec::new();
+        rx.decode_owned_with(&record, |packet| out.push(packet))
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(matches!(out[0], std::borrow::Cow::Owned(_)));
+        assert_eq!(out[0].as_ptr(), allocation);
+        assert_eq!(out[0].as_ref(), b"abcdef");
+        assert!(matches!(out[1], std::borrow::Cow::Borrowed(_)));
+        assert_eq!(out[1].as_ref(), b"xyz");
+        drop(out);
+        record.push(0);
+        assert!(rx
+            .decode_owned_with(&record, |_| panic!("invalid suffix"))
+            .is_err());
     }
 
     #[test]

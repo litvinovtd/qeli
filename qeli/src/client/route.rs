@@ -28,7 +28,7 @@ use journal::note_created;
 use journal::recorded_undo;
 #[cfg(all(target_os = "linux", feature = "client"))]
 pub(crate) use journal::recover_stale;
-#[cfg(test)]
+#[cfg(all(test, feature = "experimental-roaming"))]
 use journal::take_created;
 pub(crate) use journal::RouteOwner;
 #[cfg(feature = "experimental-roaming")]

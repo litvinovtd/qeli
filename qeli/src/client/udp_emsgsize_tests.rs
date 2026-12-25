@@ -191,12 +191,12 @@ async fn auto_udp_emsgsize_preserves_socket_records_and_batch_prefix() {
     assert!(udp_message_too_large(&error.error));
     let mut small = [0; 32];
     assert_eq!(b.recv(&mut small).await.unwrap(), 20);
-    let mut framings = vec![
+    let framings = [
         UdpClientFraming::legacy(false, [0; 4]),
         UdpClientFraming::legacy(true, [1; 4]),
+        #[cfg(feature = "experimental-roaming")]
+        UdpClientFraming::roaming([2; 8], [2; 8]),
     ];
-    #[cfg(feature = "experimental-roaming")]
-    framings.push(UdpClientFraming::roaming([2; 8], [2; 8]));
     for framing in framings {
         for keyed in [false, true] {
             let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();

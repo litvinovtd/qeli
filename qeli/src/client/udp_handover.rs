@@ -32,7 +32,8 @@ pub(super) struct LiveCandidate {
     pub(super) epoch: u64,
     pub(super) socket: Arc<ObfsUdp>,
     receive_task: TaskHandle,
-    pub(super) udp_buffer: UdpBufferController,
+    // Keep the epoch inline. Allocate only when a candidate enters validation.
+    pub(super) udp_buffer: Box<UdpBufferController>,
 }
 
 impl LiveCandidate {
@@ -55,7 +56,7 @@ impl LiveCandidate {
             epoch,
             socket,
             receive_task,
-            udp_buffer,
+            udp_buffer: Box::new(udp_buffer),
         }
     }
 
@@ -75,7 +76,7 @@ impl LiveCandidate {
             self.attempt.prepared,
             self.socket,
             self.receive_task,
-            self.udp_buffer,
+            *self.udp_buffer,
         )
     }
 
@@ -246,6 +247,17 @@ impl UdpHandover {
         if let Some(candidate) = self.live() {
             if controller.candidate_is_current(candidate.prepared()) {
                 let awaiting_challenge = roaming.awaiting_first_challenge();
+                if candidate.receive_task.is_finished() {
+                    return self
+                        .reject_live(
+                            roaming,
+                            controller,
+                            last_rx,
+                            "UDP candidate receive pump stopped",
+                            awaiting_challenge,
+                        )
+                        .await;
+                }
                 let (reason, retry) = match roaming.retransmit_due(std::time::Instant::now()) {
                     Ok(Some(transmit)) => {
                         let Err(error) = send_udp_path_transmit(
@@ -383,7 +395,7 @@ impl UdpHandover {
             epoch,
             socket: socket.clone(),
             receive_task,
-            udp_buffer,
+            udp_buffer: Box::new(udp_buffer),
         });
         if let Err(error) =
             send_udp_path_transmit(&socket, tx.codec, tx.packet_number, &transmit).await

@@ -154,6 +154,27 @@ impl UdpEgressFraming {
         }
     }
 
+    /// Rotate the writer's spare allocation through the batch. Each completed
+    /// datagram owns its bytes across await, while the old record allocation
+    /// becomes the spare for the next datagram. The original ciphertext is
+    /// still available after the returned prefix, even if the path changes.
+    fn wrap_batch(
+        self,
+        records: &mut [Vec<u8>],
+        packet_counter: &std::sync::atomic::AtomicU32,
+        spare: &mut Vec<u8>,
+    ) -> usize {
+        if !self.uses_packet_number() {
+            return 0;
+        }
+        for record in records {
+            let number = packet_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.wrap_into(record, number, spare);
+            std::mem::swap(record, spare);
+        }
+        self.wrapper_len()
+    }
+
     fn wrap_into<'a>(
         self,
         record: &'a [u8],
@@ -174,6 +195,19 @@ impl UdpEgressFraming {
             }
         }
     }
+}
+
+/// Restrict the borrowed views to the current send. Offsets count datagrams,
+/// including when a partial send ends inside a much larger recordizer batch.
+fn udp_datagram_views<'a, 'b>(
+    records: &'a [Vec<u8>],
+    views: &'b mut [&'a [u8]; crate::transport_core::udp_batch::MAX_BATCH],
+) -> &'b [&'a [u8]] {
+    let count = records.len().min(views.len());
+    for (view, record) in views.iter_mut().zip(records) {
+        *view = record;
+    }
+    &views[..count]
 }
 
 /// Recompute the same limits used at admission, including the minimum needed
@@ -6143,9 +6177,15 @@ async fn handle_udp_auth(
                 continue;
             }
             udp_downlink.records_produced.add(payloads.len());
-            // Reuse a normal batch of ciphertext buffers. A larger fragmented
-            // batch can use temporary slots up to the recordizer's existing limit.
-            encrypted_batch.truncate(crate::transport_core::udp_batch::MAX_BATCH);
+            // One TUN batch can expand beyond MAX_BATCH on a narrow path.
+            // Keep at most one extra batch for small records, never double
+            // the retained slot count for jumbo payload budgets.
+            let reuse_limit = if active_mux_payload_budget <= 2048 {
+                2 * crate::transport_core::udp_batch::MAX_BATCH
+            } else {
+                crate::transport_core::udp_batch::MAX_BATCH
+            };
+            encrypted_batch.truncate(reuse_limit);
             let mut encrypted_count = 0;
             for payload in payloads.drain(..) {
                 if encrypted_count == encrypted_batch.len() {
@@ -6160,7 +6200,7 @@ async fn handle_udp_auth(
                     &mut padding,
                 );
                 if let Some(mux) = recordizer.as_mut() {
-                    mux.recycle_record(payload, crate::transport_core::udp_batch::MAX_BATCH);
+                    mux.recycle_record(payload, reuse_limit);
                 }
                 if !encrypted {
                     udp_downlink.encryption_rejected.add(1);
@@ -6169,14 +6209,17 @@ async fn handle_udp_auth(
                 }
                 encrypted_count += 1;
             }
-            let encrypted_records = &encrypted_batch[..encrypted_count];
+            let encrypted_records = &mut encrypted_batch[..encrypted_count];
             // Aggregate per-session DOWNLOAD throttle. The independent upload pacing task
             // applies the same limit concurrently. Limited sessions keep per-record pacing;
             // only an unlimited burst that is already queued is eligible for sendmmsg.
             let limit = writer_session
                 .bandwidth_limit_mbps
                 .load(std::sync::atomic::Ordering::Relaxed);
-            let mut batch_sent = 0usize;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let (mut batch_sent, mut batch_header) = (0usize, 0usize);
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let (batch_sent, batch_header) = (0usize, 0usize);
             #[cfg(any(target_os = "linux", target_os = "android"))]
             if limit == 0 && encrypted_records.len() > 1 {
                 // One immutable egress snapshot owns the complete batch. A concurrent roaming
@@ -6192,15 +6235,9 @@ async fn handle_udp_auth(
                     .iter()
                     .all(|record| record.len() <= writer_record_budget)
                 {
-                    let wrapped: Option<Vec<Vec<u8>>> = egress.framing.uses_packet_number().then(|| {
-                        encrypted_records.iter().map(|record| {
-                            let packet_number = writer_pn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let mut wire = Vec::with_capacity(record.len() + egress.framing.wrapper_len());
-                            egress.framing.wrap_into(record, packet_number, &mut wire);
-                            wire
-                        }).collect()
-                    });
-                    let wire_records = wrapped.as_deref().unwrap_or(encrypted_records);
+                    batch_header = egress.framing.wrap_batch(
+                        encrypted_records, &writer_pn, &mut quic_record,
+                    );
                     let mut datagrams = [&[] as &[u8]; crate::transport_core::udp_batch::MAX_BATCH];
                     // Bound mixed bursts under light load. When the writer is a full
                     // batch behind, send the already-encoded batch with fewer syscalls.
@@ -6210,19 +6247,14 @@ async fn handle_udp_auth(
                     } else {
                         datagrams.len() / 2
                     };
-                    while batch_sent < wire_records.len() {
+                    while batch_sent < encrypted_records.len() {
                         // Each datagram here is a complete record. Leave unsent records
                         // for the per-record path if PMTU changed between batch calls.
                         if writer_session.is_revoked() || !writer_egress.snapshot_is_current(&egress) {
                             break;
                         }
-                        let end = (batch_sent + datagrams.len()).min(wire_records.len());
-                        let records = &wire_records[batch_sent..end];
-                        for (dst, record) in datagrams.iter_mut().zip(records) {
-                            *dst = record;
-                        }
-                        let datagrams = &datagrams[..records.len()];
-                        let send_started=std::time::Instant::now();
+                        let datagrams = udp_datagram_views(&encrypted_records[batch_sent..], &mut datagrams);
+                        let send_started = std::time::Instant::now();
                         #[cfg(target_os = "linux")]
                         let (requested, sent) = send_udp_downlink_batch(
                             &egress, datagrams, &mut udp_send_scratch, &mut gso_block, udp_downlink, mixed_limit,
@@ -6241,7 +6273,7 @@ async fn handle_udp_auth(
                                     "UDP writer batch send to {} stopped after {}/{} records: {}",
                                     egress.peer,
                                     batch_sent,
-                                    wire_records.len(),
+                                    encrypted_records.len(),
                                     error
                                 );
                                 break;
@@ -6254,7 +6286,9 @@ async fn handle_udp_auth(
                 udp_downlink.records_sent.add(batch_sent);
             }
             for encrypted_record in &encrypted_records[batch_sent..] {
-                let data = encrypted_record.as_slice();
+                // Strip only the old batch's wrapper. Retries take their own
+                // path snapshot and may need a different wrapper or DATA_FRAG.
+                let data = &encrypted_record[batch_header..];
                     let mut retried_at_floor = false;
                     let mut budget_restarts = 0u8;
                     'budget_attempt: loop {
@@ -6274,7 +6308,7 @@ async fn handle_udp_auth(
                         if data_frag_enabled && data.len() > writer_record_budget {
                             let this_record_id = record_id;
                             record_id = record_id.wrapping_add(1);
-                            let fragments = match crate::protocol::data_frag::fragment_record(
+                            let mut fragments = match crate::protocol::data_frag::fragment_record(
                                 data,
                                 &writer_data_frag_key,
                                 this_record_id,
@@ -6320,37 +6354,17 @@ async fn handle_udp_auth(
                                 }
                                 continue 'budget_attempt;
                             }
-                            let wire_datagrams: Vec<Vec<u8>> = fragments
-                                .into_iter()
-                                .map(|fragment| {
-                                    let packet_number = if egress.framing.uses_packet_number() {
-                                        writer_pn.fetch_add(
-                                            1,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                        )
-                                    } else {
-                                        0
-                                    };
-                                    egress
-                                        .framing
-                                        .wrap_into(&fragment, packet_number, &mut quic_record)
-                                        .to_vec()
-                                })
-                                .collect();
+                            egress.framing.wrap_batch(&mut fragments, &writer_pn, &mut quic_record);
+                            let mut views = [&[] as &[u8]; crate::transport_core::udp_batch::MAX_BATCH];
                             let mut send_error = None;
                             let mut offset = 0usize;
-                            while offset < wire_datagrams.len() {
-                                let end = (offset + crate::transport_core::udp_batch::MAX_BATCH)
-                                    .min(wire_datagrams.len());
-                                let datagrams: Vec<&[u8]> = wire_datagrams[offset..end]
-                                    .iter()
-                                    .map(Vec::as_slice)
-                                    .collect();
+                            while offset < fragments.len() {
+                                let datagrams = udp_datagram_views(&fragments[offset..], &mut views);
                                 let send_started = std::time::Instant::now();
                                 let sent = egress
                                     .socket
                                     .send_batch_to(
-                                        &datagrams,
+                                        datagrams,
                                         egress.peer,
                                         &mut udp_send_scratch,
                                     )
@@ -6808,6 +6822,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn udp_writer_reuses_storage_and_keeps_unsent_ciphertext() {
+        use super::*;
+        use crate::transport_core::udp_batch::MAX_BATCH;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        for framing in [
+            UdpEgressFraming::Unmasked,
+            UdpEgressFraming::LegacyQuic([7; 4]),
+            #[cfg(feature = "experimental-roaming")]
+            UdpEgressFraming::RoamingCid([3; crate::protocol::roaming::CID_LEN]),
+        ] {
+            let mut records: Vec<_> = (0..MAX_BATCH + 5)
+                .map(|i| {
+                    let mut record = Vec::with_capacity(256);
+                    record.resize(1 + i * 5, i as u8);
+                    record
+                })
+                .collect();
+            let original = records.clone();
+            let mut spare = Vec::with_capacity(256);
+            let allocations = |records: &[Vec<u8>], spare: &[u8]| {
+                let mut pointers: Vec<_> = records.iter().map(Vec::as_ptr).collect();
+                pointers.push(spare.as_ptr());
+                pointers.sort_unstable();
+                pointers
+            };
+            let before = allocations(&records, &spare);
+            let pn = AtomicU32::new(17);
+            let header = framing.wrap_batch(&mut records, &pn, &mut spare);
+            assert_eq!(before, allocations(&records, &spare));
+            let numbered = framing.uses_packet_number();
+            assert_eq!(
+                pn.load(Ordering::Relaxed),
+                17 + if numbered { records.len() as u32 } else { 0 }
+            );
+            for (i, (record, expected)) in records.iter().zip(&original).enumerate() {
+                let mut wire = Vec::new();
+                assert_eq!(
+                    record.as_slice(),
+                    framing.wrap_into(expected, 17 + i as u32, &mut wire)
+                );
+            }
+            // Partial send, then a short final batch. Stale views must stay hidden.
+            let mut views = [&[] as &[u8]; MAX_BATCH];
+            for sent in [0, 3, MAX_BATCH, records.len()] {
+                let batch = udp_datagram_views(&records[sent..], &mut views);
+                let len = (records.len() - sent).min(MAX_BATCH);
+                assert_eq!(batch.len(), len);
+                for (wire, expected) in batch.iter().zip(&original[sent..]) {
+                    assert_eq!(&wire[header..], expected.as_slice());
+                }
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn segmented_quic_downlink_preserves_complete_wire_datagrams() {
@@ -6834,13 +6904,17 @@ mod tests {
                 datagram
             })
             .collect();
-        let datagrams: Vec<_> = wire.iter().map(Vec::as_slice).collect();
+        let mut records: Vec<_> = (0..4).map(|i| vec![i; 100]).collect();
+        let pn = std::sync::atomic::AtomicU32::new(0);
+        framing.wrap_batch(&mut records, &pn, &mut Vec::new());
+        let mut views = [&[] as &[u8]; MAX_BATCH];
+        let datagrams = udp_datagram_views(&records, &mut views);
         let mut scratch = BatchScratch::new(MAX_BATCH);
         let metrics = crate::server::tun_metrics::TunMetrics::default();
         let mut disabled_epoch = None;
         let (requested, sent) = send_udp_downlink_batch(
             &egress,
-            &datagrams,
+            datagrams,
             &mut scratch,
             &mut disabled_epoch,
             &metrics.udp_downlink,

@@ -768,6 +768,25 @@ not an entire record. After Disconnected, remaining packets in the record are
 no longer processed and are outside this counter. Empty, management, unsupported
 packets and decode errors are also outside the handoff measurement.
 
+Linux status also reports `stats.tcp_downlink_pool` for TCP MUX. After the
+first slot refusal the client keeps the unsent suffix in order, releases
+the input slot and retries. If necessary it waits for a slot with a shared
+2 ms deadline for the suffix. Once the deadline passes or shutdown is
+requested, remaining packets can still use immediately available slots.
+Control frames continue to be processed in order.
+
+- `initial_misses` counts data packets whose first slot request failed.
+- `recovered` counts those that subsequently acquired a slot, including
+  immediate retries. A later TUN queue failure is tracked separately.
+- `waits` counts completed wait attempts including timeouts and cancellations.
+  `wait_us` sums their elapsed time in microseconds.
+- `timeouts` counts suffixes that ran out of wait budget. `cancelled_waits`
+  counts waits interrupted by stream shutdown.
+
+Only packets still missing a slot contribute to `tcp_downlink_drops.pool_exhausted`.
+These cumulative counters are sampled independently and may differ briefly
+during a transfer.
+
 After buffer acquisition, rx_packets/rx_bytes increase before enqueue; growth
 does not establish device delivery. Mux pool refusal does not increase them.
 Uplink/downlink counters are independent and reset with a fresh runtime generation;

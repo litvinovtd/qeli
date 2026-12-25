@@ -3563,6 +3563,7 @@ async fn run_stream<R, W>(
                 )
                 .expect("validated TCP recordizer configuration")
             });
+            let mut mux_packets = Vec::new();
             let mut mux_rx =
                 recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
             'reader: loop {
@@ -3611,21 +3612,28 @@ async fn run_stream<R, W>(
                                     if plaintext.is_empty() {
                                         continue;
                                     }
-                                    let packets = match reassembler.decode(&plaintext) {
-                                        Ok(packets) => packets,
+                                    // A complete single packet keeps its original pool permit. Multi-packet
+                                    // records must release the input before any asynchronous forwarding.
+                                    match reassembler.decode_single_whole_in_place(plaintext.as_vec_mut()) {
+                                        Ok(true) => mux_packets.push(ServerTunPacket::Pooled(plaintext)),
+                                        Ok(false) => {
+                                            let result = reassembler.decode_owned_with(&plaintext, |packet| {
+                                                mux_packets.push(ServerTunPacket::Fragment(packet.into_owned()));
+                                            });
+                                            drop(plaintext);
+                                            if let Err(error) = result {
+                                                log::debug!("recordizer decode error from {}: {}", addr_r, error);
+                                                continue;
+                                            }
+                                        }
                                         Err(error) => {
-                                            log::debug!(
-                                                "recordizer decode error from {}: {}",
-                                                addr_r,
-                                                error
-                                            );
+                                            log::debug!("recordizer decode error from {}: {}", addr_r, error);
                                             continue;
                                         }
-                                    };
-                                    drop(plaintext);
-                                    for packet in packets {
+                                    }
+                                    for packet in mux_packets.drain(..) {
                                         if !forward_server_uplink_packet(
-                                            ServerTunPacket::Fragment(packet),
+                                            packet,
                                             #[cfg(feature = "experimental-peer-control")]
                                             addr_r,
                                             &profile_r,
@@ -3638,6 +3646,10 @@ async fn run_stream<R, W>(
                                         {
                                             break 'reader;
                                         }
+                                    }
+                                    // Do not retain an unusually large descriptor array for the session.
+                                    if mux_packets.capacity() > 64 {
+                                        mux_packets = Vec::new();
                                     }
                                     continue;
                                 }

@@ -147,6 +147,7 @@ use crate::transport_core::network::is_full_tunnel;
 use crate::transport_core::network::{build_network_plan, server_push_log_lines, HandshakeNetwork};
 #[cfg(feature = "experimental-roaming")]
 use crate::transport_core::path::PathCommandFailure;
+#[cfg(feature = "experimental-roaming")]
 use crate::transport_core::path::PreparedPathCandidate;
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 use crate::transport_core::path::{PathCommand, PathCommandAction, PathCommandOutcome};
@@ -277,6 +278,7 @@ impl LiveUdpMtuProbe {
         self.remember_path_mtu(socket.observed_path_mtu())
     }
 
+    #[cfg(any(test, feature = "experimental-roaming"))]
     fn reset_after_handover(&mut self, path_changed: bool) {
         self.pmtu_policy.log_event(format_args!(
             "direction=uplink event=handover path_changed={path_changed} evidence_reset={path_changed} path_epoch={} budget_revision={}",
@@ -2376,6 +2378,7 @@ impl ClientStatusReporter {
                 "udp_recordizer_reassembly": udp.recordizer,
                 "tcp_uplink_drops": counters.tcp_uplink.snapshot(),
                 "tcp_downlink_drops": counters.tcp_downlink.snapshot(),
+                "tcp_downlink_pool": counters.tcp_downlink.pool.snapshot(),
                 "tcp_carriers": serde_json::from_slice::<serde_json::Value>(
                     &counters.tcp_carriers.diagnostics_json()).ok(),
             },
@@ -4883,6 +4886,13 @@ fn split_tracked_tcp<S: crate::protocol::obfs::SplitStream>(
 struct ClientStreamSender {
     logical_slot_id: u32,
     sender: mpsc::Sender<QueuedUplink>,
+    #[cfg_attr(
+        not(feature = "experimental-roaming"),
+        expect(
+            dead_code,
+            reason = "The TCP writer exits when all control senders are dropped"
+        )
+    )]
     terminal_sender: mpsc::Sender<ClientTerminalControl>,
     metrics: Option<Arc<CarrierMetrics>>,
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
@@ -5770,13 +5780,14 @@ struct ClientManagementRx<'a> {
     terminal_sender: &'a mpsc::Sender<ClientTerminalControl>,
 }
 
-fn deliver_client_tcp_plaintext(
-    record: PooledBuffer,
+async fn deliver_client_tcp_plaintext(
+    mut record: PooledBuffer,
     mux: &mut Option<crate::protocol::recordizer::Reassembler>,
     tun: &TunWriter,
     family_mode: crate::transport_core::NetworkFamilyMode,
     management: ClientManagementRx<'_>,
     metrics: ClientTcpRxMetrics<'_>,
+    stop: &tokio::sync::watch::Receiver<bool>,
 ) -> bool {
     metrics
         .last_rx
@@ -5797,110 +5808,37 @@ fn deliver_client_tcp_plaintext(
     // Terminal management bypasses the recordizer's morphology queue. Consume that direct,
     // authenticated record before asking the mux decoder to interpret it as PACKET_MUX_V1.
     // Recordized NOTICE/legacy management is still handled inside the decoded packet loop.
-    #[cfg(all(
-        feature = "experimental-peer-client",
-        any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "ios"
-        )
-    ))]
-    if receive_peer_control(management.peer_consent, record.as_ref()) {
-        return true;
-    }
-    if consume_authenticated_management(
-        record.as_ref(),
-        management.negotiated,
-        management.reassembler,
-        management.sender,
-        Some(management.terminal_sender),
-    )
-    .consumed
-    {
-        return true;
-    }
-
-    if let Some(mux) = mux.as_mut() {
-        let packets = match mux.decode(record.as_ref()) {
-            Ok(packets) => packets,
-            Err(error) => {
-                log::debug!("TCP recordizer decode error: {error}");
-                return true;
-            }
-        };
-        drop(record);
-        for bytes in packets {
-            #[cfg(all(
-                feature = "experimental-peer-client",
-                any(
-                    target_os = "linux",
-                    target_os = "android",
-                    target_os = "windows",
-                    target_os = "macos",
-                    target_os = "ios"
-                )
-            ))]
-            if receive_peer_control(management.peer_consent, &bytes) {
-                continue;
-            }
-            if consume_authenticated_management(
-                &bytes,
-                management.negotiated,
-                management.reassembler,
-                management.sender,
-                Some(management.terminal_sender),
+    let is_control = |bytes: &[u8]| {
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
             )
-            .consumed
-            {
-                continue;
-            }
-            if !is_supported_inner_packet(&bytes, family_mode) {
-                *metrics.unsupported_drops = metrics.unsupported_drops.saturating_add(1);
-                if metrics.unsupported_drops.is_power_of_two() {
-                    log::debug!(
-                        "TCP client dropped invalid or non-negotiated-family downlink packet (total {})",
-                        metrics.unsupported_drops
-                    );
-                }
-                continue;
-            }
-            let Some(mut packet) = tun.try_acquire() else {
-                metrics
-                    .runtime
-                    .tcp_downlink
-                    .note(DownlinkDrop::PoolExhausted);
-                continue;
-            };
-            packet.as_vec_mut().extend_from_slice(&bytes);
-            metrics
-                .total_rx
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            metrics.runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
-            metrics
-                .runtime
-                .rx_bytes
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            trace::record(trace::Dir::Rx, "client.tcp", bytes.len(), 0);
-            match tun.try_send(packet) {
-                Ok(()) => {}
-                Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                    metrics.runtime.tcp_downlink.note(DownlinkDrop::QueueFull);
-                }
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                    metrics
-                        .runtime
-                        .tcp_downlink
-                        .note(DownlinkDrop::Disconnected);
-                    return false;
-                }
-            }
+        ))]
+        if receive_peer_control(management.peer_consent, bytes) {
+            return true;
         }
+        consume_authenticated_management(
+            bytes,
+            management.negotiated,
+            management.reassembler,
+            management.sender,
+            Some(management.terminal_sender),
+        )
+        .consumed
+    };
+    if is_control(&record) {
         return true;
     }
 
-    if !is_supported_inner_packet(record.as_ref(), family_mode) {
+    let mut supported = |bytes: &[u8]| {
+        if is_supported_inner_packet(bytes, family_mode) {
+            return true;
+        }
         *metrics.unsupported_drops = metrics.unsupported_drops.saturating_add(1);
         if metrics.unsupported_drops.is_power_of_two() {
             log::debug!(
@@ -5908,31 +5846,153 @@ fn deliver_client_tcp_plaintext(
                 metrics.unsupported_drops
             );
         }
+        false
+    };
+    let send = |packet: PooledBuffer| {
+        let len = packet.len();
+        metrics.total_rx.fetch_add(len as u64, Ordering::Relaxed);
+        metrics.runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .runtime
+            .rx_bytes
+            .fetch_add(len as u64, Ordering::Relaxed);
+        trace::record(trace::Dir::Rx, "client.tcp", len, 0);
+        match tun.try_send(packet) {
+            Ok(()) => true,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                metrics.runtime.tcp_downlink.note(DownlinkDrop::QueueFull);
+                true
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                metrics
+                    .runtime
+                    .tcp_downlink
+                    .note(DownlinkDrop::Disconnected);
+                false
+            }
+        }
+    };
+    let Some(mux) = mux.as_mut() else {
+        return !supported(&record) || send(record);
+    };
+    match mux.decode_single_whole_in_place(record.as_vec_mut()) {
+        Ok(true) => return is_control(&record) || !supported(&record) || send(record),
+        Ok(false) => {}
+        Err(error) => {
+            log::debug!("TCP recordizer decode error: {error}");
+            return true;
+        }
+    }
+
+    // decode_with validates the complete envelope before exposing its first packet.
+    // The TCP reader and TUN writer share a pool. If it fills, keep only the
+    // undelivered suffix, release the input slot, then retry in wire order.
+    let mut deferred = Vec::new();
+    let mut keep_reading = true;
+    if let Err(error) = mux.decode_with(&record, |bytes| {
+        if !keep_reading {
+            return;
+        }
+        if !deferred.is_empty() {
+            deferred.push(bytes.to_vec());
+            return;
+        }
+        if is_control(bytes) || !supported(bytes) {
+            return;
+        }
+        if let Some(mut packet) = tun.try_acquire() {
+            packet.as_vec_mut().extend_from_slice(bytes);
+            keep_reading = send(packet);
+        } else {
+            deferred.push(bytes.to_vec());
+        }
+    }) {
+        log::debug!("TCP recordizer decode error: {error}");
         return true;
     }
-    metrics
-        .total_rx
-        .fetch_add(record.len() as u64, Ordering::Relaxed);
-    metrics.runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
-    metrics
-        .runtime
-        .rx_bytes
-        .fetch_add(record.len() as u64, Ordering::Relaxed);
-    trace::record(trace::Dir::Rx, "client.tcp", record.len(), 0);
-    match tun.try_send(record) {
-        Ok(()) => true,
-        Err(std::sync::mpsc::TrySendError::Full(_)) => {
-            metrics.runtime.tcp_downlink.note(DownlinkDrop::QueueFull);
-            true
+    drop(record);
+    if deferred.is_empty() {
+        return keep_reading;
+    }
+    deliver_deferred_tcp_packets(
+        deferred,
+        tun,
+        stop,
+        metrics.runtime,
+        |bytes| !is_control(bytes) && supported(bytes),
+        send,
+    )
+    .await
+}
+
+// Bound the entire suffix, including Reality-TLS where queued input records may
+// themselves hold pool permits. Never wait with the decoded input slot held.
+const TCP_DOWNLINK_WAIT: Duration = Duration::from_millis(2);
+
+#[cold]
+async fn deliver_deferred_tcp_packets(
+    deferred: Vec<Vec<u8>>,
+    tun: &TunWriter,
+    stop: &tokio::sync::watch::Receiver<bool>,
+    runtime: &RuntimeCounters,
+    mut accept: impl FnMut(&[u8]) -> bool,
+    send: impl Fn(PooledBuffer) -> bool,
+) -> bool {
+    use tokio::time::{timeout_at, Instant};
+
+    let pressure = &runtime.tcp_downlink.pool;
+    let mut deadline = None;
+    let mut wait_done = false;
+    for (index, bytes) in deferred.into_iter().enumerate() {
+        // Only the first packet was checked and refused during decode.
+        if index != 0 && !accept(&bytes) {
+            continue;
         }
-        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-            metrics
-                .runtime
-                .tcp_downlink
-                .note(DownlinkDrop::Disconnected);
-            false
+        let mut slot = tun.try_acquire();
+        let missed = index == 0 || slot.is_none();
+        if missed {
+            pressure.miss();
+        }
+        if slot.is_none() && !wait_done {
+            let start = Instant::now();
+            let until = *deadline.get_or_insert(start + TCP_DOWNLINK_WAIT);
+            if start >= until {
+                pressure.timeout();
+                wait_done = true;
+            } else {
+                // A separate receiver preserves the reader's stop notification.
+                // On shutdown, drain already received control records without waiting.
+                let mut cancel = stop.clone();
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|stopped| *stopped) => {
+                        pressure.cancel();
+                        wait_done = true;
+                    }
+                    result = timeout_at(until, tun.acquire()) => match result {
+                        Ok(buffer) => slot = buffer,
+                        Err(_) => {
+                            pressure.timeout();
+                            wait_done = true;
+                        }
+                    },
+                }
+                pressure.waited(start.elapsed());
+            }
+        }
+        let Some(mut packet) = slot else {
+            runtime.tcp_downlink.note(DownlinkDrop::PoolExhausted);
+            continue;
+        };
+        if missed {
+            pressure.recover();
+        }
+        packet.as_vec_mut().extend_from_slice(&bytes);
+        if !send(packet) {
+            return false;
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -5947,7 +6007,7 @@ mod tcp_downlink_tests {
         bytes
     }
 
-    fn deliver(
+    async fn deliver(
         bytes: &[u8],
         muxed: bool,
         tun: &TunWriter,
@@ -5957,7 +6017,7 @@ mod tcp_downlink_tests {
         let runtime =
             RuntimeConfig::from_config(&crate::config::RecordizerConfig::default(), 512, 128)
                 .unwrap();
-        let mut mux = muxed.then(|| Reassembler::new(runtime.clone()));
+        let mux = muxed.then(|| Reassembler::new(runtime.clone()));
         let payload = if muxed {
             let mut encoder = Recordizer::new(runtime);
             let mut ready = encoder.push(bytes, std::time::Instant::now()).unwrap();
@@ -5967,14 +6027,25 @@ mod tcp_downlink_tests {
         } else {
             bytes.to_vec()
         };
+        deliver_record(&payload, mux, tun, records, counters).await
+    }
+
+    async fn deliver_record(
+        payload: &[u8],
+        mut mux: Option<Reassembler>,
+        tun: &TunWriter,
+        records: &BufferPool,
+        counters: &RuntimeCounters,
+    ) -> bool {
         let mut record = records.try_acquire().unwrap();
-        record.as_vec_mut().extend_from_slice(&payload);
+        record.as_vec_mut().extend_from_slice(payload);
         let reassembler = std::sync::Mutex::new(crate::protocol::control_v2::Reassembler::new());
         let (sender, _) = tokio::sync::watch::channel(None);
         let (terminal_sender, _) = mpsc::channel(1);
         let last_rx = AtomicU64::new(0);
         let total_rx = AtomicU64::new(0);
         let mut unsupported = 0;
+        let (_shutdown, stop) = tokio::sync::watch::channel(false);
         deliver_client_tcp_plaintext(
             record,
             &mut mux,
@@ -6006,19 +6077,21 @@ mod tcp_downlink_tests {
                 runtime: counters,
                 unsupported_drops: &mut unsupported,
             },
+            &stop,
         )
+        .await
     }
 
-    #[test]
-    fn raw_and_mux_full_queue_count_once_continue_and_return_buffers() {
+    #[tokio::test(start_paused = true)]
+    async fn raw_and_mux_full_queue_count_once_continue_and_return_buffers() {
         for muxed in [false, true] {
             let pool = BufferPool::new(2, 512).unwrap();
             let records = BufferPool::new(2, 512).unwrap();
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
             let tun = TunWriter::from_parts(sender, pool.clone());
             let counters = RuntimeCounters::default();
-            assert!(deliver(&packet(), muxed, &tun, &records, &counters));
-            assert!(deliver(&packet(), muxed, &tun, &records, &counters));
+            assert!(deliver(&packet(), muxed, &tun, &records, &counters).await);
+            assert!(deliver(&packet(), muxed, &tun, &records, &counters).await);
             assert_eq!(
                 (
                     counters.tcp_downlink.snapshot().total,
@@ -6042,8 +6115,8 @@ mod tcp_downlink_tests {
         }
     }
 
-    #[test]
-    fn raw_and_mux_disconnected_queue_count_once_stop_and_return_buffers() {
+    #[tokio::test(start_paused = true)]
+    async fn raw_and_mux_disconnected_queue_count_once_stop_and_return_buffers() {
         for muxed in [false, true] {
             let pool = BufferPool::new(1, 512).unwrap();
             let records = BufferPool::new(1, 512).unwrap();
@@ -6051,7 +6124,7 @@ mod tcp_downlink_tests {
             drop(receiver);
             let tun = TunWriter::from_parts(sender, pool.clone());
             let counters = RuntimeCounters::default();
-            assert!(!deliver(&packet(), muxed, &tun, &records, &counters));
+            assert!(!deliver(&packet(), muxed, &tun, &records, &counters).await);
             assert_eq!(
                 (
                     counters.tcp_downlink.snapshot().total,
@@ -6064,15 +6137,203 @@ mod tcp_downlink_tests {
         }
     }
 
-    #[test]
-    fn mux_pool_refusal_counts_one_packet_then_recovers_without_rx_overcount() {
+    async fn deliver_batch(
+        payloads: &[&[u8]],
+        malformed: bool,
+        tun: &TunWriter,
+        records: &BufferPool,
+        counters: &RuntimeCounters,
+    ) -> bool {
+        let runtime =
+            RuntimeConfig::from_config(&crate::config::RecordizerConfig::default(), 512, 128)
+                .unwrap();
+        let mut encoder = Recordizer::new(runtime.clone());
+        for packet in payloads {
+            assert!(encoder
+                .push(packet, std::time::Instant::now())
+                .unwrap()
+                .is_empty());
+        }
+        let mut payload = encoder.flush().unwrap();
+        if malformed {
+            payload.push(0);
+        }
+        deliver_record(
+            &payload,
+            Some(Reassembler::new(runtime)),
+            tun,
+            records,
+            counters,
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_single_hands_off_the_input_slot_without_a_second_permit() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        assert!(deliver(&packet(), true, &tun, &pool, &counters).await);
+        assert!(pool.try_acquire().is_none());
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), packet());
+        assert!(pool.try_acquire().is_some());
+        assert_eq!(counters.tcp_downlink.snapshot().total, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_shared_pool_retries_only_the_unsent_suffix_in_order() {
+        let pool = BufferPool::new(2, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let first = packet();
+        let mut second = first.clone();
+        second[8] = 42;
+        assert!(
+            deliver_batch(
+                &[&first, &second, &[0], &first],
+                false,
+                &tun,
+                &pool,
+                &counters
+            )
+            .await
+        );
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), first);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), second);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 2);
+        assert_eq!(counters.tcp_downlink.snapshot().pool_exhausted, 1);
+        assert!(deliver_batch(&[&first, &second], false, &tun, &pool, &counters).await);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), first);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), second);
+        assert_eq!(counters.tcp_downlink.snapshot().total, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_wait_reuses_writer_slot_and_preserves_order() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let first = packet();
+        let mut second = first.clone();
+        second[8] = 77;
+        let batch = [&first[..], &second[..]];
+        let (ok, ()) = tokio::join!(
+            biased;
+            deliver_batch(&batch, false, &tun, &pool, &counters),
+            async {
+                let one = receiver.try_recv().unwrap();
+                assert_eq!(one.as_ref(), first);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                drop(one);
+            }
+        );
+        assert!(ok);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), second);
+        assert!(pool.try_acquire().is_some());
+        let stats = counters.tcp_downlink.pool.snapshot();
+        assert_eq!(
+            (stats.initial_misses, stats.recovered, stats.waits),
+            (2, 2, 1)
+        );
+        assert_eq!(
+            (stats.wait_us, stats.timeouts, stats.cancelled_waits),
+            (1000, 0, 0)
+        );
+        assert_eq!(counters.tcp_downlink.snapshot().total, 0);
+        assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_wait_deadline_is_shared_by_the_whole_suffix() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let ip = packet();
+        let batch = [&ip[..]; 4];
+        let start = tokio::time::Instant::now();
+        let (ok, ()) = tokio::join!(
+            biased;
+            deliver_batch(&batch, false, &tun, &pool, &counters),
+            async {
+                let one = receiver.try_recv().unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                drop(one);
+            }
+        );
+        assert!(ok);
+        assert_eq!(start.elapsed(), TCP_DOWNLINK_WAIT);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), ip);
+        let stats = counters.tcp_downlink.pool.snapshot();
+        assert_eq!((stats.initial_misses, stats.recovered), (4, 2));
+        assert_eq!((stats.waits, stats.timeouts, stats.wait_us), (2, 1, 2000));
+        assert_eq!(counters.tcp_downlink.snapshot().pool_exhausted, 2);
+        assert!(pool.try_acquire().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_stop_interrupts_wait_but_still_checks_later_frames() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let held = pool.try_acquire().unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let (shutdown, stop) = tokio::sync::watch::channel(false);
+        let mut checked = Vec::new();
+        let start = tokio::time::Instant::now();
+        let (ok, ()) = tokio::join!(
+            biased;
+            deliver_deferred_tcp_packets(
+                vec![packet(), vec![7], vec![8]],
+                &tun,
+                &stop,
+                &counters,
+                |bytes| {
+                    checked.push(bytes[0]);
+                    false
+                },
+                |_| panic!("no slot available"),
+            ),
+            async { shutdown.send(true).unwrap() }
+        );
+        assert!(ok && stop.has_changed().unwrap());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(checked, [7, 8]);
+        let stats = counters.tcp_downlink.pool.snapshot();
+        assert_eq!(
+            (stats.waits, stats.cancelled_waits, stats.timeouts),
+            (1, 1, 0)
+        );
+        assert_eq!(counters.tcp_downlink.snapshot().pool_exhausted, 1);
+        drop(held);
+        assert!(pool.try_acquire().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_bad_tail_does_not_forward_a_valid_prefix() {
+        let pool = BufferPool::new(2, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        assert!(deliver_batch(&[&packet(), &packet()], true, &tun, &pool, &counters).await);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 0);
+        assert_eq!(counters.tcp_downlink.snapshot().total, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_pool_refusal_counts_one_packet_then_recovers_without_rx_overcount() {
         let pool = BufferPool::new(1, 512).unwrap();
         let records = BufferPool::new(1, 512).unwrap();
         let held = pool.try_acquire().unwrap();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let tun = TunWriter::from_parts(sender, pool.clone());
         let counters = RuntimeCounters::default();
-        assert!(deliver(&packet(), true, &tun, &records, &counters));
+        assert!(deliver_batch(&[&packet(), &[0]], false, &tun, &records, &counters).await);
         assert_eq!(
             (
                 counters.tcp_downlink.snapshot().total,
@@ -6084,22 +6345,22 @@ mod tcp_downlink_tests {
         assert!(receiver.try_recv().is_err());
         assert!(records.try_acquire().is_some());
         drop(held);
-        assert!(deliver(&packet(), true, &tun, &records, &counters));
+        assert!(deliver_batch(&[&packet(), &[0]], false, &tun, &records, &counters).await);
         assert_eq!(receiver.try_recv().unwrap().as_ref(), packet());
         assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 1);
         assert_eq!(counters.tcp_downlink.snapshot().total, 1);
     }
 
-    #[test]
-    fn empty_and_unsupported_plaintext_are_not_tun_handoff_losses() {
+    #[tokio::test(start_paused = true)]
+    async fn empty_and_unsupported_plaintext_are_not_tun_handoff_losses() {
         let pool = BufferPool::new(1, 512).unwrap();
         let records = BufferPool::new(1, 512).unwrap();
         let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
         let tun = TunWriter::from_parts(sender, pool.clone());
         let counters = RuntimeCounters::default();
-        assert!(deliver(&[], false, &tun, &records, &counters));
+        assert!(deliver(&[], false, &tun, &records, &counters).await);
         for muxed in [false, true] {
-            assert!(deliver(&[0], muxed, &tun, &records, &counters));
+            assert!(deliver(&[0], muxed, &tun, &records, &counters).await);
         }
         assert_eq!(counters.tcp_downlink.snapshot().total, 0);
         assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 0);
@@ -6377,12 +6638,11 @@ where
             let inner_peer_consent = peer_consent.clone();
             let inner_management_tx = management_tx.clone();
             let inner_management_terminal_tx = management_terminal_tx.clone();
-            // Stage B: inner ChaCha decrypt → TUN. Ends when the reader drops
-            // `rec_tx`. Never blocks (the TUN send is drop-on-full), so it always
             #[cfg(feature = "experimental-roaming")]
             let inner_slot_probe = cfg.slot_probe.clone();
-            // drains the FIFO — the reader's backpressure send can therefore
-            // always make progress (no deadlock).
+            // Stage B drains records in order. Even if the input FIFO holds
+            // all other slots, each suffix has a bounded, cancellable wait.
+            let inner_stop = stream_stop_rx.clone();
             tasks.spawn(async move {
                 let mut unsupported_downlink_drops = 0u64;
                 while let Some(mut record) = rec_rx.recv().await {
@@ -6419,7 +6679,10 @@ where
                                     runtime: &inner_runtime,
                                     unsupported_drops: &mut unsupported_downlink_drops,
                                 },
-                            ) {
+                                &inner_stop,
+                            )
+                            .await
+                            {
                                 break;
                             }
                         }
@@ -6483,7 +6746,8 @@ where
                                                 runtime: &runtime,
                                                 unsupported_drops: &mut unsupported_downlink_drops,
                                             },
-                                        ) {
+                                            &stream_stop_rx,
+                                        ).await {
                                             break;
                                         }
                                     }
@@ -8030,6 +8294,7 @@ where
                     next_recovery_attempt = tokio::time::Instant::now() + tcp_ack_recovery::RETRY_INTERVAL;
                 }
                 let attempt = async {
+                    #[cfg(feature = "experimental-roaming")]
                     let timeout = Duration::from_secs(cfg_m.server.connection_timeout_secs.max(1));
                     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
                     if let Some(ticket) = &recovery {
@@ -11817,6 +12082,25 @@ impl std::ops::Deref for ClientUdpReceivedDatagram {
     }
 }
 
+// A connected UDP socket can report an asynchronous error for a previous send.
+// Give an isolated error a chance to clear, but bound retries for a broken path.
+fn udp_receive_retry_delay(kind: std::io::ErrorKind, retries: u8) -> Option<Duration> {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::TimedOut
+            if retries < 2 =>
+        {
+            Some(Duration::from_millis(10 << retries))
+        }
+        _ => None,
+    }
+}
+
 /// Start one socket-owned receive pump with its own bounded recycler. A roaming candidate can run
 /// this before commit without borrowing the active path's pool; after commit the actor may retain
 /// this handle and abort the old one, while every queued datagram remains ordinary pooled storage.
@@ -11852,6 +12136,7 @@ fn spawn_client_udp_receive_pump(
         );
         let mut slots: Vec<bytes::BytesMut> =
             Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
+        let mut retries = 0;
         loop {
             // Wait only for the FIRST buffer. Taking whatever else the recycler already holds
             // keeps the batch opportunistic: it is never padded out by waiting, so batching
@@ -11873,7 +12158,11 @@ fn spawn_client_udp_receive_pump(
             }
 
             let received = match socket.recv_batch(&mut slots, None, &mut scratch).await {
-                Ok(received) => received,
+                Ok(received) => {
+                    retries = 0;
+                    received
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if udp_message_too_large(&error) => {
                     // A connected socket also receives asynchronous ICMP PMTU
                     // errors for outgoing probes. This is not receive EOF.
@@ -11885,7 +12174,13 @@ fn spawn_client_udp_receive_pump(
                     continue;
                 }
                 Err(error) => {
-                    log::debug!("UDP receive pump stopped: {error}");
+                    if let Some(delay) = udp_receive_retry_delay(error.kind(), retries) {
+                        retries += 1;
+                        log::debug!("UDP receive error at epoch {path_epoch}, retry {retries}: {error}");
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    log::warn!("UDP receive pump stopped at epoch {path_epoch}: {error}");
                     return;
                 }
             };
@@ -13643,6 +13938,25 @@ pub(crate) async fn run_udp_tunnel(
 
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
+                // The shared data channel still has producers after a pump exits.
+                // Check only the current handle, off the per-datagram path.
+                if udp_receive_task.is_finished() {
+                    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+                    if udp_handover_enabled {
+                        let roaming = udp_roaming.as_ref().expect("enabled UDP handover retains roaming state");
+                        let controller = path_controller.as_deref().expect("enabled UDP handover retains path controller");
+                        if same_network_nat_recovery.recovery_pending(roaming.active_epoch(), std::time::Instant::now())
+                            || begin_udp_carrier_failure_recovery(
+                                &mut same_network_nat_recovery, roaming, controller,
+                                handover.has_pending_path(controller), "receive pump stopped",
+                            )
+                        {
+                            continue 'udp;
+                        }
+                    }
+                    result = Err(anyhow::anyhow!("UDP active receive pump stopped"));
+                    break 'udp;
+                }
                 #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                 for _ in 0..UDP_PEER_CONTROL_BUDGET {
                     // Bound work per tick without sharing one slow slot among
@@ -16523,6 +16837,50 @@ mod udp_task_shutdown_tests {
         assert!(packets.iter().all(|packet| packet.path_epoch == epoch));
     }
 
+    #[test]
+    fn udp_receive_retries_are_bounded_and_only_for_transient_errors() {
+        use std::io::ErrorKind;
+        assert_eq!(
+            udp_receive_retry_delay(ErrorKind::ConnectionRefused, 0),
+            Some(Duration::from_millis(10))
+        );
+        assert_eq!(
+            udp_receive_retry_delay(ErrorKind::ConnectionReset, 1),
+            Some(Duration::from_millis(20))
+        );
+        assert_eq!(
+            udp_receive_retry_delay(ErrorKind::ConnectionRefused, 2),
+            None
+        );
+        assert_eq!(udp_receive_retry_delay(ErrorKind::InvalidInput, 0), None);
+    }
+
+    #[tokio::test]
+    async fn stopped_receive_is_visible_while_another_path_keeps_the_queue_open() {
+        let mut tasks = crate::transport_core::tasks::TaskGroup::default();
+        let (socket, peer) = socket_pair().await;
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut active = spawn_client_udp_receive_pump(
+            socket,
+            0,
+            tx.clone(),
+            &tasks.spawner(),
+            test_receive_queue(),
+        );
+        peer.send(b"live").await.unwrap();
+        receive_epoch(&mut rx, 0).await;
+        assert!(!active.is_finished());
+        tasks.finish().await;
+        assert!(active.is_finished());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        active.finish().await;
+        drop(tx);
+        assert!(rx.recv().await.is_none());
+    }
+
     #[tokio::test]
     async fn active_receive_shutdown_releases_socket_with_full_output_queue() {
         let mut tasks = crate::transport_core::tasks::TaskGroup::default();
@@ -16595,6 +16953,7 @@ mod udp_task_shutdown_tests {
             .await
             .unwrap();
         assert_eq!(Arc::strong_count(&candidate_socket), 1);
+        assert!(!active.is_finished());
         active_peer.send(b"active survives").await.unwrap();
         receive_epoch(&mut rx, 0).await;
         tasks.finish().await;
@@ -16655,6 +17014,7 @@ mod udp_task_shutdown_tests {
         assert_eq!(counters.socket_diagnostics().len(), 1);
         drop(next_buffer);
         assert!(counters.socket_diagnostics().is_empty());
+        assert!(!active.is_finished());
         new_peer.send(b"after drain").await.unwrap();
         receive_epoch(&mut rx, 1).await;
         tasks.finish().await;

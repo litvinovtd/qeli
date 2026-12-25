@@ -349,12 +349,18 @@ mod tests {
             services
                 .services
                 .spawn(run_dns_proxy(policy.clone(), udp, tasks.clone()));
-            services.services.spawn(run_dns_proxy_tcp_with_capacity(
-                policy.clone(),
-                tcp,
-                tasks.clone(),
-                capacity,
-            ));
+            if capacity == MAX_INFLIGHT {
+                services
+                    .services
+                    .spawn(run_dns_proxy_tcp(policy.clone(), tcp, tasks.clone()));
+            } else {
+                services.services.spawn(run_dns_proxy_tcp_with_capacity(
+                    policy.clone(),
+                    tcp,
+                    tasks.clone(),
+                    capacity,
+                ));
+            }
             Self {
                 addr,
                 cfg,

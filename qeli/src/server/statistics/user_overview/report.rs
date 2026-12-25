@@ -35,10 +35,12 @@ struct Plan {
     search: String,
     recorded: bool,
     resolution: u64,
+    page: u32,
+    limit: u32,
 }
 
 fn plan(query: &OverviewQuery, bucket: Bucket, zone: CalendarZone) -> Result<Plan> {
-    let (_, _, field, descending, search) = query.options()?;
+    let (page, limit, field, descending, search) = query.options()?;
     let mode = query.mode()?;
     let name = if mode == "periods" {
         "''"
@@ -106,6 +108,8 @@ fn plan(query: &OverviewQuery, bucket: Bucket, zone: CalendarZone) -> Result<Pla
         search:if mode=="periods"{String::new()}else{search},
         recorded:query.recorded_only.unwrap_or(false),
         resolution,
+        page,
+        limit,
     })
 }
 
@@ -205,10 +209,9 @@ pub(super) fn page(
     window: HistoryWindow,
     bucket: Bucket,
     zone: CalendarZone,
-    page: u32,
-    limit: u32,
 ) -> Result<(Vec<Value>, usize, usize, usize)> {
     let plan = plan(query, bucket, zone)?;
+    let (page, limit) = (plan.page, plan.limit);
     let tx = scoped(c, accounts)?;
     // COUNT OVER avoids a second full aggregation on ordinary pages. Count
     // separately only when a previously valid page vanished due to retention.

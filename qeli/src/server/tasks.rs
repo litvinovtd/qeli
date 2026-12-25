@@ -399,6 +399,18 @@ mod tests {
     use std::future::Future;
 
     #[tokio::test]
+    async fn blocking_work_returns_its_result_and_is_rejected_after_shutdown() {
+        let tasks = ProfileTasks::new("blocking");
+        let result = tasks
+            .spawn_blocking(|| 42)
+            .expect("live profile accepts work");
+        assert_eq!(result.await.unwrap(), 42);
+
+        tasks.shutdown().await.unwrap();
+        assert!(tasks.spawn_blocking(|| ()).is_none());
+    }
+
+    #[tokio::test]
     async fn profile_tasks_abort_join_and_close_admission() {
         struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
         impl Drop for DropSignal {

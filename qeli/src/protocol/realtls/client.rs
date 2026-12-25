@@ -94,7 +94,7 @@ pub(crate) struct ServerHello<'a> {
     pub(crate) group: u16,
     pub(crate) key_share: &'a [u8],
     pub(crate) session_id: &'a [u8],
-    #[cfg(any(test, feature = "server"))]
+    #[cfg(feature = "server")]
     pub(crate) key_share_first: bool,
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn decode_server_hello(msg: &[u8]) -> io::Result<ServerHello<'_>> {
     }
     let mut version = false;
     let mut share = None;
-    #[cfg(any(test, feature = "server"))]
+    #[cfg(feature = "server")]
     let mut key_share_first = false;
     while offset < msg.len() {
         if msg.len() - offset < 4 {
@@ -143,7 +143,7 @@ pub(crate) fn decode_server_hello(msg: &[u8]) -> io::Result<ServerHello<'_>> {
                 if key_len != expected || data.len() != 4 + key_len {
                     return Err(ierr("invalid ServerHello key_share length"));
                 }
-                #[cfg(any(test, feature = "server"))]
+                #[cfg(feature = "server")]
                 {
                     key_share_first = !version;
                 }
@@ -167,12 +167,12 @@ pub(crate) fn decode_server_hello(msg: &[u8]) -> io::Result<ServerHello<'_>> {
         group,
         key_share,
         session_id: &msg[39..39 + sid_len],
-        #[cfg(any(test, feature = "server"))]
+        #[cfg(feature = "server")]
         key_share_first,
     })
 }
 
-#[cfg(any(test, feature = "server"))]
+#[cfg(feature = "server")]
 pub(crate) fn parse_server_hello(msg: &[u8]) -> io::Result<(Suite, u16, Vec<u8>)> {
     let parsed = decode_server_hello(msg)?;
     Ok((parsed.suite, parsed.group, parsed.key_share.to_vec()))

@@ -642,16 +642,7 @@ impl Statistics {
                 .collect();
             (rows, matching, page, pages)
         } else if let Some(c) = connection {
-            report::page(
-                c,
-                &accounts,
-                &query,
-                window,
-                report_bucket,
-                zone,
-                page,
-                limit,
-            )?
+            report::page(c, &accounts, &query, window, report_bucket, zone)?
         } else {
             (Vec::new(), 0, 1, 1)
         };

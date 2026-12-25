@@ -9,12 +9,12 @@ use crate::transport_core::udp_client_framing::UdpClientFraming;
 /// loopback sockets. No TUN, routes, DNS, or active PMTU probe is involved.
 #[tokio::test]
 async fn manual_udp_payload_bounds_actual_data_and_control_datagrams() {
-    let mut framings = vec![
+    let framings = [
         UdpClientFraming::legacy(false, [0; 4]),
         UdpClientFraming::legacy(true, [1; 4]),
+        #[cfg(feature = "experimental-roaming")]
+        UdpClientFraming::roaming([2; 8], [2; 8]),
     ];
-    #[cfg(feature = "experimental-roaming")]
-    framings.push(UdpClientFraming::roaming([2; 8], [2; 8]));
     for limit in [548, 1232, 1472] {
         for framing in &framings {
             for obfs_key in [

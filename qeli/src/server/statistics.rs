@@ -634,15 +634,13 @@ impl Statistics {
                         latest = Some(latest.map_or(p.t, |last| last.max(p.t)));
                     }
                     if let Some(deltas) = &user_deltas {
-                        for (account, down, up, sessions, gap) in deltas {
+                        for (account, delta) in deltas {
                             let user = account
                                 .strip_prefix('\0')
                                 .and_then(|v| v.rsplit_once(':'))
                                 .map(|(name, _)| name)
                                 .unwrap_or(account);
-                            write_user_observation(
-                                &tx, t, account, user, *down, *up, *sessions, *gap,
-                            )?;
+                            write_user_observation(&tx, t, account, user, delta)?;
                         }
                     }
                     tx.commit()?;
@@ -1120,6 +1118,14 @@ fn write_sessions(tx: &Transaction<'_>, pending: &[SessionRow]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UsageDelta {
+    down: u64,
+    up: u64,
+    sessions: u64,
+    gap: u32,
+}
+
 // The initial snapshot is a baseline even when empty. Only a counter
 // created since the previous successful snapshot has a known zero origin.
 // Counter resets and legacy/imported totals must not become new traffic.
@@ -1128,7 +1134,7 @@ fn usage_deltas(
     current: &HashMap<String, UserUsage>,
     baseline_at: Option<u64>,
     sampled_at: u64,
-) -> Vec<(String, u64, u64, u64, u32)> {
+) -> Vec<(String, UsageDelta)> {
     let zero = UserUsage::default();
     current
         .iter()
@@ -1148,8 +1154,17 @@ fn usage_deltas(
                     u.sessions - p.sessions,
                 )
             };
-            (discontinuity || down > 0 || up > 0 || sessions > 0)
-                .then(|| (name.clone(), down, up, sessions, u32::from(discontinuity)))
+            (discontinuity || down > 0 || up > 0 || sessions > 0).then(|| {
+                (
+                    name.clone(),
+                    UsageDelta {
+                        down,
+                        up,
+                        sessions,
+                        gap: u32::from(discontinuity),
+                    },
+                )
+            })
         })
         .collect()
 }
@@ -1159,11 +1174,14 @@ fn write_user_observation(
     t: u64,
     account: &str,
     user: &str,
-    down: u64,
-    up: u64,
-    sessions: u64,
-    gap: u32,
+    delta: &UsageDelta,
 ) -> Result<()> {
+    let UsageDelta {
+        down,
+        up,
+        sessions,
+        gap,
+    } = *delta;
     // Bootstrap the current quarter-hour from any existing five-minute
     // observations (including a partial interval during upgrade), once.
     let detail_t = bucket(t, CALENDAR_DETAIL);
@@ -1756,7 +1774,15 @@ mod tests {
         assert!(usage_deltas(&empty, &current, None, 400).is_empty());
         assert_eq!(
             usage_deltas(&empty, &current, Some(100), 400),
-            vec![("new".to_string(), 10, 50, 1, 0)]
+            vec![(
+                "new".to_string(),
+                UsageDelta {
+                    down: 10,
+                    up: 50,
+                    sessions: 1,
+                    gap: 0
+                }
+            )]
         );
         assert!(usage_deltas(&current, &current, Some(400), 700).is_empty());
     }
@@ -1783,7 +1809,15 @@ mod tests {
         )]);
         assert_eq!(
             usage_deltas(&old, &new, Some(100), 400),
-            vec![("alice".into(), 0, 0, 0, 1)]
+            vec![(
+                "alice".into(),
+                UsageDelta {
+                    down: 0,
+                    up: 0,
+                    sessions: 0,
+                    gap: 1
+                }
+            )]
         );
         assert!(usage_deltas(&HashMap::new(), &new, Some(100), 400).is_empty());
         assert!(Settings {
@@ -1869,8 +1903,32 @@ mod tests {
         .unwrap();
         {
             let tx = c.transaction().unwrap();
-            write_user_observation(&tx, start + 300, "alice", "alice", 20, 2, 1, 0).unwrap();
-            write_user_observation(&tx, start + 600, "alice", "alice", 30, 3, 1, 1).unwrap();
+            write_user_observation(
+                &tx,
+                start + 300,
+                "alice",
+                "alice",
+                &UsageDelta {
+                    down: 20,
+                    up: 2,
+                    sessions: 1,
+                    gap: 0,
+                },
+            )
+            .unwrap();
+            write_user_observation(
+                &tx,
+                start + 600,
+                "alice",
+                "alice",
+                &UsageDelta {
+                    down: 30,
+                    up: 3,
+                    sessions: 1,
+                    gap: 1,
+                },
+            )
+            .unwrap();
             tx.commit().unwrap();
         }
         for resolution in [300, CALENDAR_DETAIL, DAY] {

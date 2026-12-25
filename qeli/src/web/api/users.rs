@@ -123,8 +123,10 @@ fn access_schedule_patch_distinguishes_omission_clear_and_invalid_policy() {
         "blocked_until":100,"allowed_until":500,"pause_from":200,"pause_until":300,
         "windows":[{"days":[1,2],"start_minute":540,"end_minute":1080}]
     }});
-    let mut before = UserEntry::default();
-    before.username = "alice".into();
+    let before = UserEntry {
+        username: "alice".into(),
+        ..UserEntry::default()
+    };
     let mut after = before.clone();
     after.access_schedule = access_schedule_patch(&body).unwrap().flatten();
     assert_ne!(user_revision(&before), user_revision(&after));

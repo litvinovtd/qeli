@@ -2744,7 +2744,7 @@ mod tests {
         assert!((Duration::from_secs(2)..Duration::from_secs(3)).contains(&start.elapsed()));
         for (mut terminal, mut kick, shutdown, expected) in receivers {
             use crate::protocol::control_v2::{
-                ManagementEvent, Reassembler, ReassemblyOutcome, decode, decode_management,
+                decode, decode_management, ManagementEvent, Reassembler, ReassemblyOutcome,
             };
             let mut receiver = Reassembler::new();
             let mut delivered = None;
