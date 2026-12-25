@@ -392,6 +392,8 @@ async function main() {
     const users=component('users.html','usersPage').html;
     const userBindings=bindings(users,/@click="(?:bulkAction|runUserMenuAction)/)
       .filter(value=>value!==undefined);
+    assert(userBindings.includes('!canKick(u)'));
+    userBindings.splice(userBindings.indexOf('!canKick(u)'),1);
     assert.equal(userBindings.length,5);
     for(const expression of userBindings){
       assert.equal(evaluate(expression,{saving:false,bulkBusy:false,loadError:''}),false);

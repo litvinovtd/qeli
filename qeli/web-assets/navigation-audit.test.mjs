@@ -3,7 +3,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import vm from 'node:vm';
 const directory=new URL('../src/web/templates/',import.meta.url);
-const read=name=>readFileSync(new URL(name+'.html',directory),'utf8');
+const read=name=>readFileSync(new URL(name+'.html',directory),'utf8').replace('{{kick_dialog}}',()=>read('kick_dialog'));
 const script=name=>read(name).match(/<script>\s*([\s\S]*?)<\/script>/)[1];
 const layout=read('layout');
 const tr=(s,...args)=>s.replace(/\{\}/g,()=>String(args.shift()));
@@ -81,7 +81,7 @@ test('all eight pagers enforce the same boundaries and route steps to their own 
 });
 
 test('every page template has wired buttons and valid action expressions; local page links resolve with a base path',()=>{
-  const files=readdirSync(directory).filter(name=>name.endsWith('.html')).sort();
+  const files=readdirSync(directory).filter(name=>name.endsWith('.html')&&name!=='kick_dialog.html').sort();
   assert.equal(files.length,13);
   const routes=new Set(['','transport','quickstart','statistics','users','config','client','logs','blocked','notifications','api-access','login']);
   let buttons=0,actions=0;

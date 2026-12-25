@@ -19,6 +19,7 @@ let passed = 0;
 const userRevision = 'a'.repeat(64);
 function component(file, factory, overrides = {}) {
   let html = fs.readFileSync(path.join(templates, file), 'utf8');
+  html = html.replace('{{kick_dialog}}', () => fs.readFileSync(path.join(templates,'kick_dialog.html'),'utf8'));
   if (file === 'client.html') {
     const schema = fs.readFileSync(path.join(templates, '../../config/editor/schema.rs'), 'utf8');
     const gatewayDefault = schema.match(/field!\("gateway",\s*"bool",\s*"(true|false)"/)[1];
@@ -2937,6 +2938,32 @@ async function main() {
     assert.equal(settings.restoreIssue.snapshot,'saved-fixture.tar.gz');
     settings.acknowledgeRestore(); assert.equal(settings.restoreIssue,null);
   });
+  await check('backup inspection is read-only and replacing history is independent of exact restore',async()=>{
+    const calls=[];
+    let hasStatistics=true, include=false, mode=true, inspectOk=true;
+    const {model,context}=component('layout.html','app',{window:{qeliT:s=>s},apiFetch:async(url,options)=>{
+      calls.push(url);
+      if(url==='api/restore?inspect=1')return {ok:inspectOk,has_statistics:hasStatistics};
+      return {ok:true,statistics_restored:url.includes('statistics=1')};
+    }});
+    model.backupStatisticsSupported=true;
+    context.qeliConfirm=async(title,message,options)=>{
+      assert.equal(!!options.option,hasStatistics);
+      if(options.option){assert.equal(options.option.checked,false);options.option.checked=include;}
+      return mode;
+    };
+    const run=async()=>{model.acknowledgeRestore();await model.restore({target:{files:[{name:'a.tgz',size:10,arrayBuffer:async()=>new ArrayBuffer(10)}]}});};
+    await run();
+    assert.deepEqual(calls.splice(0),['api/restore?inspect=1','api/restore?exact=1']);
+    include=true;mode='alternate';await run();
+    assert.deepEqual(calls.splice(0),['api/restore?inspect=1','api/restore?statistics=1']);
+    hasStatistics=false;await run();
+    assert.deepEqual(calls.splice(0),['api/restore?inspect=1','api/restore']);
+    inspectOk=false;await run();
+    assert.deepEqual(calls.splice(0),['api/restore?inspect=1']);assert.equal(model.restoreIssue,null);
+    model.backupStatisticsSupported=false;await run();
+    assert.deepEqual(calls.splice(0),['api/restore']);
+  });
   await check('dashboard restore preflights size, persists unconfirmed results and requires acknowledgement', async () => {
     let reads=0,writes=0,selected=0;
     const storage=new Map();
@@ -2992,6 +3019,36 @@ async function main() {
   await check('dashboard missing counters remain unknown and match the header',async()=>{
     const {model}=component('dashboard.html','dashboard',{apiFetch:async url=>url==='api/status'?{ok:true,worker_ok:true,profiles:[]}:clientPageReply(url,[])});
     await model.load();assert.equal(model.sessionCountLabel,'—');assert.equal(model.totalSent,'—');assert.equal(model.totalRecv,'—');
+  });
+  await check('user session actions stay profile-scoped and never disable the account',async()=>{
+    const user={username:'fixture',enabled:true,revision:userRevision};
+    const rows=['tcp','udp'].map(profile=>({username:user.username,profile,kick_reconnect_supported:true}));
+    let clients=[...rows,{...rows[0],username:'fixture-other',profile:'another'}];
+    const writes=[];
+    const {model}=component('users.html','usersPage',{apiFetch:async(url,opts)=>{
+      if(url==='api/clients?search=fixture')return {ok:true,clients};
+      writes.push([url,JSON.parse(opts.body)]);return {ok:true};
+    }});
+    model.load=async()=>{};
+    model.users=[user];model.presenceAvailable=true;model.usageByUser={fixture:{online:true}};
+    await model.kickUser(user);
+    assert.deepEqual(Array.from(model.kickModal.profiles),['tcp','udp']);
+    assert.equal(model.kickModal.mode,'allow');
+    await model.confirmKick();
+    await model.kickUser(user);
+    model.selectKickProfile('udp');model.kickModal.mode='stop';
+    await model.confirmKick();
+    assert.deepEqual(writes,[
+      ['api/clients/fixture/kick',{profile:'tcp',reconnect_allowed:true}],
+      ['api/clients/fixture/kick',{profile:'udp',reconnect_allowed:false}],
+    ]);
+    await model.kickUser(user);clients=[];await model.confirmKick();
+    assert(!model.canConfirmKick);assert.equal(writes.length,2);
+    model.closeKick();clients=[{...rows[0],kick_reconnect_supported:false}];
+    await model.kickUser(user);assert.equal(model.kickModal.mode,'stop');
+    await model.confirmKick();assert.deepEqual(writes[2],['api/clients/fixture/kick',{profile:'tcp'}]);
+    model.usageByUser.fixture.online=false;
+    await model.kickUser(user);assert(!model.kickModal.show);
   });
   await check('dashboard prevents duplicate kicks for the same account and profile while pending',async()=>{
     const writes=[];let resolve;

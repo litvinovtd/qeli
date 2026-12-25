@@ -91,6 +91,10 @@ impl Snapshot {
 pub(in crate::server::statistics) struct Cache(Mutex<VecDeque<Arc<Snapshot>>>);
 
 impl Cache {
+    pub(in crate::server::statistics) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     pub(super) fn find(
         &self,
         query: &OverviewQuery,

@@ -1,4 +1,5 @@
 use crate::server::web::auth::{self, AuthError};
+use crate::server::statistics::{backup::{check_archive_root, MEMBER as STATS_MEMBER}, Statistics};
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -383,9 +384,16 @@ fn backup_preflight(config_path: &str, until: Instant) -> Result<BackupPlan, (St
 
 /// Stream a gzip tarball of `/etc/qeli` (config + users file + identity keys) for
 /// off-box backup. Use the panel restore endpoint to validate and publish it.
+#[derive(Default, serde::Deserialize)]
+pub struct BackupQuery {
+    #[serde(default, deserialize_with = "de_flexible_bool")]
+    pub statistics: Option<bool>,
+}
+
 pub async fn download_backup(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::server::ServerState>>,
     _guard: auth::AuthGuard,
+    axum::extract::Query(q): axum::extract::Query<BackupQuery>,
 ) -> Result<Response, AuthError> {
     let until = Instant::now() + ARCHIVE_BUDGET;
     let write_guard = match archive_lock(&state, until).await {
@@ -399,8 +407,9 @@ pub async fn download_backup(
         .clone()
         .unwrap_or_else(|| "/etc/qeli/server.conf".to_string());
     let retained_hooks = state.retained_restore_hooks();
+    let statistics = q.statistics.unwrap_or(false).then(|| state.metrics.statistics.clone());
     let out = crate::config_transaction::blocking(write_guard, move || {
-        build_portable_backup(&config_path, &retained_hooks, until)
+        build_portable_backup(&config_path, &retained_hooks, until, statistics.as_deref())
     })
     .await;
     let (bytes, warning) = match out {
@@ -439,9 +448,11 @@ fn build_portable_backup(
     config_path: &str,
     retained_hooks: &[String],
     until: Instant,
+    statistics: Option<&Statistics>,
 ) -> Result<(Vec<u8>, bool), (StatusCode, String)> {
     let internal = |error: String| (StatusCode::INTERNAL_SERVER_ERROR, error);
     let incompatible = |error: String| (StatusCode::CONFLICT, error);
+    check_archive_root(Path::new(MANAGED_BACKUP_ROOT)).map_err(|e| incompatible(e.to_string()))?;
     let plan = backup_preflight(config_path, until)?;
     let hooks = hook_referenced_files(config_path, retained_hooks);
     for item in &plan.critical_paths {
@@ -457,8 +468,16 @@ fn build_portable_backup(
             )));
         }
     }
-    let (command, _scratch) = portable_archive_command(&hooks, plan.empty_users.as_deref())
+    let (mut command, _scratch) = portable_archive_command(&hooks, plan.empty_users.as_deref())
         .map_err(|error| internal(format!("cannot prepare portable backup: {error}")))?;
+    let _statistics = statistics.map(|stats| {
+        let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
+        if !append_statistics(&mut command, stats, &scratch)
+            .map_err(|error| incompatible(format!("Cannot include statistics: {error}")))? {
+            return Err(incompatible("Statistics database does not exist".into()));
+        }
+        Ok(scratch)
+    }).transpose()?;
     let output = crate::system_command::Command::from(command)
         .output_bounded(until, PORTABLE_ARCHIVE_LIMIT, None)
         .map_err(|error| internal(format!("tar execution failed: {error}")))?;
@@ -470,6 +489,9 @@ fn build_portable_backup(
 
     let (bytes, members) = inspect_backup_archive(output.stdout, until)
         .map_err(|error| incompatible(format!("backup cannot be restored: {error}")))?;
+    if members.contains(STATS_MEMBER) != statistics.is_some() {
+        return Err(incompatible("Backup statistics member mismatch".into()));
+    }
     if let Some(member) = plan.empty_users.as_ref() {
         if !file_is_missing(Path::new("/etc").join(member)) {
             return Err(incompatible(
@@ -491,6 +513,10 @@ fn build_portable_backup(
     }
     let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
     extract_archive("-", &scratch.0, until, Some(&bytes)).map_err(incompatible)?;
+    if let Some(stats) = statistics {
+        stats.validate_snapshot(&scratch.0.join(STATS_MEMBER))
+            .map_err(|error| incompatible(format!("Cannot verify statistics: {error}")))?;
+    }
     let archived_raw = crate::server::read_config_text(scratch.0.join(&plan.config_member))
         .map_err(|error| incompatible(format!("cannot read archived configuration: {error}")))?;
     if archived_raw != plan.raw {
@@ -515,13 +541,17 @@ fn build_portable_backup(
 }
 
 /// Query string for `POST /api/restore`. (Р1)
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 pub struct RestoreQuery {
     /// `true`/`1` → exact restore: managed files absent from the archive
     /// are DELETED, so the result matches the backup rather than being a union with it.
     /// Absent/false → overlay (the historical, non-destructive behaviour).
     #[serde(default, deserialize_with = "de_flexible_bool")]
     pub exact: Option<bool>,
+    #[serde(default, deserialize_with = "de_flexible_bool")]
+    pub statistics: Option<bool>,
+    #[serde(default, deserialize_with = "de_flexible_bool")]
+    pub inspect: Option<bool>,
 }
 
 /// Accept `1/0`, `true/false`, `yes/no` — a query param arrives as a string, and
@@ -536,7 +566,7 @@ where
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),
         _ => Err(serde::de::Error::custom(
-            "exact must be true/false, 1/0, yes/no or on/off",
+            "expected true/false, 1/0, yes/no or on/off",
         )),
     })
     .transpose()
@@ -590,14 +620,24 @@ fn restore_error_status(msg: &str) -> StatusCode {
     }
 }
 
-/// Restore `/etc/qeli` from an uploaded backup `.tar.gz` (the file produced by
-/// `download_backup`). The body is the raw gzip. Before extracting it validates
-/// the archive is a gzip whose entries ALL live under `qeli/` (no absolute paths
-/// or `..` traversal), then snapshots the current directory to a pre-restore
-/// archive so the change is reversible. The worker must be restarted to apply.
-///
-/// NOTE: extraction is an OVERLAY — files present in the live directory but absent
-/// from the archive are left in place, not deleted (see the success message). (S-13)
+/// Keep SQLite outside the configuration tree, including in rollback archives.
+fn append_statistics(command: &mut std::process::Command, stats: &Statistics, scratch: &BackupScratch) -> anyhow::Result<bool> {
+    let exists = stats.snapshot_to(&scratch.0.join(STATS_MEMBER), listing::MAX_BYTES)?;
+    if exists {
+        command.arg("-C").arg(&scratch.0).arg(STATS_MEMBER);
+    }
+    Ok(exists)
+}
+
+fn inspect_upload(data: &[u8], until: Instant) -> Result<bool, String> {
+    let scratch = BackupScratch::new().map_err(|e| e.to_string())?;
+    let archive = scratch.0.join("upload.tgz");
+    crate::util::write_atomic_private(&archive, data).map_err(|e| e.to_string())?;
+    listing::validate_archive(&archive.to_string_lossy(), until).map(|(_, present)| present)
+}
+
+/// Inspect without publishing, or restore the managed qeli/ tree with an
+/// optional, independently selected statistics snapshot.
 pub async fn restore_backup(
     axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::server::ServerState>>,
     _guard: auth::AuthGuard,
@@ -617,6 +657,17 @@ pub async fn restore_backup(
         }
     };
     let until = Instant::now() + ARCHIVE_BUDGET;
+    if q.inspect.unwrap_or(false) {
+        let result = tokio::task::spawn_blocking(move || {
+            let _guard = restore_guard;
+            inspect_upload(&body, until)
+        }).await;
+        return Ok(match result {
+            Ok(Ok(present)) => Json(json!({"ok":true,"has_statistics":present})).into_response(),
+            Ok(Err(error)) => (StatusCode::BAD_REQUEST, Json(json!({"ok":false,"error":error}))).into_response(),
+            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":error.to_string()}))).into_response(),
+        });
+    }
     let write_guard = match archive_lock(&state, until).await {
         Ok(guard) => guard,
         Err(error) => return Ok((StatusCode::CONFLICT, error).into_response()),
@@ -646,10 +697,11 @@ pub async fn restore_backup(
     // OVERLAY: exact restore removes data, and that must never be what a plain "Restore"
     // click does. (Р1)
     let exact = q.exact.unwrap_or(false);
+    let statistics = q.statistics.unwrap_or(false).then(|| state.metrics.statistics.clone());
     let retained_hooks = state.retained_restore_hooks();
     let result = crate::config_transaction::blocking(write_guard, move || {
         let _restore_guard = restore_guard;
-        restore_blocking(&body, exact, &config_path, until, &retained_hooks)
+        restore_blocking(&body, exact, &config_path, until, &retained_hooks, statistics.as_deref())
     })
     .await;
     // A failed restore used to answer 200 {ok:false}: the panel rendered the error, but
@@ -665,7 +717,8 @@ pub async fn restore_backup(
             (
                 StatusCode::OK,
                 json!({ "ok": true, "message": result.message,
-                "restart_required": true, "rollback_snapshot": result.rollback_snapshot }),
+                "restart_required": true, "rollback_snapshot": result.rollback_snapshot,
+                "statistics_restored": q.statistics.unwrap_or(false) }),
             )
         }
         Ok((_, Err(e))) => (
@@ -867,8 +920,10 @@ fn restore_blocking(
     config_path: &str,
     until: Instant,
     retained_hooks: &[String],
+    statistics: Option<&Statistics>,
 ) -> Result<RestoreSuccess, RestoreFailure> {
     archive_budget(until)?;
+    check_archive_root(Path::new(MANAGED_BACKUP_ROOT)).map_err(|e| e.to_string())?;
     if data.len() < 3 || data[0] != 0x1f || data[1] != 0x8b {
         return Err("not a gzip archive".into());
     }
@@ -903,7 +958,7 @@ fn restore_blocking(
 
     // The listing is consumed with bounded memory, entry/expanded-byte budgets and
     // a deadline. Stop tar (and gzip) before a hostile archive can grow its output.
-    let count = match listing::validate_archive(tmp, until) {
+    let (count, has_statistics) = match listing::validate_archive(tmp, until) {
         Ok(count) => count,
         Err(error) => {
             cleanup();
@@ -948,6 +1003,18 @@ fn restore_blocking(
         return Err(error.into());
     }
 
+    let history = Path::new(&staging).join(STATS_MEMBER);
+    if let Some(stats) = statistics {
+        if !has_statistics {
+            stage_cleanup();
+            return Err("Archive does not contain statistics".into());
+        }
+        if let Err(error) = stats.validate_snapshot(&history) {
+            stage_cleanup();
+            return Err(format!("Invalid statistics snapshot: {error}").into());
+        }
+    }
+    let count = count - usize::from(has_statistics);
     let staged_root = format!("{staging}/qeli");
     if let Err(e) = vet_staged_tree_with_hooks(&staged_root, config_path, retained_hooks) {
         stage_cleanup();
@@ -1007,7 +1074,19 @@ fn restore_blocking(
     // point of the snapshot is that the operator can undo a bad archive.
     let bak = live_path.join(format!(".pre-restore-{uniq}.tgz"));
     let snapshot = {
-        let command = create_archive_command(Path::new("/etc"), false);
+        let mut command = create_archive_command(Path::new("/etc"), false);
+        let _history = if let Some(stats) = statistics {
+            match BackupScratch::new().map_err(anyhow::Error::from).and_then(|scratch| {
+                append_statistics(&mut command, stats, &scratch)?;
+                Ok(scratch)
+            }) {
+                Ok(scratch) => Some(scratch),
+                Err(error) => {
+                    stage_cleanup();
+                    return Err(format!("Cannot save statistics for rollback: {error}").into());
+                }
+            }
+        } else { None };
         crate::system_command::Command::from(command).output_bounded(until, SNAPSHOT_LIMIT, None)
     };
     let snapshot = match snapshot {
@@ -1073,6 +1152,12 @@ fn restore_blocking(
                 ))
             }
         });
+    let publication = publication.and_then(|pruned| {
+        if let Some(stats) = statistics {
+            stats.restore_history(&history).map_err(|error| format!("Configuration published, statistics restore failed: {error}"))?;
+        }
+        Ok(pruned)
+    });
     stage_cleanup();
     let pruned = finish_restore_publication(publication, &bak)?;
     let mode = if exact {
@@ -2008,23 +2093,63 @@ mod tests {
             let state = crate::server::test_api_state(config, Path::new("/etc/qeli/server.conf"));
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 std::fs::write("/etc/qeli/test.key", [42u8; 31]).unwrap();
-                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard, axum::extract::Query(BackupQuery::default())).await.unwrap();
                 assert_eq!(response.status(), StatusCode::CONFLICT);
                 let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
                 assert!(String::from_utf8_lossy(&result).contains("32-byte file"));
                 std::fs::write("/etc/qeli/test.key", [42u8; 32]).unwrap();
-                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard, axum::extract::Query(BackupQuery::default())).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
                 let members = listing::generated_members(&bytes, Instant::now() + ARCHIVE_BUDGET).unwrap();
                 assert!(!members.contains("qeli/boot-hook"));
+                assert!(!members.contains(STATS_MEMBER));
+                let db = root.join("statistics.db");
+                state.metrics.statistics.configure_backup_fixture(&db).unwrap();
+                let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                    axum::extract::Query(BackupQuery { statistics: Some(true) })).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let with_stats = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
+                let live = rusqlite::Connection::open(&db).unwrap();
+                live.execute("UPDATE host SET total=99", []).unwrap();
+                let read = || live.query_row("SELECT total FROM host", [], |row| row.get::<_, f64>(0)).unwrap();
+                for (archive, expected) in [(&bytes, false), (&with_stats, true)] {
+                    let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                        axum::extract::Query(RestoreQuery { inspect: Some(true), ..Default::default() }), archive.clone()).await.unwrap();
+                    let payload = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                    assert_eq!(serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["has_statistics"], expected);
+                    assert_eq!(read(), 99.0);
+                }
+                let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                    axum::extract::Query(RestoreQuery { statistics: Some(true), ..Default::default() }), bytes.clone()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(read(), 99.0);
+                let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                    axum::extract::Query(RestoreQuery { exact:Some(true), ..Default::default() }), with_stats.clone()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(read(), 99.0);
+                let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
+                    axum::extract::Query(RestoreQuery { statistics: Some(true), ..Default::default() }), with_stats).await.unwrap();
+                let status = response.status();
+                let payload = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                assert_eq!(status, StatusCode::OK, "{}",String::from_utf8_lossy(&payload));
+                let result = serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
+                assert_eq!(result["statistics_restored"], true);
+                assert_eq!(read(), 3.0);
+                // Rollbacks include the local executable hook and are for manual recovery.
+                let rollback = tar_command().args(["xOzf",result["rollback_snapshot"].as_str().unwrap(),STATS_MEMBER]).output().unwrap();
+                assert!(rollback.status.success());
+                let previous = root.join("rollback.db");
+                std::fs::write(&previous,rollback.stdout).unwrap();
+                let previous = rusqlite::Connection::open(&previous).unwrap();
+                assert_eq!(previous.query_row("SELECT total FROM host", [], |row| row.get::<_, f64>(0)).unwrap(),99.0);
                 std::fs::write("/etc/qeli/server.conf", raw.replace("443", "8443")).unwrap();
                 std::fs::write("/etc/qeli/added.txt", "overlay keeps this").unwrap();
                 std::fs::create_dir("/etc/qeli/clients").unwrap();
                 std::fs::write("/etc/qeli/clients/added.txt", "nested extra").unwrap();
                 for exact in [false, true] {
                     let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
-                        axum::extract::Query(RestoreQuery { exact: Some(exact) }), bytes.clone()).await.unwrap();
+                        axum::extract::Query(RestoreQuery { exact: Some(exact), ..Default::default() }), bytes.clone()).await.unwrap();
                     let status = response.status();
                     let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
                     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&result));
@@ -2035,7 +2160,7 @@ mod tests {
                     assert_eq!(std::fs::read_to_string(hook).unwrap(), "#!/bin/sh\nexit 0\n");
                 }
                 let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
-                    axum::extract::Query(RestoreQuery { exact: Some(true) }), Bytes::from_static(b"invalid archive")).await.unwrap();
+                    axum::extract::Query(RestoreQuery { exact: Some(true), ..Default::default() }), Bytes::from_static(b"invalid archive")).await.unwrap();
                 assert_eq!(response.status(), StatusCode::BAD_REQUEST);
                 assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), raw);
 
@@ -2043,14 +2168,14 @@ mod tests {
                 for source in [raw, inline.as_str()] {
                     std::fs::write("/etc/qeli/server.conf", source).unwrap();
                     std::fs::remove_file("/etc/qeli/users.conf").unwrap();
-                    let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard).await.unwrap();
+                    let response = download_backup(axum::extract::State(state.clone()), auth::AuthGuard, axum::extract::Query(BackupQuery::default())).await.unwrap();
                     assert_eq!(response.status(), StatusCode::OK);
                     let bytes = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
                     assert!(!Path::new("/etc/qeli/users.conf").exists());
                     let (_, users) = read_backup_member(bytes.to_vec(), "qeli/users.conf", Instant::now() + ARCHIVE_BUDGET).unwrap();
                     assert!(users.is_empty());
                     let response = restore_backup(axum::extract::State(state.clone()), auth::AuthGuard,
-                        axum::extract::Query(RestoreQuery { exact: Some(false) }), bytes).await.unwrap();
+                        axum::extract::Query(RestoreQuery { exact: Some(false), ..Default::default() }), bytes).await.unwrap();
                     let status = response.status();
                     let result = axum::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
                     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&result));
@@ -2068,7 +2193,7 @@ mod tests {
                     assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600);
                 }
             }
-            assert_eq!(snapshots, 4);
+            assert_eq!(snapshots, 5);
         }).join().unwrap();
         let after = std::fs::metadata("/etc/qeli").unwrap();
         assert_eq!((original.dev(), original.ino()), (after.dev(), after.ino()));
@@ -2134,7 +2259,7 @@ mod tests {
             restore_backup(
                 axum::extract::State(state.clone()),
                 auth::AuthGuard,
-                axum::extract::Query(RestoreQuery { exact: Some(true) }),
+                axum::extract::Query(RestoreQuery { exact: Some(true), ..Default::default() }),
                 Bytes::from_static(b"unused"),
             ),
         )
@@ -2203,6 +2328,7 @@ mod tests {
             "/does/not/exist/server.ini",
             Instant::now(),
             &[],
+            None,
         )
         .unwrap_err();
         assert!(

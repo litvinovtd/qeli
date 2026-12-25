@@ -201,7 +201,10 @@ test('real Alpine CSP evaluator permits healthy account actions and preserves er
   const controls=[...read('users').matchAll(/<button\b[^>]*>/g)]
     .map(([tag])=>tag)
     .filter(tag=>/@click="(?:bulkAction|runUserMenuAction)/.test(tag)&&tag.includes(':disabled='));
-  assert.equal(controls.length,5);
+  assert.equal(controls.length,6);
+  u.users=[{enabled:true,username:'fixture'}];
+  u.presenceAvailable=true;u.usageByUser={fixture:{online:true}};
+  u.u=u.users[0];
   const expressions=controls.map(tag=>tag.match(/:disabled="([^"]+)"/)[1]);
   for(const expr of expressions)assert.equal(evaluateBinding(expr,u),false);
   u.readErrors.users='fixture unavailable';
@@ -599,7 +602,7 @@ test('reactive session history ignores obsolete user queries and clears loading 
 });
 
 test('all inline scripts on the thirteen pages parse after lifecycle integration',()=>{
-  const names=readdirSync(new URL('../src/web/templates/',import.meta.url)).filter(n=>n.endsWith('.html'));
+  const names=readdirSync(new URL('../src/web/templates/',import.meta.url)).filter(n=>n.endsWith('.html')&&n!=='kick_dialog.html');
   assert.equal(names.length,13);
   for(const name of names)for(const [,script] of read(name.slice(0,-5)).matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g))assert.doesNotThrow(()=>new vm.Script(script),name);
 });

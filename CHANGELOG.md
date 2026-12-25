@@ -109,6 +109,14 @@
 
 #### Веб-панель, API и история статистики
 
+- **Пользователи:** для пользователей в сети меню «Завершить сессии» открывает
+  общий с главной страницей диалог выбора профиля и режима переподключения.
+  «Отключить учётную запись» отдельно запрещает вход до повторного включения.
+
+- **Резервные копии:** снимок SQLite можно включить при скачивании и независимо
+  выбрать при восстановлении. По умолчанию история не затрагивается. Панель
+  проверяет состав архива до подтверждения. Настройки записи и квоты сохраняются.
+
 - **Настройки:** история конфигурации и восстановление снимков перенесены
   на вкладку «Восстановление». Кнопка «История» в редакторе убрана.
   Восстановление из архива остаётся на вкладке «Резервные копии».
@@ -431,6 +439,14 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **Users:** the End sessions action for online users opens the dashboard's
+  profile and reconnect dialog. Disable account separately blocks sign-in
+  until the account is enabled again.
+
+- **Backups:** optionally include a SQLite snapshot and independently choose
+  whether to restore it. History is untouched by default. The panel checks the
+  archive before confirmation. Recording settings and quotas are preserved.
 
 - **Settings:** configuration snapshots and rollback are now under Recovery.
   The History button was removed from the editor. Archive import remains under Backups.

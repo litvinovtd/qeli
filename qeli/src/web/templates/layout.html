@@ -390,6 +390,115 @@ function qeliLatestReader(fetcher=apiFetch) {
   return {cancel,run,read(url,options={}){return run(signal=>fetcher(url,{...options,signal}));}};
 }
 
+function qeliKickActions(page) {
+  const reader = qeliLatestReader((...args) => apiFetch(...args));
+  const idle = () => ({
+    show:false, loading:false, saving:false, username:'', profile:'', profiles:[],
+    supported:null, mode:'allow', mixed:false, rows:[], fromUsers:false,
+  });
+  async function sessions(username) {
+    const {current,result} = await reader.read('api/clients?' + new URLSearchParams({search:username}), {cache:'no-store'});
+    if (!current) return null;
+    if (!result.ok || !Array.isArray(result.clients)) throw new Error(result.error || qeliT('Request failed'));
+    return result.clients.filter(row => row.username === username);
+  }
+  return Object.defineProperties(page, Object.getOwnPropertyDescriptors({
+    kickPending: [], kickModal: idle(),
+    resetKick() {
+      reader.cancel();
+      this.kickModal = idle();
+    },
+    async kickUser(user) {
+      if (this.kickModal.show || !this.canKick(user)) return;
+      this.kickModal = {...idle(), show:true, loading:true, username:user.username, fromUsers:true};
+      const modal = this.kickModal;
+      try {
+        const rows = await sessions(user.username);
+        if (!rows || this.destroyed || modal !== this.kickModal) return;
+        modal.rows = rows;
+        if (rows.some(row => typeof row.profile !== 'string' || !row.profile)) return;
+        modal.profiles = [...new Set(rows.map(row => row.profile))].sort();
+        if (modal.profiles.length) this.selectKickProfile(modal.profiles[0]);
+      } catch (error) {
+        if (!this.destroyed && modal === this.kickModal) this.$dispatch('notify', {msg:error.message, type:'error'});
+      } finally {
+        modal.loading = false;
+      }
+    },
+    selectKickProfile(profile) {
+      const modal = this.kickModal;
+      if (modal.saving || !modal.profiles.includes(profile)) return;
+      const rows = modal.rows.filter(row => row.profile === profile);
+      const target = rows.find(row => row.kick_reconnect_supported === true) || rows[0];
+      if (target) this.setKickTarget(target, rows);
+    },
+    setKickTarget(c, rows) {
+      const supported = c.kick_reconnect_supported;
+      Object.assign(this.kickModal, {
+        show:true, username:c.username, profile:c.profile, supported,
+        mode:supported === true ? 'allow' : 'stop',
+        mixed:supported === true && rows.some(other =>
+          this.kickKey(other) === this.kickKey(c) && other.kick_reconnect_supported !== true)
+      });
+    },
+    kick(c) {
+      if (this.canKick(c) && !this.kickModal.show) this.setKickTarget(c, this.kickRows);
+    },
+    kickKey(c) { return JSON.stringify([c.profile,c.username]); },
+    get kickActionLabel() {
+      if (this.kickModal.supported !== true) return qeliT('Disconnect');
+      return qeliT(this.kickModal.mode === 'allow' ? 'End session' : 'Disconnect without automatic reconnect');
+    },
+    get canConfirmKick() {
+      const modal = this.kickModal;
+      return modal.show && !modal.loading && !modal.saving && !!modal.profile && this.canKick(modal) && this.kickRows.some(c =>
+        this.kickKey(c) === this.kickKey(modal) && c.kick_reconnect_supported === modal.supported);
+    },
+    closeKick() {
+      if (!this.kickModal.saving) this.resetKick();
+    },
+    async confirmKick() {
+      if (!this.canConfirmKick) return;
+      const modal = this.kickModal;
+      const {username,profile} = modal, key = this.kickKey(modal);
+      const body = {profile};
+      if (modal.supported === true) body.reconnect_allowed = modal.mode === 'allow';
+      modal.saving = true;
+      this.kickPending.push(key);
+      try {
+        if (modal.fromUsers) {
+          const rows = await sessions(username);
+          if (!rows || this.destroyed || modal !== this.kickModal) return;
+          const before = modal.rows.filter(c => c.profile === profile);
+          const after = rows.filter(c => c.profile === profile);
+          const signature = list => list.map(c => String(c.kick_reconnect_supported)).sort().join(',');
+          if (signature(before) !== signature(after) || !this.canKick(modal)) {
+            modal.rows = [];
+            return;
+          }
+        }
+        const r = await apiFetch(`api/clients/${encodeURIComponent(username)}/kick`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(body),
+        });
+        if (this.destroyed || modal !== this.kickModal) return;
+        this.resetKick();
+        this.$dispatch('notify', { msg: r.ok ? r.message : r.error, type: r.ok ? 'success' : 'error' });
+        if (r.ok || r.confirmation_unknown) await this.load();
+      } catch (error) {
+        if (!this.destroyed && modal === this.kickModal) {
+          this.resetKick();
+          this.$dispatch('notify', { msg: error.message, type: 'error' });
+        }
+      } finally {
+        modal.saving = false;
+        this.kickPending = this.kickPending.filter(pending=>pending!==key);
+      }
+    },
+  }));
+}
+
 // A restart probe is advisory only. Structured reasons are shared by Settings
 // and the dashboard; no permission-changing command is suggested for an
 // inconclusive probe. Older servers may not supply a reason.
@@ -884,14 +993,21 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
       </div>
       <div x-show="settingsTab === 'backup'" class="settings-pane">
         <div class="settings-backup-row">
-          <div><h4>Create backup</h4><p class="settings-note">Download a configuration archive from this server.</p></div>
+          <div>
+            <h4>Create backup</h4>
+            <p class="settings-note">Download a configuration archive from this server.</p>
+            <label x-show="backupDatabaseExists" class="settings-note flex items-center gap-2">
+              <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="includeBackupStatistics" :disabled="backupBusy || restoreBusy">
+              <span>Include statistics database</span>
+            </label>
+          </div>
           <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" :disabled="backupBusy || restoreBusy" @click="downloadBackup()">Download archive</button>
         </div>
         <div class="settings-backup-row">
           <div><h4>Restore configuration</h4><p class="settings-note">Select a previously saved archive and review the restore options.</p></div>
           <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" :disabled="restoreBusy || backupBusy" @click="chooseRestore()">Restore</button>
         </div>
-        <p class="settings-note settings-backup-note">Historical statistics are stored separately and are not included in the archive.</p>
+        <p class="settings-note settings-backup-note">Statistics are excluded by default. Archive limits: 16 MiB compressed, 64 MiB uncompressed.</p>
         <p x-show="backupBusy" class="settings-feedback qeli-muted" role="status">Preparing backup…</p>
         <p x-show="backupError && backupMessage" class="settings-feedback qeli-tone-critical" role="alert" x-text="backupMessage" data-i18n-skip></p>
         <p x-show="restoreBusy" class="settings-feedback qeli-muted" role="status">Restore in progress…</p>
@@ -1033,6 +1149,11 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
       <template x-for="(para, i) in confirmParagraphs" :key="i">
         <p class="text-sm leading-relaxed" style="color:var(--txt-mut);white-space:pre-line" x-text="para"></p>
       </template>
+      <label x-show="confirmModal.option" class="flex items-start gap-2 text-sm">
+        <input type="checkbox" class="dui-checkbox dui-checkbox-xs" :checked="confirmModal.option && confirmModal.option.checked"
+               @change="confirmModal.option.checked = $event.target.checked">
+        <span x-text="confirmModal.option ? qeliT(confirmModal.option.label) : ''"></span>
+      </label>
     </div>
     <div class="qeli-dialog-footer">
       <button id="qeli-confirm-cancel" autofocus class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="confirmResolve(false)" x-text="qeliT(confirmModal.cancelLabel)"></button>
@@ -1059,6 +1180,7 @@ window.qeliConfirm = function (title, message, opts) {
         label: opts.label || 'Confirm',
         cancelLabel: opts.cancelLabel || 'Cancel',
         alternateLabel: opts.alternateLabel || '',
+        option: opts.option || null,
         resolve: resolve,
       },
     }));
@@ -1078,6 +1200,7 @@ function qeliSetHistoryPeriod(value){
 function panelBackupController(){return {
     restoreBusy:false, restoreIssue:qeliReadRestoreState(),
     backupBusy:false, backupMessage:'', backupError:false, backupController:null,
+    backupDatabaseExists:false, includeBackupStatistics:false, backupStatisticsSupported:false,
     chooseRestore() {
       if (this.destroyed || this.restoreBusy || this.backupBusy || this.historyRestoring !== null) return;
       if (this.restoreIssue) {
@@ -1107,7 +1230,8 @@ function panelBackupController(){return {
       this.backupBusy = true; this.backupError = false; this.backupMessage = '';
       const deadline = setTimeout(() => controller.abort(), 90000);
       try {
-        const response = await fetch('api/backup', {credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
+        const include = this.backupDatabaseExists && this.includeBackupStatistics;
+        const response = await fetch(include ? 'api/backup?statistics=1' : 'api/backup', {credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
         if (this.destroyed) return;
         if (!response.ok) {
           if (response.status === 401) throw new Error(this.qeliT('Session expired. Reload the page.'));
@@ -1169,23 +1293,45 @@ function panelBackupController(){return {
       }
       this.restoreBusy = true;
       try {
+        // Older servers ignore unknown query flags. Never send a preflight
+        // to an endpoint that has not explicitly advertised inspection.
+        let option = null, buf;
+        if (this.backupStatisticsSupported) {
+          buf = await file.arrayBuffer();
+          if (this.destroyed) return;
+          const info = await apiFetch('api/restore?inspect=1', {
+            method:'POST', headers:{'Content-Type':'application/gzip'}, body:buf, timeoutMs:65000,
+          });
+          if (this.destroyed) return;
+          if (!info.ok || typeof info.has_statistics !== 'boolean') throw new Error(info.error || qeliT('Could not inspect backup.'));
+          if (info.has_statistics) option = {
+            checked:false,
+            label:'Restore statistics too. This replaces current history but keeps local recording settings.',
+          };
+        }
         const mode = await qeliConfirm('Restore /etc/qeli',
           () => qeliTf('Restore /etc/qeli from "{}"?', file.name) + '\n\n' +
             qeliT('Both modes replace files from the archive, including the entire users database. Accounts added after the backup can be lost. The server saves a snapshot first. Restart to apply.') + '\n\n' +
             qeliT('Overlay keeps files absent from the archive. Exact removes them, including nested files, and preserves local operational state and routing hook dependencies.'),
-          { danger: true, label: 'Restore exactly', alternateLabel: 'Restore as overlay' });
+          { danger: true, label: 'Restore exactly', alternateLabel: 'Restore as overlay', option });
         if (this.destroyed || (mode !== true && mode !== 'alternate')) return;
 
-        const buf = await file.arrayBuffer();
+        if (!buf) buf = await file.arrayBuffer();
         if (this.destroyed) return;
+        const query = new URLSearchParams();
+        if (mode === true) query.set('exact','1');
+        if (option?.checked) query.set('statistics','1');
         // Persist uncertainty before dispatch; navigation or lost responses must
         // not make an in-progress restore look like an untouched server.
         const previous = this.restoreIssue;
         this.rememberRestore({kind:'unknown',message:this.qeliT('Restore result unconfirmed. Check the current files before retrying or restarting.'),snapshot:''});
-        const r = await apiFetch('api/restore' + (mode === true ? '?exact=1' : ''), {
+        const r = await apiFetch('api/restore' + (query.toString() ? '?' + query : ''), {
           method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: buf,
         });
         if (this.destroyed) return;
+        if (r.ok && option?.checked && r.statistics_restored !== true) {
+          throw new Error(qeliT('Statistics restore was not confirmed.'));
+        }
         if (r.ok) this.rememberRestore({kind:'saved',message:r.message || '',snapshot:r.rollback_snapshot || ''});
         else if (r.publication_started) {
           this.rememberRestore({kind:'partial',message:r.error || 'Restore failed', snapshot:r.rollback_snapshot || ''});
@@ -1501,6 +1647,7 @@ function app() {
       if(this.statisticsSaving || this.historyRestoring !== null)return;
       const sequence=++this.statisticsSequence;
       this.sidebarOpen=false;this.settingsOpen=true;
+      this.includeBackupStatistics=false;this.backupDatabaseExists=false;this.backupStatisticsSupported=false;
       this.cancelPanelDiagnostics();this.diagnosticReport=null;this.diagnosticCheckedAt=null;this.diagnosticError='';
       if(this.settingsTab==='diagnostics')this.loadPanelDiagnostics();
       if(this.settingsTab==='recovery')this.openHistory();
@@ -1512,6 +1659,8 @@ function app() {
         this.statisticsZoneAvailable=qeliReportOffsetValid(r.settings.report_utc_offset_minutes);
         this.statisticsDraft={...this.statisticsDraft,max_mib:null,report_utc_offset_minutes:0,...r.settings};
         this.statisticsStorage={...r.storage,...r.capacity_eviction};
+        this.backupStatisticsSupported=r.backup_statistics_supported===true;
+        this.backupDatabaseExists=this.backupStatisticsSupported && r.database_exists===true;
         this.statisticsLoaded=true;this.statisticsBaseline=qeliStamp(this.statisticsDraft);
         this.statisticsRevision=Number.isSafeInteger(r.revision)&&r.revision>=0?r.revision:null;
         this.statisticsNeedsReload=this.statisticsRevision===null;
@@ -1798,7 +1947,7 @@ function app() {
       if (!wasOpen) this.confirmOrigin = origin;
       const sequence = ++this.confirmSequence;
       this.confirmModal = { show:true,title:d.title,message:d.message,
-        danger:d.danger,label:d.label,cancelLabel:d.cancelLabel,alternateLabel:d.alternateLabel,_resolve:d.resolve };
+        danger:d.danger,label:d.label,cancelLabel:d.cancelLabel,alternateLabel:d.alternateLabel,option:d.option || null,_resolve:d.resolve };
       const focus = () => { if (!this.destroyed && sequence === this.confirmSequence && this.confirmModal.show) this.focusConfirm(); };
       if (typeof this.$nextTick === 'function') this.$nextTick(focus);
       else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus);

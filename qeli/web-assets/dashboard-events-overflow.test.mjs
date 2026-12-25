@@ -4,7 +4,9 @@ import {test} from 'node:test';
 import vm from 'node:vm';
 const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
 const html=read('../src/web/templates/dashboard.html');
-const script=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+const layout=readFileSync(new URL('../src/web/templates/layout.html',import.meta.url),'utf8');
+const script=layout.slice(layout.indexOf('function qeliLatestReader('),layout.indexOf('function qeliRestartProbeAdvice('))+
+  html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
 const context=(extra={})=>{
   const c={window:{},document:{hidden:false,addEventListener(){}},qeliT:v=>v,URLSearchParams,qeliStatusRefreshMs:()=>10000,...extra};
   vm.runInNewContext(script,c); return c;

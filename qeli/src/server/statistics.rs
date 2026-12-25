@@ -13,6 +13,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+pub(crate) mod backup;
 pub(crate) mod user_overview;
 
 const DB_PATH: &str = "/var/lib/qeli/statistics.sqlite3";
@@ -487,6 +488,7 @@ impl Statistics {
         Ok(
             json!({"ok":true,"settings":inner.settings,"error":inner.error,
             "database_exists":inner.connection.is_some(),"revision":inner.revision,
+            "backup_statistics_supported":true,
             "storage":storage_status(inner.path.as_deref(), inner.settings),
             "capacity_eviction":capacity_status(inner.connection.as_ref())?,
             "session_quality":session_quality(&inner, now())?}),

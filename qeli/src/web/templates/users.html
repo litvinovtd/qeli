@@ -219,9 +219,11 @@
                    @toggle="updateRowMenuState($event)" @keydown="handleRowMenuKeys($event)">
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'limit', $event)">Set data cap / expiry</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" @click="runUserMenuAction(u, 'reset', $event)">Reset usage counter</button>
+                <button x-show="u.enabled && presence(u.username) === 'online'" class="dui-btn dui-btn-sm dui-btn-ghost row-menu-warn" type="button" role="menuitem" tabindex="-1"
+                        aria-haspopup="dialog" :disabled="!canKick(u)" @click="runUserMenuAction(u, 'kick', $event)">End sessions</button>
                 <button class="dui-btn dui-btn-sm dui-btn-ghost" type="button" role="menuitem" tabindex="-1" :class="u.enabled ? 'row-menu-warn' : 'row-menu-enable'"
                         :disabled="saving || bulkBusy || !!loadError" @click="runUserMenuAction(u, 'toggle', $event)"
-                        x-text="u.enabled ? 'Disable' : 'Enable'"></button>
+                        x-text="qeliT(u.enabled ? 'Disable account' : 'Enable account')" data-i18n-skip></button>
                 <button type="button" role="menuitem" tabindex="-1" class="row-menu-danger dui-btn dui-btn-sm dui-btn-ghost"
                         :disabled="saving || bulkBusy || !!loadError" @click="runUserMenuAction(u, 'delete', $event)">Delete</button>
               </div>
@@ -284,6 +286,8 @@
 
 
   <!-- ── Create / Edit Modal (shared body) ── -->
+  {{kick_dialog}}
+
   <dialog x-cloak class="qeli-dialog qeli-dialog-lg dui-card" aria-labelledby="qeli-user-editor-title" x-effect="syncDialog($el, modal === 'create' || modal === 'edit')" @cancel.prevent="closeUserModal()" @click.self="closeUserModal()">
     <div class="qeli-dialog-panel users-form-modal" @click.stop>
       <div class="qeli-dialog-header transport-details-header shrink-0">
@@ -1250,8 +1254,14 @@ function usersPage() {
 
 
     userActionId(name) { return 'user-actions-' + encodeURIComponent(name); },
+    get kickRows() { return this.kickModal.rows; },
+    canKick({username}) {
+      return !this.destroyed && !document.hidden && !this.saving && !this.bulkBusy && !this.loadError &&
+        this.presence(username) === 'online' && this.users.some(u => u.username === username && u.enabled);
+    },
     runUserMenuAction(user, action, event) {
       this.closeRowMenu(event.currentTarget.closest('.row-action-menu'));
+      if (action === 'kick') return this.kickUser(user);
       if (action === 'toggle') return this.setEnabled(user, !user.enabled);
       if (action === 'delete') return this.del(user);
       return this.openUsage(user.username, this.usageFor(user.username), action);
@@ -1414,6 +1424,7 @@ function usersPage() {
     },
     destroy() {
       this.destroyed = true; this.loadSequence++;
+      this.resetKick();
       this.loading = false;
       this.stopActionColumnWatch?.();
       this.stopActionColumnWatch = null;
@@ -1965,9 +1976,9 @@ function usersPage() {
       const action = enabled ? 'enable' : 'disable';
       this.saving = u.username;
       try {
-      if (!enabled && !await this.confirmDialog('Disable user',
-            () => qeliTf('Disable "{}"?', u.username) + '\n' + qeliT('Active sessions will be kicked.'),
-            { danger: true, label: 'Disable' })) return;
+      if (!enabled && !await this.confirmDialog('Disable account',
+            () => qeliTf('Disable "{}"?', u.username) + '\n' + qeliT('All active sessions will end. The user cannot connect again, even manually, until you enable the account.'),
+            { danger: true, label: 'Disable account' })) return;
         if (this.destroyed || this.readErrors.users) return;
         const r = await apiFetch('api/users/' + encodeURIComponent(u.username) + '/' + action, {
           method: 'POST', headers: { 'X-Qeli-Revision': revision },
@@ -2123,7 +2134,7 @@ function usersPage() {
       }
     },
   };
-  return page;
+  return qeliKickActions(page);
 }
 document.addEventListener('alpine:init', () => Alpine.data('usersPage', () => qeliManagedPage('users', usersPage())));
 </script>

@@ -38,6 +38,7 @@ function render(route) {
   const [name,title]=pages.get(route);
   const nonce=crypto.randomBytes(16).toString('hex');
   const body=(name==='login'?readTemplate(name):readTemplate('layout').replace('{{content}}',()=>readTemplate(name)))
+    .replace('{{kick_dialog}}',()=>readTemplate('kick_dialog'))
     .replaceAll('{{page}}',name==='api_access'?'api-access':name).replaceAll('{{title}}',title)
     .replaceAll('{{assetver}}','fixture').replaceAll('{{version}}','0.8.8').replaceAll('{{basehref}}','/').replaceAll('{{baseroot}}','/')
     .replaceAll('{{transportPeerSupported}}','true').replaceAll('{{client_peer_direct_supported}}','true').replaceAll('{{client_gateway_default}}','false')
@@ -83,11 +84,11 @@ function response(url,method) {
   if(p==='/api/users/fixture-user/disable'&&method==='POST')return {ok:true,message:'Fixture disabled'};
   if(p==='/api/users/fixture-user'&&method==='DELETE')return {ok:false,kind:'user_revision_conflict',error:'Fixture revision conflict'};
   if(p==='/api/groups')return {ok:true,groups:{},revisions:{}};
-  if(p==='/api/usage')return {ok:true,usage:[{username:account.username,used_down:10,used_up:20,active:true,revision}],presence_available:true};
+  if(p==='/api/usage')return {ok:true,usage:[{username:account.username,used_down:10,used_up:20,active:true,online:true,revision}],presence_available:true};
   if(p==='/api/usage/summary')return {ok:true,total_down:100,total_up:50};
   if(p==='/api/blocked')return {ok:true,vpn_available:true,blocked:{vpn:[block],panel:[]}};
   if(p==='/api/blocked/settings')return {ok:true,revision,settings:{vpn:lockout,panel:lockout}};
-  if(p==='/api/statistics/settings')return {ok:true,settings,revision:0,storage:{default_max_mib:256,max_mib:256,database_bytes:0,wal_bytes:0},capacity_eviction:{last_eviction:null,deleted_rows:0}};
+  if(p==='/api/statistics/settings')return {ok:true,settings,revision:0,backup_statistics_supported:true,database_exists:true,storage:{default_max_mib:256,max_mib:256,database_bytes:0,wal_bytes:0},capacity_eviction:{last_eviction:null,deleted_rows:0}};
   if(/^\/api\/statistics\/(users|profiles)(\/export)?$/.test(p)){
     const month=url.searchParams.get('month'),days=Number(url.searchParams.get('days')||30),pin=url.searchParams.get('until');
     const from=url.searchParams.get('from'),to=url.searchParams.get('to');
@@ -515,7 +516,22 @@ async function interact(page,name) {
     restartFixture=healthyRestart;
     await click(page,'loadPanelDiagnostics(true)');await restartCheck.getByText('Restart permitted',{exact:true}).waitFor();
     assert.equal(await restartCheck.locator('code').count(),0);
-    await click(page,"setSettingsTab('backup')");await click(page,"setSettingsTab('statistics')");
+    await click(page,"setSettingsTab('backup')");
+    const include=page.locator('input[x-model="includeBackupStatistics"]');
+    await include.waitFor({state:'visible'});assert(!await include.isChecked());
+    await include.check();assert(await include.isChecked());
+    await click(page,'chooseRestore()');
+    await page.locator('input[x-ref="restoreFile"]').setInputFiles({
+      name:'fixture.tar.gz',mimeType:'application/gzip',buffer:Buffer.from('fixture')
+    });
+    const restoreOption=page.locator('#qeli-confirm-dialog input[type=checkbox]');
+    await restoreOption.waitFor({state:'visible'});
+    assert(!await restoreOption.isChecked());
+    await restoreOption.check();assert(await restoreOption.isChecked());
+    await cancelConfirmation(page);
+    await click(page,'openSettings()');
+    await include.waitFor({state:'visible'});assert(!await include.isChecked());
+    await click(page,"setSettingsTab('statistics')");
     const reportZone=modal.locator('#statistics-time-zone-label');
     await reportZone.waitFor({state:'visible'});
     assert.equal(await reportZone.innerText(),'Report time zone');
@@ -636,6 +652,20 @@ async function interact(page,name) {
     await closeDialog(page,share);
     await page.locator('.row-menu-trigger').first().click();
     const menu=page.locator('[popover]:popover-open');await menu.waitFor({state:'visible'});
+    await page.evaluate(()=>setQeliLang('ru'));
+    const kickAction="runUserMenuAction(u, 'kick', $event)";
+    assert.equal(await action(page,kickAction).innerText(),'Завершить сессии');
+    assert.equal(await action(page,"runUserMenuAction(u, 'toggle', $event)").innerText(),'Отключить учётную запись');
+    await click(page,kickAction);
+    const kick=await dialog(page,'qeli-kick-title');
+    await kick.locator('input[value=allow]').waitFor({state:'visible'});
+    assert(await kick.locator('input[value=allow]').isChecked());
+    assert.match(await kick.innerText(),/fixture-udp/);
+    await kick.locator('input[value=stop]').check();
+    assert.equal(await kick.locator('button[\\@click="confirmKick()"]').innerText(),'Отключить без автопереподключения');
+    await closeDialog(page,kick);
+    await page.evaluate(()=>setQeliLang('en'));
+    await page.locator('.row-menu-trigger').first().click();
     for(const expression of ["runUserMenuAction(u, 'toggle', $event)","runUserMenuAction(u, 'delete', $event)"])assert(await action(page,expression).isEnabled());
     await click(page,"runUserMenuAction(u, 'toggle', $event)");await cancelConfirmation(page);
     await page.locator('.row-menu-trigger').first().click();
@@ -1137,6 +1167,8 @@ async function main(){
       return route.fulfill({status:fs.existsSync(file)?200:404,contentType:mime,body:fs.existsSync(file)?fs.readFileSync(file):''});
     }
     if(url.pathname.startsWith('/api/')){
+      if(url.pathname==='/api/restore' && url.search==='?inspect=1' && req.method()==='POST')
+        return route.fulfill({status:200,json:{ok:true,has_statistics:true}});
       requests.push(url.pathname);if(!['GET','HEAD'].includes(req.method()))writes.push([url.pathname,req.method()]);
       const value=response(url,req.method());if(value.error?.startsWith('Fixture endpoint not implemented'))unhandled.add(url.pathname);
       return route.fulfill({status:200,json:value});

@@ -448,6 +448,12 @@ and page controls above the list.
 **Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Disable direct peer connections** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
 ### Active connection actions
+In **Users**, open an online user's action menu and choose **End sessions**.
+This opens the dashboard dialog. Choose a profile if several are active.
+The panel checks sessions and reconnect support again before submitting.
+**Disable account** is separate: it ends all sessions and blocks even manual
+sign-in until an administrator enables the account again.
+
 Each row of the live-client table carries two operations; both go to the data plane over
 the control socket and take effect immediately.
 
@@ -549,8 +555,10 @@ request is not dispatched while the first is running.
   the entire archived users database. Accounts created after the backup can be
   lost in either mode. Exact restore preserves hidden operational entries,
   writer lock files and routing hook dependencies. Cancel, Escape, the close
-  button and clicking outside the dialog dismiss it without uploading.
-  Every archive entry must be a regular file or a directory under `qeli/`.
+  button and clicking outside the dialog cancel the restore. The panel uploads
+  the file for a read-only listing before confirmation. The archive accepts
+  regular files and directories under `qeli/` and one optional top-level
+  `statistics.sqlite3` file.
   A path component consisting of `..` is forbidden. Names such as
   `site..east.conf` are supported.
 - Before publishing anything the server snapshots the
@@ -596,6 +604,55 @@ finish under the lock; no hard filesystem I/O deadline is promised. Cancelling a
 does not cancel a running restore. A duplicate restore immediately receives HTTP 409,
 including while the first awaits the config lock. [Troubleshooting](TROUBLESHOOTING.md#659-backuprestore-timeout-archive-limit-and-incomplete-snapshot).
 
+
+#### Statistics in backups
+
+Backups exclude statistics by default. When the database exists, even if
+recording is disabled, **Settings → Backups → Include statistics database**
+(`GET /api/backup?statistics=1`) adds a consistent SQLite snapshot including
+committed WAL data. A missing database or an archive over the size limits
+causes the requested download to fail. Back up large databases separately.
+
+The panel first uses `POST /api/restore?inspect=1` to list the archive without
+changing configuration or history. If the file contains a snapshot, the
+confirmation offers a separate, unchecked **Restore statistics too** option.
+Leaving it unchecked preserves history even for exact restores. Selecting it
+(`statistics=1`, optionally with `exact=1`) replaces metrics, user history
+and completed sessions rather than merging them. The server checks format,
+integrity and the storage limit before publication. A missing or corrupt
+snapshot is rejected. When restoring history, the manual rollback archive
+also includes the previous database if present. Local recording, retention
+and timezone settings are preserved. Recording stays off on a fresh server.
+Statistics do not replace accounting or quotas.
+
+#### Manual SQLite backup
+
+The default path is `/var/lib/qeli/statistics.sqlite3`. Use the absolute path
+from `QELI_STATISTICS_FILE` if configured. Panel backups and restores require
+the database to live outside `/etc/qeli`. For a live server use
+[SQLite .backup](https://sqlite.org/cli.html), not `cp` of the main file alone:
+recent transactions may still be in the [WAL](https://sqlite.org/wal.html).
+The snapshot contains usernames and connection history. Run this with read
+access to the database in a protected directory with `sqlite3` and `mktemp`:
+
+```sh
+set -eu
+umask 077
+db=/var/lib/qeli/statistics.sqlite3
+test -f "$db"
+backup_dir=$(mktemp -d)
+sqlite3 -readonly "$db" ".backup '$backup_dir/statistics.sqlite3'"
+test "$(sqlite3 -readonly "$backup_dir/statistics.sqlite3" 'PRAGMA integrity_check;')" = ok
+printf '%s\n' "$backup_dir/statistics.sqlite3"
+```
+
+Move the verified snapshot to secure off-server storage. To restore manually,
+stop Qeli and every process using the database. Move the old database and its
+optional `-wal` and `-shm` files together to a separate directory. Install the
+verified snapshot at the configured path with the service owner and mode
+`0600`. Do not reuse the previous WAL or SHM. Start Qeli and review settings
+and reports. Unlike panel restore, replacing the whole file manually also
+restores settings from the snapshot.
 
 ### Failure during archive restoration
 

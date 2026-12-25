@@ -20,7 +20,8 @@ pub async fn dashboard(State(state): State<Arc<ServerState>>, headers: HeaderMap
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())
         .replace("{{page}}", "dashboard")
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{content}}", &content);
+        .replace("{{content}}", &content)
+        .replace("{{kick_dialog}}", include_str!("../templates/kick_dialog.html"));
 
     Html(html).into_response()
 }

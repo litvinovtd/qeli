@@ -1,0 +1,44 @@
+  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-kick-title" x-effect="syncDialog($el, kickModal.show)" @cancel.prevent="closeKick()" @click.self="closeKick()">
+    <div class="qeli-dialog-panel" @click.stop>
+      <div class="qeli-dialog-header">
+        <div>
+          <h3 id="qeli-kick-title">End sessions</h3>
+          <p data-i18n-skip><strong x-text="kickModal.username"></strong><span x-show="kickModal.profile"> · <span x-text="kickModal.profile"></span></span></p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeKick()" :disabled="kickModal.saving" :aria-label="qeliT('Close')">
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="qeli-dialog-body kick-options">
+        <p class="qeli-caption" role="status" x-show="kickModal.loading">Loading sessions…</p>
+        <label x-show="kickModal.profiles.length > 1">
+          <span>Profile</span>
+          <select class="inp inp-compact dui-select dui-select-sm" :disabled="kickModal.saving"
+                  :value="kickModal.profile" @change="selectKickProfile($event.target.value)">
+            <template x-for="profile in kickModal.profiles" :key="profile">
+              <option :value="profile" x-text="profile" :selected="profile === kickModal.profile" data-i18n-skip></option>
+            </template>
+          </select>
+        </label>
+        <p class="qeli-caption" x-show="kickModal.profile">All sessions of this user on the selected profile will end. The account stays active.</p>
+        <fieldset x-show="kickModal.supported === true" :disabled="kickModal.saving" :aria-label="qeliT('Reconnection')">
+          <label>
+            <input type="radio" name="kick-mode" value="allow" x-model="kickModal.mode">
+            <span><strong>End session</strong><span class="field-desc">The client can reconnect automatically if enabled in its settings.</span></span>
+          </label>
+          <label>
+            <input type="radio" name="kick-mode" value="stop" x-model="kickModal.mode">
+            <span><strong>Disconnect without automatic reconnect</strong><span class="field-desc">Start the connection manually on the device to reconnect.</span></span>
+          </label>
+        </fieldset>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.supported == null">This server does not offer a choice. The client may need to be started manually.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.supported === false">This client does not support reconnect control. It may reconnect after the session ends.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.mixed">Some sessions do not support reconnect control and may reconnect.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="!kickModal.loading && !kickModal.saving && !canConfirmKick" role="status">Session data changed or is unavailable. Close this dialog and check the connections again.</p>
+      </div>
+      <div class="qeli-dialog-footer">
+        <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeKick()" :disabled="kickModal.saving">Cancel</button>
+        <button type="button" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="confirmKick()" :disabled="!canConfirmKick" x-text="kickActionLabel" data-i18n-skip></button>
+      </div>
+    </div>
+  </dialog>

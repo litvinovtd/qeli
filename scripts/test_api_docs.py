@@ -68,6 +68,26 @@ class ApiDocsTests(unittest.TestCase):
                 self.assertIn('id="get-api-statistics-users-export"', html)
                 self.assertIn('id="get-api-server-restart-advisory"', html)
 
+    def test_backup_statistics_is_opt_in_and_inspection_is_distinct(self):
+        for root in ("/api", "/api/v1"):
+            download = self.methods["get", root + "/backup"]
+            restore = self.methods["post", root + "/restore"]
+            for operation, names in ((download, {"statistics"}), (restore, {"exact", "inspect", "statistics"})):
+                params = {p["name"]: p for p in operation["parameters"]}
+                self.assertEqual(set(params), names)
+                for param in params.values():
+                    self.assertFalse(param["required"])
+                    self.assertFalse(param["schema"]["default"])
+            response = self.dereference(restore["responses"]["200"])
+            schema = self.validator(response["content"]["application/json"]["schema"])
+            schema.validate({"ok": True, "has_statistics": True})
+            schema.validate({"ok": True, "message": "restored", "restart_required": True,
+                             "statistics_restored": False, "rollback_snapshot": "previous.tgz"})
+            self.assertFalse(schema.is_valid({"ok": True}))
+            self.assertFalse(schema.is_valid({"ok": True, "has_statistics": True, "message": "restored",
+                                              "restart_required": True, "statistics_restored": True,
+                                              "rollback_snapshot": "previous.tgz"}))
+
     def test_statistics_settings_and_history_contract(self):
         op = self.methods["post", "/api/statistics/settings"]
         revision = next(p for p in op["parameters"] if p["name"] == "X-Qeli-Revision")

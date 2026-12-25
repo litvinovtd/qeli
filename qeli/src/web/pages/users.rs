@@ -42,7 +42,8 @@ async fn render(
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())
         .replace("{{page}}", page)
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{content}}", content);
+        .replace("{{content}}", content)
+        .replace("{{kick_dialog}}", include_str!("../templates/kick_dialog.html"));
 
     Html(html).into_response()
 }

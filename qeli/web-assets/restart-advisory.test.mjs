@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const html=readFileSync(new URL('../src/web/templates/dashboard.html',import.meta.url),'utf8');
 const layout=readFileSync(new URL('../src/web/templates/layout.html',import.meta.url),'utf8');
 const i18n=readFileSync(new URL('../src/web/assets/i18n.js',import.meta.url),'utf8');
-const probeHelper=layout.slice(layout.indexOf('function qeliRestartProbeAdvice('),layout.indexOf('function qeliRowMenu()'));
+const probeHelper=layout.slice(layout.indexOf('function qeliLatestReader('),layout.indexOf('function qeliRowMenu()'));
 const script=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
 function fixture(apiFetch=async()=>({ok:true,capability:'authorized'})){
   const c={window:{},document:{hidden:false,addEventListener(){}},qeliT:v=>v,URLSearchParams,qeliStatusRefreshMs:()=>10000,apiFetch};

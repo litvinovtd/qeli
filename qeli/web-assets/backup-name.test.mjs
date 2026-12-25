@@ -15,13 +15,24 @@ function fixture({hostname,status,reply=response()}={}){
     document:{hidden:false,addEventListener(){},body:{appendChild(){}},createElement:()=>({click(){downloads.push(this.download);},remove(){}})},
     URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}},
     apiFetch:async(url,options)=>{reads.push([url,options]);assert.equal(url,'api/status');return typeof status==='function'?status():status??{ok:true,hostname};},
-    fetch:async(url,options)=>{backupReads.push([url,options]);assert.equal(url,'api/backup');return reply;},
+    fetch:async(url,options)=>{backupReads.push([url,options]);return reply;},
   };
   vm.runInNewContext(script,context);
   const model=context.panelBackupController();
   model.qeliT=value=>value;model.destroyed=false;
   return {model,downloads,reads,backupReads};
 }
+
+test('statistics require both an existing database and explicit selection',async()=>{
+  const {model,backupReads}=fixture({hostname:'msk'});
+  model.backupDatabaseExists=true;
+  await model.downloadBackup();
+  model.includeBackupStatistics=true;
+  await model.downloadBackup();
+  model.backupDatabaseExists=false;
+  await model.downloadBackup();
+  assert.deepEqual(backupReads.map(([url])=>url),['api/backup','api/backup?statistics=1','api/backup']);
+});
 
 test('loaded server hostname is reused for the backup, retaining the server timestamp and archive format',async()=>{
   const {model,downloads,reads,backupReads}=fixture({hostname:'msk'});
