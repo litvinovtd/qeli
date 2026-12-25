@@ -1238,6 +1238,8 @@ fn obfs_datagram_open_in_place(key: &[u8; 32], datagram: &mut [u8]) -> Option<us
 /// socket API the handlers use (`send_to`/`recv_from` on the server, the
 /// connected `send`/`recv` on the client).
 pub struct ObfsUdp {
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    probes: Option<std::sync::Arc<crate::protocol::pmtu::ProbeSender>>,
     // Written only for an asynchronous error on this exact connected socket.
     // No per-datagram atomic operation is added to the normal RX/TX path.
     #[cfg(any(feature = "client", test))]
@@ -1289,6 +1291,13 @@ impl ObfsUdp {
     }
 
     pub fn new(sock: tokio::net::UdpSocket, key: Option<[u8; 32]>) -> Self {
+        Self::from_shared(std::sync::Arc::new(sock), key)
+    }
+
+    pub(crate) fn from_shared(
+        sock: std::sync::Arc<tokio::net::UdpSocket>,
+        key: Option<[u8; 32]>,
+    ) -> Self {
         #[cfg(all(target_os = "linux", any(feature = "client", test)))]
         let initial_mtu = sock
             .peer_addr()
@@ -1296,7 +1305,9 @@ impl ObfsUdp {
             .and_then(|peer| crate::protocol::pmtu::socket_path_mtu(&sock, peer.is_ipv6()))
             .unwrap_or(0);
         Self {
-            sock: std::sync::Arc::new(sock),
+            sock,
+            #[cfg(all(target_os = "linux", feature = "server"))]
+            probes: None,
             #[cfg(any(feature = "client", test))]
             pmtu_error_mtu: std::sync::atomic::AtomicU32::new(u32::MAX),
             key,
@@ -1324,6 +1335,8 @@ impl ObfsUdp {
     ) -> Self {
         Self {
             sock: self.sock.clone(),
+            #[cfg(all(target_os = "linux", feature = "server"))]
+            probes: self.probes.clone(),
             #[cfg(any(feature = "client", test))]
             pmtu_error_mtu: std::sync::atomic::AtomicU32::new(u32::MAX),
             key: self.key,
@@ -1342,6 +1355,25 @@ impl ObfsUdp {
         source: crate::transport_core::udp_source::LocalAddress,
     ) -> bool {
         self.source == Some(source)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) fn with_probes(
+        mut self,
+        sender: std::sync::Arc<crate::protocol::pmtu::ProbeSender>,
+    ) -> Self {
+        self.probes = Some(sender);
+        self
+    }
+
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) fn probe_path(
+        &self,
+    ) -> Option<(
+        &crate::protocol::pmtu::ProbeSender,
+        crate::transport_core::udp_source::LocalAddress,
+    )> {
+        Some((self.probes.as_deref()?, self.source?))
     }
 
     /// Two immutable views may refer to the same socket and local endpoint.

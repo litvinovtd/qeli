@@ -473,10 +473,10 @@
         </div>
 
         </section>
-        <section id="user-editor-restrictions" x-show="userEditorView === 'restrictions'" class="space-y-4"
+        <section id="user-editor-restrictions" x-show="userEditorView === 'restrictions'"
                  :aria-label="qeliT('Restrictions')">
           <p x-show="!scheduleSupported" class="field-desc" role="status">Update the server to use connection restrictions.</p>
-          <div x-show="scheduleSupported" class="space-y-4">
+          <div x-show="scheduleSupported" class="schedule-form">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label class="field-label" for="user-schedule-mode">Weekly schedule</label>
@@ -495,50 +495,108 @@
                 </select>
               </div>
             </div>
-            <p class="field-desc" id="user-schedule-zone-hint">Fixed UTC offset for the schedule and temporary block. No daylight saving changes.</p>
-            <div x-show="form.schedule.mode !== 'off'" class="space-y-3">
+            <p class="field-desc" id="user-schedule-zone-hint">All times use the selected UTC offset, without daylight saving changes.</p>
+            <div class="schedule-week" x-show="form.schedule.mode !== 'off'">
+              <div class="schedule-heading">
+                <h4 x-text="qeliT(form.schedule.mode === 'allow' ? 'Allowed periods' : 'Blocked periods')" data-i18n-skip></h4>
+                <button type="button" class="qeli-link" @click="addScheduleRule()" :disabled="form.schedule.rules.length >= 32">+ Add period</button>
+              </div>
               <template x-for="(rule, index) in form.schedule.rules" :key="rule.id">
-                <div class="space-y-2">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="field-label" x-text="qeliTf('Period {}',index+1)" data-i18n-skip></span>
-                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeScheduleRule(index)" :aria-label="qeliTf('Remove period {}',index+1)"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
+                <div class="schedule-rule">
+                  <div class="schedule-rule-head">
+                    <button class="schedule-rule-toggle" type="button" @click="toggleScheduleEditor(rule)" :aria-expanded="scheduleEditorId === rule.id">
+                      <span class="schedule-chevron" aria-hidden="true"></span>
+                      <span x-text="scheduleRuleLabel(rule)" data-i18n-skip></span>
+                    </button>
+                    <button type="button" class="qeli-link" @click="copyScheduleRule(rule)" :disabled="form.schedule.rules.length >= 32" :aria-label="qeliTf('Copy period {}',index+1)">Copy</button>
+                    <button type="button" class="schedule-remove" @click="removeScheduleRule(index)" :aria-label="qeliTf('Remove period {}',index+1)" :title="qeliTf('Remove period {}',index+1)"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                   </div>
-                  <div class="flex flex-wrap gap-2" role="group" :aria-label="qeliT('Weekdays')">
-                    <template x-for="day in scheduleDays" :key="day.value">
-                      <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost qeli-segment" :aria-pressed="rule.days.includes(day.value)" :aria-label="qeliT(day.name)" @click="toggleScheduleDay(rule,day.value)" x-text="qeliT(day.short)" data-i18n-skip></button>
-                    </template>
+                  <div class="schedule-rule-edit" x-show="scheduleEditorId === rule.id">
+                    <div class="schedule-days" role="group" :aria-label="qeliT('Weekdays')">
+                      <template x-for="day in scheduleDays" :key="day.value">
+                        <button type="button" class="schedule-day" :aria-pressed="rule.days.includes(day.value)" :aria-label="qeliT(day.name)" @click="toggleScheduleDay(rule,day.value)" x-text="qeliT(day.short)" data-i18n-skip></button>
+                      </template>
+                    </div>
+                    <div class="schedule-presets">
+                      <button type="button" class="qeli-link" @click="setScheduleDays(rule,'work')">Workdays</button>
+                      <button type="button" class="qeli-link" @click="setScheduleDays(rule,'weekend')">Weekends</button>
+                      <button type="button" class="qeli-link" @click="setScheduleDays(rule,'all')">Every day</button>
+                    </div>
+                    <div class="schedule-hours">
+                      <label class="field-label">From<input type="time" class="inp dui-input dui-input-sm" x-model="rule.start" :disabled="rule.allDay"></label>
+                      <label class="field-label">Until<input type="time" class="inp dui-input dui-input-sm" x-model="rule.end" :disabled="rule.allDay"></label>
+                      <label class="schedule-all-day">
+                        <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="rule.allDay">
+                        <span>All day</span>
+                      </label>
+                    </div>
+                    <p x-show="scheduleRuleError(rule)" class="qeli-caption qeli-tone-warning" x-text="scheduleRuleError(rule)" data-i18n-skip></p>
+                    <p x-show="!rule.allDay && rule.end < rule.start && rule.end !== '00:00'" class="field-desc">Ends the next day.</p>
                   </div>
-                  <div class="flex flex-wrap gap-2">
-                    <button type="button" class="qeli-link" @click="setScheduleDays(rule,'work')">Workdays</button>
-                    <button type="button" class="qeli-link" @click="setScheduleDays(rule,'weekend')">Weekends</button>
-                    <button type="button" class="qeli-link" @click="setScheduleDays(rule,'all')">Every day</button>
-                  </div>
-                  <label class="flex items-center gap-2 text-xs font-medium">
-                    <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="rule.allDay">
-                    <span>All day</span>
-                  </label>
-                  <div x-show="!rule.allDay" class="grid grid-cols-2 gap-3">
-                    <label class="field-label">From<input type="time" class="inp dui-input dui-input-sm" x-model="rule.start"></label>
-                    <label class="field-label">Until<input type="time" class="inp dui-input dui-input-sm" x-model="rule.end"></label>
-                  </div>
-                  <p x-show="!rule.allDay && rule.end < rule.start" class="field-desc">Ends the next day.</p>
                 </div>
               </template>
-              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="addScheduleRule()" :disabled="form.schedule.rules.length >= 32">+ Add period</button>
-            </div>
-            <div>
-              <label class="field-label" for="user-block-until">Block connections until</label>
-              <div class="flex items-center gap-2">
-                <input id="user-block-until" type="datetime-local" class="inp dui-input dui-input-sm" x-model="form.schedule.until" aria-describedby="user-block-hint">
-                <button type="button" x-show="form.schedule.until" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="form.schedule.until = ''">Clear</button>
+              <div class="schedule-overview" x-show="weeklyAvailability.length">
+                <div class="schedule-heading">
+                  <h4>Weekly access</h4>
+                  <div class="schedule-legend"><span>Allowed</span><span>Blocked</span></div>
+                </div>
+                <div class="schedule-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+                <template x-for="day in weeklyAvailability" :key="day.value">
+                  <div class="schedule-line" role="img" :aria-label="day.description" :title="day.description">
+                    <span x-text="qeliT(day.short)" data-i18n-skip></span>
+                    <div class="schedule-track">
+                      <template x-for="segment in day.allowed" :key="segment.start">
+                        <span :style="segment.style"></span>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+                <p class="field-desc" x-show="form.schedule.until || form.schedule.end || form.schedule.pause">Date limits and temporary blocks apply separately.</p>
               </div>
-              <p id="user-block-hint" class="field-desc">Optional. Overrides the weekly schedule until the selected time.</p>
             </div>
-            <label class="flex items-center gap-2 text-xs font-medium" x-show="form.schedule.mode !== 'off' || form.schedule.until">
+            <div class="schedule-dates">
+              <div class="schedule-heading">
+                <h4>Access period</h4>
+                <button type="button" class="qeli-link" x-show="form.schedule.until || form.schedule.end" @click="clearScheduleDates()">Clear dates</button>
+              </div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label class="field-label" for="user-block-until">Allow connections from</label>
+                  <input id="user-block-until" type="datetime-local" class="inp dui-input dui-input-sm" x-model="form.schedule.until" aria-describedby="user-block-hint">
+                </div>
+                <div x-show="accessPeriodsSupported">
+                  <label class="field-label" for="user-allowed-until">Block connections from</label>
+                  <input id="user-allowed-until" type="datetime-local" class="inp dui-input dui-input-sm" x-model="form.schedule.end" aria-describedby="user-block-hint">
+                </div>
+              </div>
+              <p id="user-block-hint" class="field-desc" x-text="scheduleDateSummary" data-i18n-skip></p>
+              <div x-show="accessPeriodsSupported">
+                <button type="button" class="qeli-link" x-show="!form.schedule.pause" @click="form.schedule.pause = true">+ Add temporary block</button>
+                <div x-show="form.schedule.pause" class="schedule-pause">
+                  <div class="schedule-heading">
+                    <h4>Temporary block</h4>
+                    <button type="button" class="qeli-link" @click="removeSchedulePause()">Remove block</button>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label class="field-label" for="user-pause-from">Block from</label>
+                      <input id="user-pause-from" type="datetime-local" class="inp dui-input dui-input-sm" x-model="form.schedule.pauseFrom">
+                    </div>
+                    <div>
+                      <label class="field-label" for="user-pause-until">Block until</label>
+                      <input id="user-pause-until" type="datetime-local" class="inp dui-input dui-input-sm" x-model="form.schedule.pauseUntil">
+                    </div>
+                  </div>
+                  <p class="field-desc" x-text="schedulePauseSummary" data-i18n-skip></p>
+                </div>
+              </div>
+            </div>
+            <p x-show="!accessPeriodsSupported" class="field-desc">Update the server to set an end date or a temporary block.</p>
+            <label class="flex items-center gap-2 text-xs font-medium" x-show="form.schedule.mode !== 'off' || form.schedule.until || form.schedule.end || form.schedule.pause">
               <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="form.schedule.disconnect" aria-describedby="user-disconnect-hint">
               <span>Disconnect active sessions when access is blocked</span>
             </label>
-            <p class="field-desc" id="user-disconnect-hint">By default, restrictions apply only to new connections. Active sessions are checked every 10 seconds when enabled.</p>
+            <p class="field-desc" id="user-disconnect-hint" x-show="form.schedule.mode !== 'off' || form.schedule.until || form.schedule.end || form.schedule.pause">By default, restrictions apply only to new connections. Active sessions are checked every 10 seconds when enabled.</p>
           </div>
         </section>
         <div x-show="modalError" role="alert" class="qeli-notice" data-kind="error" x-text="modalError"></div>
@@ -761,7 +819,9 @@ function usersPage() {
     bulkBusy: false, usageFresh: false, presenceAvailable: false, presenceError: '', groupUnconfirmed: false,
     modal: null,   // 'create' | 'edit' | 'group' | 'share' | null
     scheduleSupported: false,
+    accessPeriodsSupported: false,
     scheduleRuleId: 0,
+    scheduleEditorId: null,
     get scheduleDays() {
       const names = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
       const short = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
@@ -782,16 +842,105 @@ function usersPage() {
         id:++this.scheduleRuleId,days:[...w.days],allDay:w.start_minute===0 && w.end_minute===1440,
         start:this.scheduleTime(w.start_minute),end:this.scheduleTime(w.end_minute%1440)
       }));
-      const until=policy?.blocked_until ? new Date((policy.blocked_until+offset*60)*1000).toISOString().slice(0,16) : '';
-      return {offset,mode:rules.length?policy.mode:'off',rules,until,disconnect:!!policy?.disconnect_active};
+      this.scheduleEditorId=rules.length===1 ? rules[0].id : null;
+      const local=value=>value ? new Date((value+offset*60)*1000).toISOString().slice(0,16) : '';
+      return {offset,mode:rules.length?policy.mode:'off',rules,until:local(policy?.blocked_until),
+        end:local(policy?.allowed_until),pause:!!policy?.pause_from,pauseFrom:local(policy?.pause_from),
+        pauseUntil:local(policy?.pause_until),disconnect:!!policy?.disconnect_active};
+    },
+    clearScheduleDates() {
+      this.form.schedule.until=this.form.schedule.end='';
+    },
+    get scheduleDateSummary() {
+      const {until,end}=this.form.schedule;
+      if(!until&&!end)return this.qeliT('No date limits.');
+      if(until&&end&&end<=until)return this.qeliT('Access must end after it starts.');
+      if(until&&end)return this.qeliT('Access is limited to this date range.');
+      return this.qeliT(until?'Access opens at the selected time.':'Access closes at the selected time.');
+    },
+    get schedulePauseSummary() {
+      const {pauseFrom,pauseUntil}=this.form.schedule;
+      return this.qeliT(!pauseFrom||!pauseUntil||pauseUntil<=pauseFrom
+        ?'Choose both block dates, with the end after the start.'
+        :'This block overrides the weekly schedule.');
+    },
+    toggleScheduleEditor(rule) {
+      this.scheduleEditorId=this.scheduleEditorId===rule.id?null:rule.id;
+    },
+    copyScheduleRule(rule) {
+      const rules=this.form.schedule.rules;
+      const index=rules.findIndex(item=>item.id===rule.id);
+      if(index<0||rules.length>=32)return;
+      this.scheduleEditorId=++this.scheduleRuleId;
+      rules.splice(index+1,0,{...rule,id:this.scheduleEditorId,days:[...rule.days]});
+    },
+    scheduleRuleLabel(rule) {
+      const days=this.scheduleDays.filter(day=>rule.days.includes(day.value));
+      const preset=days.length===7?'Every day':days.length===5&&days[4].value===5?'Workdays':
+        days.length===2&&days[0].value===6?'Weekends':!days.length?'Select days':'';
+      const label=preset?this.qeliT(preset):days.map(day=>this.qeliT(day.short)).join(', ');
+      const time=rule.allDay?this.qeliT('All day'):rule.start+'–'+rule.end+(rule.end<rule.start&&rule.end!=='00:00'?' +1':'');
+      return label+' · '+time;
+    },
+    scheduleWindow(rule) {
+      const minutes=value=>/^([01]\d|2[0-3]):[0-5]\d$/.test(value)?Number(value.slice(0,2))*60+Number(value.slice(3)):NaN;
+      const start=rule.allDay?0:minutes(rule.start),end=rule.allDay?1440:minutes(rule.end);
+      if(!rule.days.length||!Number.isInteger(start)||!Number.isInteger(end)||start===end)return null;
+      return {days:[...rule.days],start_minute:start,end_minute:end||1440};
+    },
+    scheduleRuleError(rule) {
+      if(!rule.days.length)return this.qeliT('Select at least one day for each period.');
+      return this.scheduleWindow(rule)?'':this.qeliT('Choose different start and end times or select All day.');
+    },
+    get weeklyAvailability() {
+      const {mode,rules}=this.form.schedule;
+      if(mode==='off'||!rules.length)return [];
+      const ranges=Array.from({length:7},()=>[]);
+      for(const rule of rules){
+        const window=this.scheduleWindow(rule);
+        if(!window)return [];
+        const {start_minute:start,end_minute:end}=window;
+        for(const day of window.days){
+          ranges[day-1].push([start,end>start?end:1440]);
+          if(end<start)ranges[day%7].push([0,end]);
+        }
+      }
+      return this.scheduleDays.map((day,index)=>{
+        const merged=[];
+        for(const [start,end] of ranges[index].sort((a,b)=>a[0]-b[0])){
+          const last=merged[merged.length-1];
+          if(last&&start<=last[1])last[1]=Math.max(last[1],end);
+          else merged.push([start,end]);
+        }
+        const intervals=[];
+        if(mode==='allow')intervals.push(...merged);
+        else {
+          let cursor=0;
+          for(const [start,end] of merged){
+            if(cursor<start)intervals.push([cursor,start]);
+            cursor=end;
+          }
+          if(cursor<1440)intervals.push([cursor,1440]);
+        }
+        const times=intervals.map(([start,end])=>this.scheduleTime(start)+'–'+this.scheduleTime(end)).join(', ');
+        return {...day,description:this.qeliT(day.name)+': '+(times||this.qeliT('Blocked')),
+          allowed:intervals.map(([start,end])=>({start,end,style:'left:'+start/14.4+'%;width:'+(end-start)/14.4+'%'}))};
+      });
+    },
+    removeSchedulePause() {
+      this.form.schedule.pause=false;
+      this.form.schedule.pauseFrom=this.form.schedule.pauseUntil='';
     },
     addScheduleRule() {
       const rules=this.form.schedule.rules;
-      if(rules.length<32) rules.push({id:++this.scheduleRuleId,days:[],allDay:true,start:'09:00',end:'18:00'});
+      if(rules.length>=32)return;
+      this.scheduleEditorId=++this.scheduleRuleId;
+      rules.push({id:this.scheduleEditorId,days:[],allDay:true,start:'09:00',end:'18:00'});
     },
     removeScheduleRule(index) {
       const draft=this.form.schedule;
-      draft.rules.splice(index,1);
+      const [removed]=draft.rules.splice(index,1);
+      if(removed?.id===this.scheduleEditorId)this.scheduleEditorId=draft.rules[index-1]?.id??draft.rules[0]?.id??null;
       if(!draft.rules.length)draft.mode='off';
     },
     changeScheduleMode() {
@@ -803,38 +952,54 @@ function usersPage() {
     toggleScheduleDay(rule,day) {
       rule.days=rule.days.includes(day)?rule.days.filter(d=>d!==day):[...rule.days,day].sort((a,b)=>a-b);
     },
+    // Minute controls cannot represent the seconds supplied by the API.
+    // Keep an untouched instant when only another restriction has changed.
+    scheduleSeconds(seconds,field) {
+      const original=this.form.originalSchedule?.[field];
+      return Number.isSafeInteger(original)&&original>0&&Math.floor(original/60)*60===seconds?original:seconds;
+    },
     prepareSchedule() {
       const draft=this.form.schedule;
-      if (!draft || (draft.mode==='off' && !draft.until)) return null;
+      if (!draft || (draft.mode==='off' && !draft.until && !draft.end && !draft.pause)) return null;
       const fail=message=>{this.setUserEditorView('restrictions');this.modalError=this.qeliT(message);return undefined;};
       if(!this.scheduleSupported)return fail('Update the server to use connection restrictions.');
+      if((draft.end||draft.pause)&&!this.accessPeriodsSupported)return fail('Update the server to set an end date or a temporary block.');
       if(!qeliReportOffsetValid(draft.offset))return fail('Choose a valid time zone.');
       const windows=[];
-      const minutes=value=>/^([01]\d|2[0-3]):[0-5]\d$/.test(value)?Number(value.slice(0,2))*60+Number(value.slice(3)):NaN;
+
       if(draft.mode!=='off'){
         if(!draft.rules.length||draft.rules.length>32)return fail('Add between 1 and 32 periods.');
         for(const rule of draft.rules){
-          if(!rule.days.length)return fail('Select at least one day for each period.');
-          const start=rule.allDay?0:minutes(rule.start),end=rule.allDay?1440:minutes(rule.end);
-          if(!Number.isInteger(start)||!Number.isInteger(end)||start===end)return fail('Choose different start and end times or select All day.');
-          windows.push({days:[...rule.days],start_minute:start,end_minute:end||1440});
+          const window=this.scheduleWindow(rule);
+          if(!window){
+            this.scheduleEditorId=rule.id;
+            return fail(this.scheduleRuleError(rule));
+          }
+          windows.push(window);
         }
       }
-      let blocked_until=null;
-      if(draft.until){
-        const date=new Date(draft.until+'Z');
-        if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,16)!==draft.until)return fail('Choose a valid block end time.');
-        blocked_until=date.getTime()/1000-draft.offset*60;
-        if(blocked_until<=0||blocked_until>253402300799)return fail('Choose a valid block end time.');
-      }
-      return {utc_offset_minutes:draft.offset,mode:draft.mode==='off'?'deny':draft.mode,windows,blocked_until,disconnect_active:draft.disconnect};
+      const timestamp=(value,field)=>{
+        if(!value)return null;
+        const date=new Date(value+'Z');
+        if(!Number.isFinite(date.getTime())||date.toISOString().slice(0,16)!==value)return NaN;
+        const seconds=this.scheduleSeconds(date.getTime()/1000-draft.offset*60,field);
+        return seconds>0&&seconds<=253402300799?seconds:NaN;
+      };
+      const start=timestamp(draft.until,'blocked_until'),end=timestamp(draft.end,'allowed_until');
+      const pauseFrom=draft.pause?timestamp(draft.pauseFrom,'pause_from'):null,pauseUntil=draft.pause?timestamp(draft.pauseUntil,'pause_until'):null;
+      if([start,end,pauseFrom,pauseUntil].some(Number.isNaN))return fail('Choose a valid date and time.');
+      if(start!==null&&end!==null&&end<=start)return fail('Access must end after it starts.');
+      if(draft.pause&&(!pauseFrom||!pauseUntil||pauseUntil<=pauseFrom))return fail('Choose both block dates, with the end after the start.');
+      return {utc_offset_minutes:draft.offset,mode:draft.mode==='off'?'deny':draft.mode,windows,blocked_until:start,
+        ...(end!==null?{allowed_until:end}:{}),...(draft.pause?{pause_from:pauseFrom,pause_until:pauseUntil}:{}),
+        disconnect_active:draft.disconnect};
     },
     userEditorView: 'general',
     modalSaving: false,
     modalError: '',
     workerPeerPolicy: null,
     peerPolicySequence: 0,
-    form: {schedule:{mode:'off',offset:0,rules:[],until:'',disconnect:false}}, modalBaseline: null,
+    form: {schedule:{mode:'off',offset:0,rules:[],until:'',end:'',pause:false,pauseFrom:'',pauseUntil:'',disconnect:false}}, modalBaseline: null,
     reservationConfig: null,
     reservationForm: {},
     groupForm: {},
@@ -1278,6 +1443,7 @@ function usersPage() {
         await this.readSection('users', true, () => apiFetch('api/users', {cache:'no-store'}), d => {
           if (this.modal) return;
           this.scheduleSupported = d.access_schedule_supported === true;
+          this.accessPeriodsSupported = d.access_periods_supported === true;
           this.applyUserList(d.users);
         });
       } finally { this.refreshingUsers = false; }
@@ -1290,6 +1456,7 @@ function usersPage() {
         await Promise.all([
           this.readSection('users', false, () => apiFetch('api/users', {cache:'no-store'}), d => {
             this.scheduleSupported = d.access_schedule_supported === true;
+            this.accessPeriodsSupported = d.access_periods_supported === true;
             this.applyUserList(d.users);
           }), this.loadGroups(background), this.loadProfiles(background), this.loadUsage(background),
         ]);
@@ -1503,10 +1670,12 @@ function usersPage() {
         routes: Array.isArray(u.routes) ? u.routes.map(r => ({ cidr: r.cidr, gateway: r.gateway || '', metric: (r.metric != null ? r.metric : null) })) : [],
         peer_direct_disabled: !!u.peer_direct_disabled,
         schedule: this.scheduleDraft(u.access_schedule),
+        originalSchedule: u.access_schedule ? {...u.access_schedule} : null,
         client_subnets: Array.isArray(u.client_subnets) ? [...u.client_subnets] : [],
       };
       this.modalError = '';
       this.modalSaving = false;
+      this.form.scheduleBaseline = JSON.stringify(this.form.schedule);
       this.modalBaseline = qeliStamp(this.form,['revision','plainPassword']);
       this.modal = 'edit';
       this.reservationForm = this.makeReservationForm(u.username, u.profiles, u.revision);
@@ -1737,14 +1906,15 @@ function usersPage() {
         this.modalError = qeliT('The user changed or was removed. Reload and review before retrying.');
         return;
       }
-      const schedule = this.prepareSchedule();
+      const scheduleChanged = owner.scheduleBaseline !== JSON.stringify(owner.schedule);
+      const schedule = scheduleChanged ? this.prepareSchedule() : null;
       if (schedule === undefined) return;
       this.modalSaving = true;
       try {
         const body = {
           expected_revision: owner.revision,
           peer_direct_disabled: this.form.peer_direct_disabled,
-          ...(this.scheduleSupported ? {access_schedule:schedule} : {}),
+          ...(this.scheduleSupported && scheduleChanged ? {access_schedule:schedule} : {}),
           group: this.form.group.trim() || null,
           max_sessions: this.form.max_sessions || 0,
           bandwidth: { limit_mbps: this.form.bandwidth_limit || 0 },

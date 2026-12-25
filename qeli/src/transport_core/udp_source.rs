@@ -18,7 +18,7 @@ pub(crate) struct PacketInfo {
     pub(crate) ifindex: u32,
 }
 impl LocalAddress {
-    fn new(ip: IpAddr, interface: u32) -> io::Result<Self> {
+    pub(crate) fn new(ip: IpAddr, interface: u32) -> io::Result<Self> {
         if ip.is_unspecified() || ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST) {
             return Err(invalid("UDP destination is not unicast"));
         }

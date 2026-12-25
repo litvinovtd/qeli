@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 const read=file=>readFileSync(new URL(file,import.meta.url),'utf8');
 
-test('settings uses a flat layout for both tabs without nested card frames or notices',()=>{
+test('settings uses a flat layout for all tabs without nested card frames or notices',()=>{
   const layout=read('../src/web/templates/layout.html');
   const start=layout.indexOf('id="qeli-settings-dialog"');
   const end=layout.indexOf('</dialog>',start);
@@ -16,6 +16,10 @@ test('settings uses a flat layout for both tabs without nested card frames or no
   assert.match(dialog,/aria-label="Maximum database size \(MiB\)"[^>]*min="16" max="4096"/);
   assert.match(dialog,/@click="downloadBackup\(\)"/);
   assert.match(dialog,/@click="chooseRestore\(\)"/);
+  assert.match(dialog,/@click="setSettingsTab\('recovery'\)"/);
+  assert.match(dialog,/@click="restoreHistory\(entry\)"/);
+  assert.match(dialog,/class="settings-pane settings-recovery"/);
+  assert.doesNotMatch(read('../src/web/templates/config.html'),/openHistory\(|config-history-title|restoreHistory\(entry\)/);
   assert.match(dialog,/@click="saveStatistics\(\)"/);
   assert.doesNotMatch(dialog,/x-show="backupBusy \|\| backupMessage"/);
   assert.match(layout,/this\.\$dispatch\('notify',\{msg:'Statistics settings saved',type:'success'\}\)/);

@@ -4310,6 +4310,12 @@ fn available_memory_bytes() -> u64 {
     512 * 1024 * 1024
 }
 
+// Every bound socket remains a fully serviced RX worker. One sends DF probes,
+// at least one other sends regular traffic. TUN queue count is independent.
+fn udp_listener_workers(queues: usize) -> usize {
+    queues.max(2)
+}
+
 fn server_udp_buffer_budget(
     config: &ServerConfig,
 ) -> anyhow::Result<crate::transport_core::udp_buffer::AggregateUdpBudgetPlan> {
@@ -4332,7 +4338,7 @@ fn server_udp_buffer_budget(
             profile.tun.queues.clamp(1, MAX_TUN_QUEUES)
         };
         let listener_count = 1usize.saturating_add(profile.bind.listen.len());
-        let count = queues.saturating_mul(listener_count);
+        let count = udp_listener_workers(queues).saturating_mul(listener_count);
         sockets = sockets.saturating_add(count);
         let perf = &profile.performance.udp;
         let send_kernel = if perf.send_buffer_size == 0 {
@@ -8720,10 +8726,11 @@ async fn run_profile_generation(
     let decoy_refused = Arc::new(std::sync::atomic::AtomicU64::new(0));
     // A JoinSet, not a Vec of handles: these are awaited CONCURRENTLY below. See the join
     // loop for why awaiting them in order hid bind failures.
+    let udp_workers = udp_listener_workers(nq);
     let udp_worker_count = if matches!(primary_transport, TransportProtocol::Udp) {
         listeners
             .len()
-            .checked_mul(nq)
+            .checked_mul(udp_workers)
             .ok_or_else(|| anyhow::anyhow!("profile '{}' has too many UDP workers", name))?
     } else {
         0
@@ -8752,11 +8759,11 @@ async fn run_profile_generation(
         // The CID registry uses this identity to return a migrated datagram to its immutable
         // codec owner even when it arrived on another listener or outer address family.
         let udp_worker_base = listener_index
-            .checked_mul(nq)
+            .checked_mul(udp_workers)
             .ok_or_else(|| anyhow::anyhow!("profile '{}' has too many UDP workers", name))?;
         let listener_roaming_workers = if matches!(transport, TransportProtocol::Udp) {
-            let mut workers = Vec::with_capacity(nq);
-            for wid in 0..nq {
+            let mut workers = Vec::with_capacity(udp_workers);
+            for wid in 0..udp_workers {
                 let worker_id = udp_worker_base
                     .checked_add(wid)
                     .ok_or_else(|| anyhow::anyhow!("profile '{}' UDP worker id overflow", name))?;
@@ -8989,7 +8996,7 @@ async fn run_profile_generation(
                     // N UDP workers, each on its own SO_REUSEPORT socket. The kernel
                     // flow-hashes datagrams across them (a client sticks to one worker), so
                     // UDP decrypt spreads across cores. Delivery to TUN is sharded by lease.
-                    let workers = nq;
+                    let workers = udp_workers;
                     // Bind the entire SO_REUSEPORT group before advertising readiness.
                     // A failure in a later worker must close every earlier socket.
                     let mut bound_sockets = Vec::with_capacity(workers);
@@ -9000,7 +9007,7 @@ async fn run_profile_generation(
                             profile.udp_buffer_counters.clone(),
                             state.udp_buffer_budget,
                         ) {
-                            Ok(socket) => bound_sockets.push(socket),
+                            Ok((socket, controller)) => bound_sockets.push((Arc::new(socket), controller)),
                             Err(error) => {
                                 // Setup owns the bind error; partial sockets close here.
                                 let _ = listener_ready_tx.try_send(Err(error.to_string()));
@@ -9008,10 +9015,23 @@ async fn run_profile_generation(
                             }
                         }
                     }
+                    let probes = match udp_handler::probe_sender(bound_sockets[0].0.clone()) {
+                        Ok(sender) => sender,
+                        Err(error) => {
+                            let _ = listener_ready_tx.try_send(Err(error.to_string()));
+                            return Ok(());
+                        }
+                    };
+                    let data = bound_sockets[1].0.clone();
                     let mut worker_set = tokio::task::JoinSet::new();
                     let mut roaming_workers = listener_roaming_workers.into_iter();
                     let writers = TunIngressWriters::ByLease(in_txs.into());
                     for (wid, (socket, udp_buffer)) in bound_sockets.into_iter().enumerate() {
+                        let socket = udp_handler::WorkerSockets {
+                            data: if wid == 0 { data.clone() } else { socket.clone() },
+                            receive: socket,
+                            probes: probes.clone(),
+                        };
                         let udp_state = state.clone();
                         let udp_profile = profile.clone();
                         let tun_tx_udp = TunIngress {

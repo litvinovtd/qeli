@@ -10,6 +10,12 @@ pub struct AccessSchedule {
     pub windows: Vec<AccessWindow>,
     #[serde(default)]
     pub blocked_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_until: Option<i64>,
     #[serde(default)]
     pub disconnect_active: bool,
 }
@@ -42,13 +48,37 @@ impl AccessSchedule {
         );
         anyhow::ensure!(
             !self.windows.is_empty()
-                || (self.mode == ScheduleMode::Deny && self.blocked_until.is_some()),
-            "access_schedule: a window or a temporary block is required"
+                || (self.mode == ScheduleMode::Deny
+                    && (self.blocked_until.is_some()
+                        || self.allowed_until.is_some()
+                        || self.pause_from.is_some())),
+            "access_schedule: a window or a date restriction is required"
+        );
+        anyhow::ensure!(
+            [
+                self.blocked_until,
+                self.allowed_until,
+                self.pause_from,
+                self.pause_until
+            ]
+            .into_iter()
+            .flatten()
+            .all(|t| (1..=253_402_300_799).contains(&t)),
+            "access_schedule: invalid date"
         );
         anyhow::ensure!(
             self.blocked_until
-                .is_none_or(|t| (1..=253_402_300_799).contains(&t)),
-            "access_schedule: invalid blocked_until"
+                .zip(self.allowed_until)
+                .is_none_or(|(start, end)| start < end),
+            "access_schedule: access must end after it starts"
+        );
+        anyhow::ensure!(
+            matches!((self.pause_from, self.pause_until), (None, None))
+                || self
+                    .pause_from
+                    .zip(self.pause_until)
+                    .is_some_and(|(start, end)| start < end),
+            "access_schedule: a pause requires an ordered start and end"
         );
         for window in &self.windows {
             anyhow::ensure!(
@@ -73,7 +103,13 @@ impl AccessSchedule {
     }
 
     pub fn permits(&self, now: i64) -> bool {
-        if self.blocked_until.is_some_and(|until| now < until) {
+        if self.blocked_until.is_some_and(|start| now < start)
+            || self.allowed_until.is_some_and(|end| now >= end)
+            || self
+                .pause_from
+                .zip(self.pause_until)
+                .is_some_and(|(start, end)| start <= now && now < end)
+        {
             return false;
         }
         // 1970-01-01 was Thursday. Euclidean arithmetic also handles a
@@ -109,6 +145,9 @@ mod tests {
                 end_minute: 120,
             }],
             blocked_until: None,
+            allowed_until: None,
+            pause_from: None,
+            pause_until: None,
             disconnect_active: false,
         };
         policy.validate().unwrap();
@@ -124,6 +163,45 @@ mod tests {
         policy.blocked_until = Some(start + 60);
         assert!(!policy.permits(start));
         assert!(policy.permits(start + 60));
+    }
+
+    #[test]
+    fn access_bounds_and_pause_apply_before_weekly_rules() {
+        let mut policy: AccessSchedule = serde_json::from_str(
+            r#"{"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":100,"allowed_until":500,"pause_from":200,"pause_until":300}"#,
+        ).unwrap();
+        policy.validate().unwrap();
+        for (now, allowed) in [
+            (99, false),
+            (100, true),
+            (199, true),
+            (200, false),
+            (299, false),
+            (300, true),
+            (499, true),
+            (500, false),
+        ] {
+            assert_eq!(policy.permits(now), allowed, "{now}");
+        }
+        policy.mode = ScheduleMode::Allow;
+        policy.windows.push(AccessWindow {
+            days: vec![4],
+            start_minute: 3,
+            end_minute: 6,
+        });
+        policy.validate().unwrap();
+        assert!(!policy.permits(100));
+        assert!(policy.permits(180));
+        assert!(!policy.permits(240));
+        assert!(policy.permits(300));
+        assert!(!policy.permits(360));
+        policy.allowed_until = Some(100);
+        assert!(policy.validate().is_err());
+        policy.allowed_until = None;
+        policy.pause_until = None;
+        assert!(policy.validate().is_err());
+        policy.pause_until = Some(200);
+        assert!(policy.validate().is_err());
     }
 
     #[test]

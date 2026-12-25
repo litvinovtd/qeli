@@ -6,6 +6,7 @@ import vm from 'node:vm';
 const html = readFileSync(new URL('../src/web/templates/config.html', import.meta.url), 'utf8');
 const i18n = readFileSync(new URL('../src/web/assets/i18n.js', import.meta.url), 'utf8');
 const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+const layout = readFileSync(new URL('../src/web/templates/layout.html', import.meta.url), 'utf8');
 const warning = html.match(/<div x-show="([^"]*bind_static_to_session[^"]*)"[^>]*role="alert">([^<]+)<\/div>/);
 
 test('retired server controls are absent, related active settings remain', () => {
@@ -38,6 +39,7 @@ for (const state of [true, false, undefined]) {
         return {ok:true,config,revision:'original'};
       },
     };
+    vm.runInNewContext(layout.slice(layout.indexOf('async function qeliConfigWrite('),layout.indexOf('function qeliManagedPage(')),context);
     vm.runInNewContext(script,context);
     const model = context.configPage();
     model.$dispatch = ()=>{};

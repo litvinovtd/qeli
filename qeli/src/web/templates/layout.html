@@ -254,7 +254,7 @@ async function qeliCopyText(text) {
 // Shared, session-scoped page preferences. Only explicitly allowed display
 // state is restored; neither configuration drafts nor credentials enter storage.
 const qeliPageSchemas = {
-  app:{settingsTab:['statistics','backup','diagnostics']},
+  app:{settingsTab:['statistics','backup','recovery','diagnostics']},
   dashboard:{connectionView:['inbound','outbound','peers'],chartView:['vpn','wan','cpu','ram','disk','rss','sessions'],filterProfile:'text',search:'text',sortMode:['username_asc','profile_asc','uptime_desc','traffic_desc','drops_desc'],page:'page',pageSize:[25,50,100],outboundSearch:'text',peerProfile:'text',peerProfilePinned:'bool',peerSearch:'text',peerPath:'text',peerOffset:'page0'},
   transport:{query:'text',statusFilter:['all','attention','active','ready','session_totals_unavailable','unavailable','disabled','unknown']},
   statistics:{reportTab:['users','profiles'],statsPeriod:['1','7','30','90','365','730','month','custom'],statsMonth:'text',statsFrom:'text',statsTo:'text',statsMode:['users','periods','user_periods'],statsGroup:['auto','hour','day','week','month'],statsChartGroup:['auto','hour','day','week','month'],statsChartRange:['recorded','period'],statsSeries:['both','down','up','total'],statsSearch:'text',statsFilter:['all','recorded'],statsSort:['username_asc','username_desc','traffic_asc','traffic_desc','down_asc','down_desc','up_asc','up_desc','sessions_asc','sessions_desc','duration_asc','duration_desc','period_asc','period_desc'],statsPageSize:[25,50,100],historyDays:[1,7,30,90,365,730],historyTab:['traffic','sessions'],profilePageSize:[25,50,100]},
@@ -330,6 +330,18 @@ function qeliStamp(value, excluded = []) {
 async function qeliMayDiscard(dirty, message='Discard unsaved changes?') {
   return !dirty || await qeliConfirm('Discard unsaved changes', message, {danger:true,label:'Discard'});
 }
+// The settings dialog is global. Only the active configuration editor owns its draft.
+let qeliConfigEditor = null;
+async function qeliConfigWrite(url, method, body) {
+  const signal = AbortSignal.timeout(30000);
+  const result = await apiFetch(url, {
+    method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal, confirmWrite:true,
+  });
+  if (signal.aborted || result?.confirmation_unknown || result?.error === 'Network error — the server may be restarting') {
+    return {ok:false, confirmation_unknown:true, error:'Configuration save was not confirmed. Reload the current configuration before retrying.'};
+  }
+  return result;
+}
 function qeliManagedPage(name, model) {
   // Follow the same filtering and pagination path as keyboard input.
   function clearSearch(event) {
@@ -346,6 +358,7 @@ function qeliManagedPage(name, model) {
   const init=model.init, destroy=model.destroy;
   let unregister=null;
   model.init=function(){
+    if(name==='config')qeliConfigEditor=this;
     Object.assign(this,qeliReadPageState(name));
     if(name==='dashboard' && this.page) this.requestedPage=this.page;
     if(name==='users')this.restoringUserPage=true;
@@ -355,6 +368,7 @@ function qeliManagedPage(name, model) {
     return init?.call(this);
   };
   model.destroy=function(){
+    if(name==='config' && qeliConfigEditor===this)qeliConfigEditor=null;
     qeliWritePageState(name,this);
     unregister?.();unregister=null;
     return destroy?.call(this);
@@ -801,14 +815,15 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
   <div class="qeli-dialog-panel" @click.stop>
     <div class="qeli-dialog-header">
       <h3 id="qeli-settings-title">Settings</h3>
-      <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeSettings()" :aria-label="qeliT('Close')">
+      <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeSettings()" :disabled="historyRestoring !== null" :aria-label="qeliT('Close')">
         <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
       </button>
     </div>
     <div class="settings-nav">
-      <div class="segmented dui-join" role="group" aria-label="Settings">
+      <div class="segmented dui-join" role="group" aria-label="Settings" :inert="historyRestoring !== null">
         <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="settingsTab === 'statistics'" @click="setSettingsTab('statistics')">Statistics</button>
         <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="settingsTab === 'backup'" @click="setSettingsTab('backup')">Backups</button>
+        <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="settingsTab === 'recovery'" @click="setSettingsTab('recovery')">Recovery</button>
         <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="settingsTab === 'diagnostics'" @click="setSettingsTab('diagnostics')">Diagnostics</button>
       </div>
     </div>
@@ -882,6 +897,48 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
         <p x-show="restoreBusy" class="settings-feedback qeli-muted" role="status">Restore in progress…</p>
       </div>
 
+      <div x-show="settingsTab === 'recovery'" class="settings-pane settings-recovery">
+        <h4>Configuration history</h4>
+        <p class="settings-note">The last ten snapshots are saved before panel writes. Values show the current file → the selected snapshot.</p>
+        <p x-show="historyDraftBlocked" role="status" class="settings-feedback qeli-tone-warning">Save or discard unsaved changes before restoring a snapshot.</p>
+        <p x-show="restoreIssue || restoreBusy" role="status" class="settings-feedback qeli-tone-warning">Finish or acknowledge the previous restore first.</p>
+        <div x-show="historyError" role="alert" class="settings-feedback qeli-tone-critical" x-text="qeliT(historyError)" data-i18n-skip></div>
+        <button x-show="historyError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="reloadHistory()" :disabled="historyLoading || historyRestoring !== null || historyDraftBlocked">Reload</button>
+        <div x-show="historyLoading" class="settings-feedback qeli-muted" role="status">Loading history…</div>
+        <div x-show="historyLoaded && !historyLoading && !historyError && history.length===0" class="qeli-empty">No snapshots yet.</div>
+        <div x-show="!historyLoading && history.length">
+          <template x-for="entry in history" :key="entry.id">
+            <div class="qeli-dialog-list-row">
+              <div class="min-w-0">
+                <div class="text-sm" x-text="historyTime(entry.created)"></div>
+                <div class="qeli-caption font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + historySize(entry.bytes)" data-i18n-skip></div>
+              </div>
+              <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" type="button" @click="restoreHistory(entry)" :disabled="!canRestoreHistory(entry)">
+                <span x-text="qeliT(historyRestoring===entry.id ? 'Restoring…' : 'Restore')"></span>
+              </button>
+              <div class="config-history-preview">
+                <p class="qeli-caption qeli-muted" x-show="historyNotice(entry)" x-text="historyNotice(entry)" data-i18n-skip></p>
+                <div class="qeli-change-preview" x-show="historyChanges(entry).length">
+                  <template x-for="(change, i) in historyChanges(entry)" :key="i">
+                    <div class="qeli-change-line" x-show="i < 2 || historyExpanded === entry.id">
+                      <span class="qeli-change-label" x-text="change.field" data-i18n-skip></span>
+                      <span class="qeli-change-values" data-i18n-skip>
+                        <span x-text="historyValue(change, 'before')"></span><span aria-hidden="true">→</span>
+                        <strong x-text="historyValue(change, 'after')"></strong>
+                      </span>
+                    </div>
+                  </template>
+                </div>
+                <button type="button" class="qeli-link mt-1" x-show="historyChanges(entry).length > 2"
+                  :aria-expanded="historyExpanded === entry.id" @click="toggleHistoryPreview(entry)"
+                  x-text="historyExpanded === entry.id ? qeliT('Show less') : qeliTf('More changes: {}', historyChanges(entry).length - 2)" data-i18n-skip></button>
+                <p class="qeli-caption mt-1" x-show="entry.details && entry.details.truncated">Only part of the changes is shown. Restoring replaces the entire file.</p>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
       <div x-show="settingsTab === 'diagnostics'" class="settings-pane settings-diagnostics">
         <div class="settings-diagnostic-toolbar">
           <div>
@@ -924,7 +981,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
 
     </div>
     <div class="qeli-dialog-footer">
-      <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeSettings()" :disabled="statisticsSaving">Close</button>
+      <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeSettings()" :disabled="statisticsSaving || historyRestoring !== null">Close</button>
       <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="settingsTab === 'statistics' && statisticsLoaded" :disabled="statisticsSaving || !statisticsValid || statisticsRevision===null" @click="saveStatistics()">Save</button>
     </div>
   </div>
@@ -1022,7 +1079,7 @@ function panelBackupController(){return {
     restoreBusy:false, restoreIssue:qeliReadRestoreState(),
     backupBusy:false, backupMessage:'', backupError:false, backupController:null,
     chooseRestore() {
-      if (this.destroyed || this.restoreBusy || this.backupBusy) return;
+      if (this.destroyed || this.restoreBusy || this.backupBusy || this.historyRestoring !== null) return;
       if (this.restoreIssue) {
         this.$dispatch('notify', {msg:this.qeliT('Check and acknowledge the previous restore first.'),type:'warn'});
         return;
@@ -1101,7 +1158,7 @@ function panelBackupController(){return {
     // Restore /etc/qeli from an uploaded backup .tar.gz (server snapshots first).
     async restore(ev) {
       const file = ev.target.files[0];
-      if (!file || this.destroyed || this.restoreBusy || this.backupBusy) return;
+      if (!file || this.destroyed || this.restoreBusy || this.backupBusy || this.historyRestoring !== null) return;
       if (this.restoreIssue) {
         this.$dispatch('notify', {msg:this.qeliT('Check and acknowledge the previous restore first.'),type:'warn'});
         ev.target.value = ''; return;
@@ -1171,10 +1228,12 @@ function app() {
     diagnosticReport:null,diagnosticError:'',diagnosticLoading:false,diagnosticReader:null,diagnosticSequence:0,diagnosticCheckedAt:null,
     diagnosticRetrySeconds:0,diagnosticRetryTimer:null,
     setSettingsTab(tab){
-      if(!['statistics','backup','diagnostics'].includes(tab))return;
+      if(this.historyRestoring !== null || !['statistics','backup','recovery','diagnostics'].includes(tab))return;
       const changed=this.settingsTab!==tab;
       if(tab!=='diagnostics'&&changed)this.cancelPanelDiagnostics();
+      if(tab!=='recovery'&&changed)this.closeHistory();
       this.settingsTab=tab;
+      if(tab==='recovery'&&changed)return this.openHistory();
       if(tab==='diagnostics'&&(changed||!this.diagnosticReport)&&!this.diagnosticLoading)return this.loadPanelDiagnostics();
     },
     cancelPanelDiagnostics(){
@@ -1284,6 +1343,145 @@ function app() {
       finally{if(sequence===this.diagnosticSequence){this.diagnosticReader=null;this.diagnosticLoading=false;}}
     },
 
+    history: [], historyReader: null, historySequence: 0, historyRevision: null,
+    historyLoading: false, historyLoaded: false, historyRestoring: null,
+    historyStale: false, historyExpanded: null, historyError: '',
+    get historyDraftBlocked() {
+      const editor = qeliConfigEditor;
+      return this.historyRestoring === null && (qeliDrafts.hasChanges() ||
+        this.statisticsDirty() || !!editor?.hasUnsavedChanges());
+    },
+    canRestoreHistory(entry) {
+      const editor = qeliConfigEditor;
+      return this.settingsOpen && this.settingsTab === 'recovery' && !this.destroyed &&
+        this.historyLoaded && !this.historyLoading && !this.historyError && !this.historyStale &&
+        this.historyRestoring === null && !this.historyDraftBlocked && !this.restoreIssue &&
+        !this.restoreBusy && !this.backupBusy && !this.statisticsSaving &&
+        !!this.historyRevision && this.history.includes(entry) && !entry.identical &&
+        (!editor || (editor.loaded && !editor.loading && !editor.action && editor.revision === this.historyRevision));
+    },
+    closeHistory() {
+      this.historySequence++;
+      this.historyReader?.cancel(); this.historyReader = null;
+      this.historyLoading = false; this.historyLoaded = false; this.historyRevision = null;
+      this.history = []; this.historyExpanded = null; this.historyError = ''; this.historyStale = false;
+    },
+    async openHistory() {
+      if (this.destroyed || !this.settingsOpen || this.settingsTab !== 'recovery' ||
+          this.historyRestoring !== null || this.historyLoading) return false;
+      this.closeHistory();
+      const sequence = this.historySequence, reader = qeliLatestReader();
+      this.historyReader = reader; this.historyLoading = true;
+      try {
+        const reply = await reader.read('api/config/history', {cache:'no-store'});
+        if (!reply.current || this.destroyed || sequence !== this.historySequence) return false;
+        const r = reply.result;
+        if (!r?.ok) throw new Error(r?.error || 'Failed to load history');
+        if (!Array.isArray(r.entries) || r.entries.some(e => !e || typeof e.id !== 'string' ||
+            !e.id.trim() || typeof e.revision !== 'string' || !e.revision.trim())) {
+          throw new Error('Invalid configuration response');
+        }
+        this.history = r.entries; this.historyLoaded = true;
+        if (typeof r.current_revision !== 'string' || !r.current_revision.trim()) {
+          throw new Error('Settings revision unavailable. Reload before saving.');
+        }
+        this.historyRevision = r.current_revision;
+        const editor = qeliConfigEditor;
+        if (editor && (!editor.loaded || editor.revision !== r.current_revision)) {
+          this.historyStale = true;
+          throw new Error('The configuration has changed. Reload it before restoring a snapshot.');
+        }
+        return true;
+      } catch (e) {
+        if (!this.destroyed && sequence === this.historySequence) this.historyError = e.message || 'Failed to load history';
+        return false;
+      } finally {
+        if (sequence === this.historySequence) { this.historyReader = null; this.historyLoading = false; }
+      }
+    },
+    async reloadHistory() {
+      if (this.historyLoading || this.historyRestoring !== null || this.historyDraftBlocked) return false;
+      const editor = qeliConfigEditor, sequence = this.historySequence;
+      if (editor && (this.historyStale || !editor.loaded)) {
+        if (!await editor.reloadCurrent() || sequence !== this.historySequence) return false;
+      }
+      return this.openHistory();
+    },
+    historySize(bytes) { return window.fmt ? window.fmt(bytes) : String(bytes); },
+    historyTime(seconds) {
+      if (!seconds) return qeliT('Unknown time');
+      return new Date(seconds*1000).toLocaleString(window.qeliLang?.()==='ru' ? 'ru-RU' : 'en-US');
+    },
+    historyChanges(entry) { return window.qeliJournal.changes(entry); },
+    historyValue(change, side) {
+      const value = window.qeliJournal.value(change, side);
+      if (value === 'true') return qeliT('On');
+      if (value === 'false') return qeliT('Off');
+      return value;
+    },
+    historyNotice(entry) {
+      if (entry.identical) return qeliT('Matches the current file');
+      if (!entry.details || entry.details.unavailable) return qeliT('Comparison unavailable');
+      if (!this.historyChanges(entry).length) return qeliT('File differs, but no parameter changes were detected');
+      return '';
+    },
+    toggleHistoryPreview(entry) { this.historyExpanded = this.historyExpanded === entry.id ? null : entry.id; },
+    async restoreHistory(entry) {
+      if (!this.canRestoreHistory(entry)) return false;
+      const editor = qeliConfigEditor, sequence = this.historySequence;
+      const {id, revision: snapshotRevision} = entry, revision = this.historyRevision;
+      const stamp = editor?.editorStamp();
+      if (editor && !editor.beginAction('restore')) return false;
+      this.historyRestoring = id;
+      const current = () => !this.destroyed && sequence === this.historySequence &&
+        qeliConfigEditor === editor && !editor?.destroyed;
+      const unchanged = () => current() && editor?.editorStamp() === stamp && !editor?.hasUnsavedChanges();
+      let refresh = false;
+      try {
+        if (!await qeliConfirm('Restore configuration snapshot',
+            () => qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. Compatible changes are applied without restarting.',this.historyTime(entry.created)),
+            {danger:true,label:'Restore snapshot'})) return false;
+        if (!unchanged() || this.statisticsDirty() || entry.id !== id || entry.revision !== snapshotRevision ||
+            this.historyRevision !== revision || !this.history.includes(entry) || entry.identical ||
+            this.restoreBusy || this.restoreIssue || this.backupBusy || this.statisticsSaving) return false;
+        const r = await qeliConfigWrite(`api/config/history/${encodeURIComponent(id)}/restore`, 'POST',
+          {expected_revision:revision, expected_snapshot_revision:snapshotRevision});
+        if (!current()) return false;
+        if (r?.confirmation_unknown || (r?.ok && (!unchanged() || typeof r.revision !== 'string' || !r.revision.trim()))) {
+          this.historyStale = true;
+          this.historyError = r.error || 'Settings changed while loading. Retry to reload.';
+          if (editor) { editor.loaded = false; editor.loadError = qeliT(this.historyError); }
+          throw new Error(this.historyError);
+        }
+        if (!r?.ok) {
+          this.historyStale = !!r?.current_revision && r.current_revision !== revision;
+          this.historyError = r?.error || 'Restore failed';
+          throw new Error(this.historyError);
+        }
+        this.historyRevision = null;
+        this.$dispatch('notify', {msg:r.message || 'Snapshot restored',type:r.requires_restart === false && !r.warning ? 'success' : 'warn'});
+        if (editor) {
+          editor.revision = r.revision;
+          if (!await editor.readConfig(editor.view,true)) {
+            this.historyStale = true; this.historyError = editor.loadError || 'Settings changed while loading. Retry to reload.';
+            return false;
+          }
+        }
+        refresh = current();
+        return refresh;
+      } catch (e) {
+        if (current()) {
+          this.historyError = e.message || 'Restore failed';
+          this.$dispatch('notify', {msg:qeliT(this.historyError),type:'error'});
+        }
+        return false;
+      } finally {
+        if (editor) editor.action = null;
+        this.historyRestoring = null;
+        if (refresh) await this.openHistory();
+      }
+    },
+
     settingsOpen:false, settingsTab:'statistics',
     statisticsDraft:{enabled:false,raw_hours:1,minute_days:30,five_minute_days:365,user_five_minute_days:30,user_daily_days:365,session_days:30,max_mib:null,report_utc_offset_minutes:0},
     statisticsZoneAvailable:false,
@@ -1300,11 +1498,12 @@ function app() {
       return qeliTf('Database: {} / {} MiB · WAL: {} MiB',mib(s.database_bytes),s.max_mib,mib(s.wal_bytes));
     },
     async openSettings(){
-      if(this.statisticsSaving)return;
+      if(this.statisticsSaving || this.historyRestoring !== null)return;
       const sequence=++this.statisticsSequence;
       this.sidebarOpen=false;this.settingsOpen=true;
       this.cancelPanelDiagnostics();this.diagnosticReport=null;this.diagnosticCheckedAt=null;this.diagnosticError='';
       if(this.settingsTab==='diagnostics')this.loadPanelDiagnostics();
+      if(this.settingsTab==='recovery')this.openHistory();
       this.statisticsSaved=false;this.statisticsLoaded=false;this.statisticsError='';this.statisticsLoading=true;this.statisticsRevision=null;this.statisticsNeedsReload=false;
       try{
         const r=await apiFetch('api/statistics/settings');
@@ -1324,12 +1523,13 @@ function app() {
     async reloadStatisticsSettings(){
       if(!this.statisticsLoading&&!this.statisticsSaving&&await qeliMayDiscard(this.statisticsDirty()))return this.openSettings();
     },
-    hasUnsavedChanges(){return this.statisticsDirty()||this.statisticsSaving;},
+    hasUnsavedChanges(){return this.statisticsDirty()||this.statisticsSaving||this.historyRestoring!==null;},
     async closeSettings(){
       const sequence=this.statisticsSequence;
-      if(this.statisticsSaving)return;
-      if(await qeliMayDiscard(this.statisticsDirty()) && sequence===this.statisticsSequence && !this.statisticsSaving){
+      if(this.statisticsSaving || this.historyRestoring!==null)return;
+      if(await qeliMayDiscard(this.statisticsDirty()) && sequence===this.statisticsSequence && !this.statisticsSaving && this.historyRestoring===null){
         this.settingsOpen=false;this.statisticsSequence++;this.statisticsLoading=false;this.statisticsBaseline=null;
+        this.closeHistory();
         this.cancelPanelDiagnostics();
       }
     },
@@ -1432,7 +1632,7 @@ function app() {
     },
 
     destroy() {
-      this.destroyed = true; this.cancelPanelDiagnostics(); this.backupController?.abort(); this.statusSequence++; this.confirmSequence++;
+      this.destroyed = true; this.closeHistory(); this.cancelPanelDiagnostics(); this.backupController?.abort(); this.statusSequence++; this.confirmSequence++;
       qeliStopPoll(this.statusTimer); clearTimeout(this.toast._t); this.toastQueue = [];
       this.statusTimer = null;
       this.confirmResolve(false);

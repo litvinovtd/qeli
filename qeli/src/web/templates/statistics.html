@@ -584,6 +584,7 @@ function statisticsPage() {
       const timeout=setTimeout(()=>controller.abort(),120000),query=new URLSearchParams(this.statsAppliedQuery);
       const range=this.statsData,mode=this.statsLoadedMode;
       query.set('until',String(range.until));query.delete('page');query.delete('limit');
+      if(this.reportTab==='users'&&range.snapshot)query.set('snapshot',range.snapshot);
       if(this.statsZoneKnown)query.set('utc_offset_minutes',String(this.statsLoadedOffset));
       try{
         const r=await apiFetch('api/statistics/'+this.reportTab+'/export?'+query,{cache:'no-store',signal:controller.signal});
@@ -610,6 +611,11 @@ function statisticsPage() {
       const sequence=++this.statsSequence, sort=profiles?this.profileSort:this.statsSort, size=profiles?this.profilePageSize:this.statsPageSize, pin=advance?null:this.statsUntil,mode=profiles?this.profileMode:this.statsMode;
       this.statsAutoLoading=automatic;this.statsLoading=!automatic;if(!automatic)this.statsError='';
       const query=this.statsParams(pin);
+      if(!profiles&&pin!==null&&this.statsData?.snapshot){
+        const previous=new URLSearchParams(this.statsAppliedQuery);
+        const filters=q=>{const copy=new URLSearchParams(q);for(const field of ['page','limit','snapshot','until','utc_offset_minutes'])copy.delete(field);return copy.toString();};
+        if(filters(query)===filters(previous))query.set('snapshot',this.statsData.snapshot);
+      }
       if(profiles){
         if(!automatic)this.statsData=null;
         query.set('mode',mode);query.set('page',String(this.profilePage));query.set('limit',String(size));query.set('sort',sort);

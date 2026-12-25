@@ -120,6 +120,7 @@ fn access_schedule_patch_distinguishes_omission_clear_and_invalid_policy() {
     );
     let body = json!({"access_schedule":{
         "mode":"allow","utc_offset_minutes":345,
+        "blocked_until":100,"allowed_until":500,"pause_from":200,"pause_until":300,
         "windows":[{"days":[1,2],"start_minute":540,"end_minute":1080}]
     }});
     let mut before = UserEntry::default();
@@ -137,6 +138,9 @@ fn access_schedule_patch_distinguishes_omission_clear_and_invalid_policy() {
     for bad in [
         json!({"mode":"allow","utc_offset_minutes":0,"windows":[]}),
         json!({"mode":"deny","utc_offset_minutes":1,"windows":[],"blocked_until":120}),
+        json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":120,"allowed_until":120}),
+        json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"pause_from":120}),
+        json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"pause_from":130,"pause_until":120}),
         json!({"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":120,"extra":false}),
     ] {
         assert!(access_schedule_patch(&json!({"access_schedule":bad})).is_err());
@@ -538,11 +542,11 @@ pub async fn list_users(
         users.users.sort_by(|a, b| a.username.cmp(&b.username));
         let (rows, page) = pagination.apply(users.users);
         return Ok(Json(
-            json!({ "ok": true, "users": listed_users(rows), "groups": users.groups, "pagination": page, "access_schedule_supported": true }),
+            json!({ "ok": true, "users": listed_users(rows), "groups": users.groups, "pagination": page, "access_schedule_supported": true, "access_periods_supported": true }),
         ));
     }
     Ok(Json(
-        json!({ "ok": true, "users": listed_users(users.users), "groups": users.groups, "access_schedule_supported": true }),
+        json!({ "ok": true, "users": listed_users(users.users), "groups": users.groups, "access_schedule_supported": true, "access_periods_supported": true }),
     ))
 }
 
@@ -557,7 +561,7 @@ pub async fn get_user(
     };
     match users.users.iter().find(|u| u.username == username) {
         Some(user) => Ok(Json(
-            json!({ "ok": true, "user": user, "revision": user_revision(user), "access_schedule_supported": true }),
+            json!({ "ok": true, "user": user, "revision": user_revision(user), "access_schedule_supported": true, "access_periods_supported": true }),
         )),
         None => Ok(Json(super::err_json(format!(
             "user '{}' not found",

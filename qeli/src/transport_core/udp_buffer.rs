@@ -436,7 +436,7 @@ impl UdpBufferController {
         feature = "experimental-roaming",
         any(unix, windows)
     ))]
-    pub(crate) fn configure_candidate(
+    pub(crate) async fn configure_candidate(
         socket: &UdpSocket,
         policy: UdpBufferPolicy,
         counters: Arc<UdpBufferCounters>,
@@ -444,8 +444,41 @@ impl UdpBufferController {
         previous: &Self,
     ) -> Self {
         let mut controller = Self::configure(socket, policy, counters, label);
+        #[cfg(target_os = "linux")]
+        controller.finish_registration(socket).await;
         controller.warm_start_from(socket, previous);
         controller
+    }
+
+    // Only on a contended Linux client start. No lock is held across an await.
+    // The timer continues the retry if another process stalls during startup.
+    #[cfg(all(target_os = "linux", feature = "client"))]
+    pub(crate) async fn finish_registration(&mut self, socket: &UdpSocket) {
+        for delay in [1u64, 2, 4, 8, 16] {
+            if !self.receive_request.registration_pending() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(
+                delay + rand::random::<u64>() % (delay + 1),
+            ))
+            .await;
+            self.retry_registration(socket);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
+    fn retry_registration(&mut self, socket: &UdpSocket) {
+        if let Some(desired) = self.receive_request.retry_registration().filter(|v| *v > 0) {
+            let reference = socket2::SockRef::from(socket);
+            // Once active, even a deferred handover uses the ordinary memory ceiling.
+            if let Some(requested) = self
+                .receive_request
+                .request(&reference, desired, &self.label)
+            {
+                self.requested_recv_bytes = requested;
+            }
+            self.refresh_diagnostics(&reference);
+        }
     }
 
     /// Seed before receive/BIND and refresh immediately before COMMIT. Explicit
@@ -510,6 +543,10 @@ impl UdpBufferController {
             return;
         }
         self.last_tick = now;
+        #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
+        if self.receive_request.registration_pending() {
+            self.retry_registration(socket);
+        }
         // Read back even fixed/OS-default sockets. A system limit is not evidence of
         // the value actually granted, and a read error must not leave stale grants.
         let socket_ref = socket2::SockRef::from(socket);

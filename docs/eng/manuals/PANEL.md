@@ -313,7 +313,10 @@ final byte totals after all session writers have stopped. A crash, full
 telemetry queue or inaccessible database may leave gaps. Existing traffic
 accounting and quotas are independent; direct peer traffic is not counted by
 the server. User aggregates reflect sampled increments of persisted counters,
-not billing records. Counter resets are marked as discontinuities. The
+not billing records. The initial snapshot excludes prior usage. Counters
+created after a successful snapshot include their first interval when the
+creation time is known. Legacy counters still need a baseline.
+Counter resets are marked as discontinuities. The
 configuration archive excludes the history database; back it up separately
 with a consistent SQLite snapshot.
 
@@ -366,6 +369,10 @@ The read-only integration endpoints require an administrator token:
 `/export` variants, plus `GET /api/v1/statistics/sessions/{username}`.
 Use the returned `until` and `utc_offset_minutes` for subsequent pages and
 exports. The export endpoints return CSV in the JSON field `csv`.
+If the users overview returns a `snapshot`, pass it with the same filters,
+grouping and sort order. The snapshot freezes results as observed at query
+time for up to 15 minutes. Request a fresh overview after eviction or a
+server restart. Without the handle, background writes may change totals.
 See [OpenAPI](../../api/openapi.yaml) for query parameters and examples.
 
 **Settings → Diagnostics** shows the actual restart-permission probe timestamp
@@ -733,8 +740,9 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
   Reload or leaving the page warns before discarding unsaved work. Before confirmation the
   panel lists changed field paths or raw line numbers. Every changing panel write creates a
   private rollback snapshot in `/etc/qeli/.config-history` (`0700` directory, `0600` files;
-  newest ten retained); **History** validates and restores one while first preserving the
-  current file as another snapshot. A restart is still required for data-plane changes.
+  newest ten retained). Open **Settings → Recovery** from any panel page to restore a
+  snapshot. The server validates it and preserves the current file first. Data-plane
+  changes may require a restart. Archive import remains under Backups.
   History compares each snapshot to the current INI on disk, showing the current value
   on the left and the restored value on the right. Secrets are hidden. Expand the first
   two changes to see the rest of the preview, limited to 32 changes and 12 KiB. Restore
@@ -829,15 +837,15 @@ reads show an error and require a successful reload before saving; they do not
 make initial defaults eligible for a write. If new-profile defaults alone are
 unavailable, the loaded configuration stays editable, while Add remains disabled.
 
-Identity and History show read failures with Reload. A failed refresh retains
-the previous snapshot. A late reply cannot replace a newer opened history window
-or update a destroyed editor. Restoring history uses the current config revision;
-it reloads the restored configuration and does not restart automatically.
+Recovery offers Reload if the list fails to load. Unsaved changes allow preview
+but block restoration. The panel checks both the current configuration and the
+selected snapshot revisions. It reloads the open editor after recovery without
+restarting the server automatically.
 
 The shared confirmation dialog initially focuses Cancel, keeps Tab and Shift+Tab
 inside the dialog, supports Escape and returns focus to the initiating control
 when that control remains available. Closing a nested restore confirmation leaves
-History open.
+the Recovery tab open.
 
 ### Raw INI config editor
 
@@ -918,7 +926,12 @@ during up to 32 weekly periods. The start is inclusive and the end exclusive:
 Friday 22:00–06:00 extends into Saturday morning. Select **All day** for a
 full day. The fixed UTC offset is independent of the statistics time zone.
 
-**Block connections until** overrides the schedule. Existing sessions continue
+**Allow connections from** (`blocked_until`) sets an inclusive start, and
+**Block connections from** (`allowed_until`) sets an exclusive end. Either bound
+may be omitted. Add a one-time block from `pause_from` (inclusive) to `pause_until`
+(exclusive) to suspend logins regardless of the weekly schedule. Normal rules
+resume afterwards. These timestamps use Unix seconds. The /users response reports
+`access_periods_supported: true` when the new fields are supported. Existing sessions continue
 unless you opt in to disconnect them when access is blocked. The worker checks
 those sessions on policy reload and approximately every 10 seconds. Quotas,
 account expiry and profile permissions still apply independently.

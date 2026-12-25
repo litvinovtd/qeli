@@ -168,6 +168,11 @@ pub async fn statistics_users(
     .await;
     Ok(Json(match result {
         Ok(Ok(value)) => value,
+        Ok(Err(error))
+            if error.to_string() == crate::server::statistics::user_overview::snapshot::EXPIRED =>
+        {
+            json!({"ok":false,"error":error.to_string()})
+        }
         Ok(Err(error)) if error.to_string() == "Invalid statistics period" => {
             json!({"ok":false,"error":"Invalid statistics period"})
         }
@@ -206,6 +211,11 @@ pub async fn statistics_users_export(
     .await;
     Ok(Json(match result {
         Ok(Ok(value)) => value,
+        Ok(Err(error))
+            if error.to_string() == crate::server::statistics::user_overview::snapshot::EXPIRED =>
+        {
+            json!({"ok":false,"error":error.to_string()})
+        }
         Ok(Err(error)) if error.to_string() == "Invalid statistics period" => {
             json!({"ok":false,"error":"Invalid statistics period"})
         }

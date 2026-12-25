@@ -238,6 +238,48 @@ html[data-theme=light] .config-page {
 :root .qeli-dialog .transport-detail-nav .qeli-segment { font-size:var(--qeli-field-font); min-height:var(--qeli-field-compact-height); height:auto; padding:.3rem .7rem; white-space:normal; }
 .qeli-dialog .transport-detail-nav .segmented button:not([aria-pressed=true]):hover { background:var(--bg-2); }
 .qeli-dialog .field-label { color:var(--txt-mut); font-weight:600; }
+.schedule-form,.schedule-week,.schedule-dates,.schedule-pause,.schedule-rule-edit,.schedule-overview { display:grid; min-width:0; gap:.65rem; }
+.schedule-form { gap:.9rem; }
+.schedule-heading,.schedule-rule-head,.schedule-presets,.schedule-legend,.schedule-all-day,.schedule-rule-toggle,.schedule-remove { display:flex; align-items:center; gap:.6rem; }
+.schedule-heading,.schedule-presets,.schedule-legend { flex-wrap:wrap; }
+.schedule-heading { justify-content:space-between; }
+.schedule-heading h4 { margin:0; font-size:var(--qeli-small); font-weight:600; color:var(--txt); }
+.schedule-form .qeli-link,.schedule-presets,.schedule-legend { font-size:var(--qeli-caption); }
+.schedule-form button:disabled { opacity:.55; cursor:not-allowed; }
+.schedule-form button:focus-visible { outline:2px solid var(--blue-2); outline-offset:2px; }
+.schedule-dates,.schedule-pause,.schedule-rule,.schedule-overview { border-top:1px solid var(--line-soft); padding-top:.75rem; }
+.schedule-rule { padding-top:.45rem; }
+.schedule-rule-toggle { flex:1; text-align:left; color:var(--txt); font-size:var(--qeli-small); font-weight:500; min-height:2rem; }
+.schedule-rule-toggle:hover,.schedule-remove:hover { color:var(--blue-2); }
+.schedule-chevron { width:.45rem; height:.45rem; flex:none; margin:0 .2rem; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+.schedule-rule-toggle[aria-expanded=true] .schedule-chevron { transform:rotate(45deg); }
+.schedule-remove { color:var(--txt-mut); width:1.75rem; height:1.75rem; justify-content:center; }
+.schedule-remove .qeli-icon { width:1rem; height:1rem; }
+.schedule-rule-edit { margin-top:.5rem; }
+.schedule-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.35rem; }
+.schedule-day { height:2rem; background:var(--bg-2); color:var(--txt-mut); font-size:var(--qeli-small); font-weight:500; border-radius:.4rem; }
+.schedule-day:hover { box-shadow:inset 0 0 0 1px var(--blue-2); }
+.schedule-day[aria-pressed=true] { color:#fff; background:#1d63bc; }
+.schedule-presets { gap:.9rem; }
+.schedule-hours { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:.75rem; align-items:end; }
+.schedule-hours .field-label { min-width:0; }
+.schedule-hours input[type=time] { width:100%; min-width:0; }
+.schedule-all-day { min-height:2.25rem; font-size:var(--qeli-small); }
+.schedule-overview { gap:.3rem; --blocked-track:color-mix(in srgb,var(--red) 30%,var(--bg-card)); }
+.schedule-legend,.schedule-axis,.schedule-line { color:var(--txt-mut); font-size:var(--qeli-caption); }
+.schedule-legend span::before { content:""; display:inline-block; width:.55rem; height:.55rem; margin-right:.35rem; border-radius:2px; background:var(--green-2); }
+.schedule-legend span:last-child::before { background:var(--blocked-track); }
+.schedule-axis { display:flex; justify-content:space-between; margin-left:2.25rem; font-variant-numeric:tabular-nums; }
+.schedule-line { display:grid; grid-template-columns:2.25rem minmax(0,1fr); align-items:center; }
+.schedule-track { position:relative; height:.55rem; border-radius:.25rem; overflow:hidden; background:var(--blocked-track); }
+.schedule-track>span { position:absolute; inset-block:0; background:var(--green-2); }
+.schedule-track::after { content:""; position:absolute; inset:0; background:linear-gradient(to right,transparent calc(100% - 1px),var(--bg-card) 0) 0 0/25% 100%; }
+@media(max-width:540px) {
+  .schedule-hours { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .schedule-all-day { grid-column:1/-1; }
+  .schedule-rule-head { gap:.3rem; }
+  .schedule-days { gap:.2rem; }
+}
 .qeli-dialog .qeli-notice { margin-block:.35rem; }
 .qeli-notice.qeli-notice-flex { display:flex; align-items:flex-start; gap:.5rem; }
 .qeli-dialog .qeli-choice-chip { display:inline-flex; align-items:center; gap:.35rem; background:var(--qeli-field-bg); border:1px solid var(--qeli-field-border); border-radius:var(--qeli-field-radius); padding:.35rem .6rem; color:var(--txt); cursor:pointer; font-size:var(--qeli-field-font); }
@@ -293,6 +335,16 @@ button.cfg-jump:focus-visible { outline:2px solid var(--blue-2); outline-offset:
 /* Shared settings dialog and its sidebar entry. */
 .qeli-settings-dialog{--qeli-dialog-width:39rem;}
 .settings-nav{flex:none;padding:.75rem var(--qeli-dialog-gutter) .15rem;}
+.settings-nav .segmented{max-width:100%;}
+.settings-recovery .settings-note{margin-bottom:.55rem;}
+.settings-recovery .settings-feedback + .dui-btn{margin-top:.65rem;}
+.settings-recovery .qeli-dialog-list-row{padding:.8rem 0;}
+@media(max-width:580px){
+  .settings-nav .segmented{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));}
+  .settings-nav .segmented .qeli-segment{min-width:0;padding-inline:.35rem;font-size:.8rem;white-space:normal;}
+  .settings-nav .segmented .qeli-segment:nth-child(odd){border-inline-start:0;}
+  .settings-nav .segmented .qeli-segment:nth-child(n+3){border-top:1px solid var(--line);}
+}
 .settings-body{padding-top:.75rem;scrollbar-gutter:auto;}
 .settings-pane,.settings-toggle-copy,.settings-backup-row>div{min-width:0;}
 .settings-pane h4{margin:0;font-size:.875rem;font-weight:600;line-height:1.35;color:var(--txt);}

@@ -176,6 +176,31 @@ impl UdpEgressFraming {
     }
 }
 
+/// Recompute the same limits used at admission, including the minimum needed
+/// for a full TUN packet. A decrease finishes the old envelope before the next
+/// batch is consumed. The caller still checks its wire size against the path.
+fn resize_udp_downlink_mux(
+    mux: &mut crate::protocol::recordizer::Recordizer,
+    config: &crate::config::RecordizerConfig,
+    previous: usize,
+    budget: usize,
+    mtu: usize,
+    data_frag_enabled: bool,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
+        config,
+        budget,
+        mtu,
+        data_frag_enabled,
+    )?;
+    if budget < previous {
+        Ok(mux.lower_runtime(runtime)?)
+    } else {
+        mux.raise_runtime(runtime)?;
+        Ok(None)
+    }
+}
+
 /// Drain channel permits in one poll without parking an executor worker in
 /// `try_recv` when a concurrent sender has reserved a slot but not published it.
 /// A control packet ends the current batch. Any already-read suffix stays in
@@ -998,46 +1023,34 @@ fn set_probe_df(socket: &socket2::Socket, peer_is_ipv6: bool) -> std::io::Result
     }
 }
 
-/// Send one reverse PMTU probe through a short-lived unconnected socket. It carries the
-/// listener local address/port via SO_REUSEPORT, but never installs an exact connected
-/// four-tuple that could capture the immediate ACK. Its private DF option cannot race with
-/// data sends on the stable listener, and it is closed as soon as send_to returns.
+pub(crate) struct WorkerSockets {
+    pub receive: Arc<UdpSocket>,
+    pub data: Arc<UdpSocket>,
+    pub probes: Arc<crate::protocol::pmtu::ProbeSender>,
+}
+
+pub(crate) fn probe_sender(
+    socket: Arc<UdpSocket>,
+) -> std::io::Result<Arc<crate::protocol::pmtu::ProbeSender>> {
+    set_probe_df(
+        &socket2::SockRef::from(socket.as_ref()),
+        socket.local_addr()?.is_ipv6(),
+    )?;
+    Ok(Arc::new(std::sync::Mutex::new(socket)))
+}
+
+/// Keep the receive group stable. Binding even an unconnected temporary socket
+/// can divert unrelated ingress until close. The permanent DF member runs the
+/// same receive pump as every other member, including on wildcard listeners.
 fn send_downlink_mtu_probe(
-    local_addr: SocketAddr,
+    sender: &crate::protocol::pmtu::ProbeSender,
+    source: crate::transport_core::udp_source::LocalAddress,
     peer: SocketAddr,
     packet: &[u8],
     obfs_key: Option<[u8; 32]>,
     error_mtu: &mut Option<u32>,
 ) -> std::io::Result<()> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    if local_addr.is_ipv6() != peer.is_ipv6() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "reverse PMTU probe address-family mismatch",
-        ));
-    }
-    let domain = if peer.is_ipv6() {
-        Domain::IPV6
-    } else {
-        Domain::IPV4
-    };
-    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    // This helper runs on a Tokio worker. Local send pressure is a bounded failed
-    // probe (WouldBlock), never a blocking wait on the listener's thread.
-    socket.set_nonblocking(true)?;
-    if peer.is_ipv6() {
-        socket.set_only_v6(true)?;
-    }
-    socket.set_reuse_address(true)?;
-    socket.set_reuse_port(true)?;
-    socket.bind(&local_addr.into())?;
-
-    set_probe_df(&socket, peer.is_ipv6())?;
-    // This private socket owns exactly one datagram. It cannot consume errors
-    // for other sessions or steal ACKs from the shared listener.
-    let error_queue_enabled =
-        crate::protocol::pmtu::enable_probe_errors(&socket, peer.is_ipv6()).is_ok();
-
+    *error_mtu = None;
     let sealed;
     let wire = if let Some(key) = obfs_key {
         sealed = crate::protocol::obfs::obfs_datagram_seal(&key, packet);
@@ -1045,16 +1058,20 @@ fn send_downlink_mtu_probe(
     } else {
         packet
     };
-    let peer_addr = peer.into();
-    let sent = match socket.send_to(wire, &peer_addr) {
-        Ok(sent) => sent,
-        Err(error) => {
-            if error_queue_enabled && is_message_too_long(&error) {
-                *error_mtu = crate::protocol::pmtu::probe_error_mtu(&socket, peer.is_ipv6());
-            }
-            return Err(error);
+    let socket = sender
+        .try_lock()
+        .map_err(|_| std::io::ErrorKind::WouldBlock)?;
+    let fd = socket2::SockRef::from(socket.as_ref());
+    let ipv6 = peer.is_ipv6();
+    let errors = crate::protocol::pmtu::set_probe_errors(&fd, ipv6, true).is_ok();
+    let result = crate::transport_core::udp_source::send(&socket, wire, peer, source);
+    if errors {
+        if result.as_ref().is_err_and(is_message_too_long) {
+            *error_mtu = crate::protocol::pmtu::probe_error_mtu(&fd, ipv6);
         }
-    };
+        crate::protocol::pmtu::set_probe_errors(&fd, ipv6, false)?;
+    }
+    let sent = result?;
     if sent == wire.len() {
         Ok(())
     } else {
@@ -1294,7 +1311,7 @@ async fn schedule_downlink_mtu_probe(
                     search.clear();
                     continue;
                 };
-                let Ok(local_addr) = snapshot.socket.local_addr() else {
+                let Some((probe_sender, source)) = snapshot.socket.probe_path() else {
                     search.clear();
                     continue;
                 };
@@ -1310,7 +1327,8 @@ async fn schedule_downlink_mtu_probe(
                 });
                 let mut error_mtu = None;
                 let sent = send_downlink_mtu_probe(
-                    local_addr,
+                    probe_sender,
+                    source,
                     snapshot.peer,
                     &packet,
                     obfs_key,
@@ -2136,7 +2154,7 @@ fn receive_pump_stopped(profile: &str, tasks: &super::ProfileTasks) -> anyhow::R
 pub(crate) async fn run_udp_server(
     server_state: Arc<ServerState>,
     profile: Arc<ProfileRuntime>,
-    socket: UdpSocket,
+    sockets: WorkerSockets,
     mut udp_buffer: UdpBufferController,
     worker_id: usize,
     mut roaming_worker: UdpRoamingWorker,
@@ -2159,7 +2177,11 @@ pub(crate) async fn run_udp_server(
     } else {
         None
     };
-    let socket = Arc::new(crate::protocol::obfs::ObfsUdp::server(socket, obfs_key)?);
+    use crate::protocol::obfs::ObfsUdp;
+    crate::transport_core::udp_source::enable(&sockets.receive)?;
+    let probe_receiver = !Arc::ptr_eq(&sockets.receive, &sockets.data);
+    let socket = Arc::new(ObfsUdp::from_shared(sockets.receive, obfs_key));
+    let replies = ObfsUdp::from_shared(sockets.data, obfs_key).with_probes(sockets.probes);
 
     // Keep one task blocked in recvmsg while this task decrypts, reassembles and forwards the
     // previous datagram. The FIFO is bounded and has exactly one allocation per position, so
@@ -2234,6 +2256,11 @@ pub(crate) async fn run_udp_server(
                     received
                 }
                 Err(error) => {
+                    // A concurrent DF probe can surface a local size error here.
+                    // It says nothing about the health of the receive pump.
+                    if probe_receiver && is_message_too_long(&error) {
+                        continue;
+                    }
                     if let Err(failure) = receive_retry.failed(&receive_label, error).await {
                         log::error!("{failure:#}");
                         return;
@@ -2269,7 +2296,7 @@ pub(crate) async fn run_udp_server(
                 {
                     socket.clone()
                 } else {
-                    let socket = Arc::new(receive_socket.reply_from(source));
+                    let socket = Arc::new(replies.reply_from(source));
                     if reply_sockets.len() < crate::transport_core::udp_batch::MAX_BATCH {
                         reply_sockets.push(socket.clone());
                     } else {
@@ -5938,39 +5965,6 @@ async fn handle_udp_auth(
         let mut gso_block = None;
         'writer: loop {
             writer_tun_metrics.writer_depth(writer_rx.len() + queued_packets.len());
-            let (current_egress, current_udp_payload_budget) =
-                writer_egress.snapshot_with_payload_budget(&writer_udp_payload_budget);
-            let current_mux_payload_budget =
-                current_egress
-                    .record_budget(current_udp_payload_budget)
-                .and_then(|record_budget| {
-                    lock_or_recover(&writer_task_codec, "udp::recordizer_budget_update")
-                        .max_data_for_record_budget(record_budget)
-                        .ok()
-                });
-            if let Some(new_budget) = current_mux_payload_budget
-                .filter(|budget| *budget > active_mux_payload_budget)
-            {
-                if let (Some(mux), Some(config)) =
-                    (recordizer.as_mut(), writer_recordizer_config.as_ref())
-                {
-                    let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
-                        config,
-                        new_budget,
-                        writer_profile_config.tun.mtu as usize,
-                        data_frag_enabled,
-                    )
-                    .expect("validated UDP recordizer configuration");
-                    mux.raise_runtime(runtime)
-                        .expect("a wider UDP payload policy only raises the recordizer budget");
-                    log::info!(
-                        "UDP recordizer widened server payload budget from {} to {} bytes",
-                        active_mux_payload_budget,
-                        new_budget
-                    );
-                }
-                active_mux_payload_budget = new_budget;
-            }
             let mux_deadline = recordizer
                 .as_ref()
                 .and_then(|mux| mux.deadline())
@@ -5983,7 +5977,7 @@ async fn handle_udp_auth(
             #[cfg(not(feature = "experimental-roaming"))]
             let terminal_management = std::future::pending::<()>();
             tokio::pin!(terminal_management);
-            let priority_control = tokio::select! {
+            let (count, priority_control) = tokio::select! {
                 biased;
                 _terminal_event = &mut terminal_management => {
                     #[cfg(feature = "experimental-roaming")]
@@ -6050,55 +6044,99 @@ async fn handle_udp_auth(
                     }) {
                         Some(payload) => {
                             payloads.push(payload);
-                            false
+                            (0, false)
                         }
                         None => continue,
                     }
                 }
-                (count, priority_control) = recv_udp_downlink_batch(&mut writer_rx, &mut queued_packets) => {
-                    match count {
-                        0 => match recordizer.as_mut().and_then(|mux| mux.flush()) {
-                            Some(payload) => {
-                                payloads.push(payload);
-                                false
-                            }
-                            None => break 'writer,
-                        },
-                        count => {
-                            udp_downlink.dequeued.add(count);
-                            for packet in &queued_packets[..count] {
-                                if !packet.is_empty()
-                                    && !crate::protocol::ctrl::is_ctrl(packet.as_ref())
-                                    && !crate::protocol::control_v2::is_control_v2(packet.as_ref())
-                                {
-                                    writer_mtu_activity.fetch_add(packet.len() as u64,
-                                        std::sync::atomic::Ordering::Relaxed);
-                                }
-                                if let Some(mux) = recordizer.as_mut() {
-                                    if let Err(error) = mux.push_into(packet.as_ref(), std::time::Instant::now(), &mut payloads) {
-                                        log::debug!(
-                                            "server UDP recordizer dropped a packet: {error}"
-                                        );
-                                        udp_downlink.recordizer_rejected.add(1);
-                                        writer_session.dropped.record(1);
-                                    }
-                                } else {
-                                    payloads.push(packet.to_vec());
-                                }
-                            }
-                            wire_pool.recycle_batch(&mut queued_packets, count);
-                            if priority_control {
-                                if let Some(payload) = recordizer.as_mut().and_then(|mux| mux.flush()) {
-                                    payloads.push(payload);
-                                }
-                            }
-                            if let Some(payload) = recordizer.as_mut().and_then(|mux| mux.finish_ready_batch()) {
-                                payloads.push(payload);
-                            }
-                            priority_control
+                batch = recv_udp_downlink_batch(&mut writer_rx, &mut queued_packets) => {
+                    if batch.0 == 0 {
+                        let Some(payload) = recordizer.as_mut().and_then(|mux| mux.flush()) else {
+                            break 'writer;
+                        };
+                        payloads.push(payload);
+                    }
+                    batch
+                }
+            };
+            // PMTU may have changed while the writer was parked. Sample it
+            // before packing this batch, even when it is the first after idle.
+            let (current_egress, current_udp_payload_budget) =
+                writer_egress.snapshot_with_payload_budget(&writer_udp_payload_budget);
+            let current_mux_payload_budget =
+                current_egress
+                    .record_budget(current_udp_payload_budget)
+                .and_then(|record_budget| {
+                    lock_or_recover(&writer_task_codec, "udp::recordizer_budget_update")
+                        .max_data_for_record_budget(record_budget)
+                        .ok()
+                });
+            if let Some(new_budget) = current_mux_payload_budget
+                .filter(|budget| *budget != active_mux_payload_budget)
+            {
+                if let (Some(mux), Some(config)) =
+                    (recordizer.as_mut(), writer_recordizer_config.as_ref())
+                {
+                    match resize_udp_downlink_mux(
+                        mux,
+                        config,
+                        active_mux_payload_budget,
+                        new_budget,
+                        writer_profile_config.tun.mtu as usize,
+                        data_frag_enabled,
+                    ) {
+                        Ok(Some(pending)) => payloads.push(pending),
+                        Ok(None) => {}
+                        Err(error) => {
+                            log::warn!("UDP writer for {addr} cannot resize recordizer: {error}");
+                            break 'writer;
                         }
                     }
+                    log::info!(
+                        "UDP recordizer changed server payload budget from {} to {} bytes",
+                        active_mux_payload_budget,
+                        new_budget
+                    );
                 }
+                active_mux_payload_budget = new_budget;
+            }
+            // Send a finished timed envelope on its own, with normal pacing.
+            // recv_udp_downlink_batch reuses queued_packets on the next turn,
+            // so a following control packet keeps both its order and priority.
+            let priority_control = if payloads.is_empty() {
+                udp_downlink.dequeued.add(count);
+                for packet in &queued_packets[..count] {
+                    if !packet.is_empty()
+                        && !crate::protocol::ctrl::is_ctrl(packet.as_ref())
+                        && !crate::protocol::control_v2::is_control_v2(packet.as_ref())
+                    {
+                        writer_mtu_activity.fetch_add(packet.len() as u64,
+                            std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if let Some(mux) = recordizer.as_mut() {
+                        if let Err(error) = mux.push_into(packet.as_ref(), std::time::Instant::now(), &mut payloads) {
+                            log::debug!(
+                                "server UDP recordizer dropped a packet: {error}"
+                            );
+                            udp_downlink.recordizer_rejected.add(1);
+                            writer_session.dropped.record(1);
+                        }
+                    } else {
+                        payloads.push(packet.to_vec());
+                    }
+                }
+                wire_pool.recycle_batch(&mut queued_packets, count);
+                if priority_control {
+                    if let Some(payload) = recordizer.as_mut().and_then(|mux| mux.flush()) {
+                        payloads.push(payload);
+                    }
+                }
+                if let Some(payload) = recordizer.as_mut().and_then(|mux| mux.finish_ready_batch()) {
+                    payloads.push(payload);
+                }
+                priority_control
+            } else {
+                false
             };
             if writer_session.is_revoked() {
                 payloads.clear();
@@ -6656,6 +6694,88 @@ mod manual_payload_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn udp_downlink_mux_tracks_shrink_and_recovery_without_reordering() {
+        use crate::protocol::recordizer::{Reassembler, Recordizer, RuntimeConfig};
+
+        let mut config = crate::config::RecordizerConfig::default();
+        config.record.full_probability = 1.0;
+        for mode in ["timed", "opportunistic"] {
+            config.batch.mode = mode.into();
+            let wide = RuntimeConfig::for_udp_sender(&config, 1400, 1400, true).unwrap();
+            let mut rx = Reassembler::new(wide.clone());
+            let mut mux = Recordizer::new_udp(wide);
+            let now = std::time::Instant::now();
+            let a = vec![0x41; 653];
+            let b = vec![0x42; 653];
+            assert!(mux.push(&a, now).unwrap().is_empty());
+            assert!(mux.push(&b, now).unwrap().is_empty());
+            let pending = super::resize_udp_downlink_mux(&mut mux, &config, 1400, 1150, 1400, true)
+                .unwrap()
+                .unwrap();
+            assert!(pending.len() > 1150);
+            assert!(!mux.is_pending());
+            assert_eq!(rx.decode(&pending).unwrap(), [a.clone(), b.clone()]);
+
+            assert!(mux.push(&a, now).unwrap().is_empty());
+            let mut records = mux.push(&b, now).unwrap();
+            records.push(mux.flush().unwrap());
+            assert!(records.iter().all(|record| record.len() <= 1150));
+            let packets: Vec<_> = records.iter().flat_map(|r| rx.decode(r).unwrap()).collect();
+            assert_eq!(packets, [a.clone(), b.clone()]);
+
+            assert!(
+                super::resize_udp_downlink_mux(&mut mux, &config, 1150, 548, 1400, true)
+                    .unwrap()
+                    .is_none()
+            );
+            let full = vec![0x45; 1400];
+            let mut fragments = mux.push(&full, now).unwrap();
+            fragments.extend(mux.flush());
+            assert!(fragments.iter().all(|r| r.len() <= 548));
+            let packets: Vec<_> = fragments
+                .iter()
+                .flat_map(|r| rx.decode(r).unwrap())
+                .collect();
+            assert_eq!(packets, [full]);
+
+            assert!(
+                super::resize_udp_downlink_mux(&mut mux, &config, 548, 1400, 1400, true)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(mux.push(&a, now).unwrap().is_empty());
+            assert!(mux.push(&b, now).unwrap().is_empty());
+            assert_eq!(rx.decode(&mux.flush().unwrap()).unwrap(), [a, b]);
+        }
+    }
+
+    #[test]
+    fn udp_downlink_mux_preserves_whole_packet_floor_with_data_frag() {
+        use crate::protocol::recordizer::{Reassembler, Recordizer, RuntimeConfig};
+
+        let mut config = crate::config::RecordizerConfig::default();
+        config.fragment.enabled = false;
+        config.batch.mode = "opportunistic".into();
+        let wide = RuntimeConfig::for_udp_sender(&config, 1450, 1400, true).unwrap();
+        let mut rx = Reassembler::new(wide.clone());
+        let mut mux = Recordizer::new_udp(wide);
+        assert!(
+            super::resize_udp_downlink_mux(&mut mux, &config, 1450, 548, 1400, true)
+                .unwrap()
+                .is_none()
+        );
+        let packet = vec![0x45; 1400];
+        assert!(mux
+            .push(&packet, std::time::Instant::now())
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            rx.decode(&mux.finish_ready_batch().unwrap()).unwrap(),
+            [packet]
+        );
+    }
+
     #[tokio::test]
     async fn udp_downlink_batch_leaves_packets_after_control_in_order() {
         use super::*;
@@ -7513,6 +7633,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reverse_probes_keep_listener_port_and_source_and_service_unrelated_ingress() {
+        use std::sync::Arc;
+        use tokio::net::UdpSocket;
+        for bind in ["0.0.0.0:0", "127.0.0.1:0", "[::]:0", "[::1]:0"] {
+            let local: std::net::SocketAddr = bind.parse().unwrap();
+            let ip = if local.is_ipv6() {
+                "::1"
+            } else if local.ip().is_unspecified() {
+                "127.0.0.2"
+            } else {
+                "127.0.0.1"
+            }
+            .parse()
+            .unwrap();
+            let peer = match UdpSocket::bind(std::net::SocketAddr::new(ip, 0)).await {
+                Err(_) if local.is_ipv6() => continue,
+                result => result.unwrap(),
+            };
+            let receiver = Arc::new(UdpSocket::bind(local).await.unwrap());
+            let expected = std::net::SocketAddr::new(ip, receiver.local_addr().unwrap().port());
+            let sender = super::probe_sender(receiver.clone()).unwrap();
+            let source = crate::transport_core::udp_source::LocalAddress::new(ip, 0).unwrap();
+            let other = UdpSocket::bind(std::net::SocketAddr::new(ip, 0))
+                .await
+                .unwrap();
+            let mut buf = [0; 16];
+            let mut mtu = None;
+            for n in 0..8 {
+                other.send_to(&[n], expected).await.unwrap();
+                super::send_downlink_mtu_probe(
+                    &sender,
+                    source,
+                    peer.local_addr().unwrap(),
+                    &[n; 8],
+                    None,
+                    &mut mtu,
+                )
+                .unwrap();
+                let (size, from) = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    peer.recv_from(&mut buf),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!((size, from), (8, expected));
+                let (size, from) = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    receiver.recv_from(&mut buf),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!((size, from, buf[0]), (1, other.local_addr().unwrap(), n));
+                assert_eq!(mtu, None);
+            }
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires private Linux netns, lo MTU1280, QELI_SERVER_PMTU_FIXTURE=1"]
     async fn downlink_emsgsize_retains_the_exact_connected_socket_ceiling() {
         use std::sync::atomic::AtomicU32;
@@ -7548,8 +7728,13 @@ mod tests {
         let cell = AtomicU32::new(1472);
         let before = active.snapshot();
         let mut error_mtu = None;
+        let sender = super::probe_sender(std::sync::Arc::new(
+            tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        ))
+        .unwrap();
         let probe_error = super::send_downlink_mtu_probe(
-            "127.0.0.1:0".parse().unwrap(),
+            &sender,
+            crate::transport_core::udp_source::LocalAddress::new(peer.ip(), 0).unwrap(),
             peer,
             &[0x42; 1472],
             None,

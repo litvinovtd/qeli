@@ -127,7 +127,7 @@ struct ClientReservation {
     reserved: u64,
     send_kernel_bytes: u64,
     #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
-    lease: Option<shared::Lease>,
+    lease: Option<Box<shared::Registration>>,
 }
 
 impl ClientReservation {
@@ -168,10 +168,10 @@ impl ClientReservation {
         let others = budget.reserved_kernel_bytes.saturating_sub(self.reserved);
         let ceiling = available / divisor;
         #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
-        let ceiling = if let Some(lease) = self.lease.as_ref() {
+        let ceiling = if let Some(lease) = self.lease.as_mut() {
             let desired_raw = u64::from(desired) * 2 + self.send_kernel_bytes;
             lease
-                .grow(desired_raw, available, divisor == 4)?
+                .grow(desired, desired_raw, available, divisor == 4)?
                 .saturating_add(others)
         } else {
             ceiling
@@ -252,7 +252,7 @@ impl ReceiveBufferRequest {
                     ))]
                     let reservation = {
                         let mut reservation = reservation;
-                        reservation.lease = shared::Lease::open(reservation.reserved);
+                        reservation.lease = shared::Registration::open(reservation.reserved);
                         reservation
                     };
                     reservation
@@ -287,6 +287,20 @@ impl ReceiveBufferRequest {
         if let Some(reservation) = self.reservation.as_mut() {
             reservation.reconcile(actual);
         }
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
+    pub(super) fn retry_registration(&mut self) -> Option<u32> {
+        let reservation = self.reservation.as_mut()?;
+        reservation.lease.as_mut()?.retry(reservation.reserved)
+    }
+
+    #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
+    pub(super) fn registration_pending(&self) -> bool {
+        self.reservation
+            .as_ref()
+            .and_then(|r| r.lease.as_ref())
+            .is_some_and(|r| r.needs_retry())
     }
 
     pub(super) fn budget_limited(&self) -> bool {
@@ -511,6 +525,64 @@ mod tests {
     }
     fn memory() -> Option<u64> {
         Some(512 * u64::from(MIB))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn busy_linux_registration_defers_growth_and_recovers_without_reconnect() {
+        use std::fs::File;
+        let dir = std::env::temp_dir().join(format!(
+            "qeli-busy-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let first = shared::Registration::start(dir.clone(), 1024).unwrap();
+        let lock = File::open(&dir).unwrap();
+        lock.try_lock().unwrap();
+        let socket = Socket::new();
+        let mut setter = request(&socket, Default::default());
+        let res = setter.reservation.as_mut().unwrap();
+        let initial = res.reserved;
+        res.lease = Some(Box::new(
+            shared::Registration::start(dir.clone(), initial).unwrap(),
+        ));
+        assert!(setter.registration_pending());
+        assert_eq!(
+            setter.request_with_memory(&socket, 4 * MIB, "contended", memory()),
+            None
+        );
+        assert!(socket.calls.borrow().is_empty());
+        assert_eq!(setter.retry_registration(), Some(0));
+        drop(lock);
+        let desired = setter.retry_registration().unwrap();
+        assert_eq!(desired, 4 * MIB);
+        assert_eq!(
+            setter.request_with_memory(&socket, desired, "retry", memory()),
+            Some(desired)
+        );
+        assert!(!setter.registration_pending());
+        let files = || {
+            let mut sizes: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().metadata().unwrap().len())
+                .collect();
+            sizes.sort_unstable();
+            sizes
+        };
+        assert_eq!(files(), vec![1024, 8 * u64::from(MIB) + 212992]);
+        let lock = File::open(&dir).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(
+            setter.request_with_memory(&socket, 8 * MIB, "busy growth", memory()),
+            None
+        );
+        assert_eq!(socket.received.get(), 4 * MIB);
+        drop(lock);
+        assert_eq!(setter.retry_registration(), Some(8 * MIB));
+        drop(setter);
+        assert_eq!(files(), vec![1024]);
+        drop(first);
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -109,6 +109,9 @@
 
 #### Веб-панель, API и история статистики
 
+- **Настройки:** история конфигурации и восстановление снимков перенесены
+  на вкладку «Восстановление». Кнопка «История» в редакторе убрана.
+  Восстановление из архива остаётся на вкладке «Резервные копии».
 - **Таблицы:** фильтры, выбор количества строк, очистка поиска и пагинация
   используют общие компоненты и стили. Навигация расположена справа под списком.
   В личной статистике фильтры сессий собраны рядом с выбором количества строк.
@@ -124,6 +127,10 @@
 - **Пользователи:** вкладка «Ограничения» с недельным расписанием входа,
   временной блокировкой и опциональным отключением активных сессий.
   Настройки сохраняются в `access_schedule` и действуют для TCP и UDP.
+  Можно задать начало и конец доступа и разовый перерыв внутри этого периода.
+  Периоды можно сворачивать и копировать, а дни выбирать по одному или сразу
+  для будней, выходных и всей недели. Обзор недели показывает часы доступа
+  с учётом пересечений и переходов через полночь, отдельно от ограничений по датам.
   Пояснения в формах пользователей, клиента и конфигурации отделены от заголовков.
 
 - **Статистика:** отдельная страница `/statistics` для пользователей и профилей.
@@ -425,6 +432,8 @@
 
 #### Web panel, API and statistics history
 
+- **Settings:** configuration snapshots and rollback are now under Recovery.
+  The History button was removed from the editor. Archive import remains under Backups.
 - **Tables:** filters, row counts, search clearing and pagination share controls
   and styles. Navigation sits below the list on the right. Personal session
   filters are grouped with the row count. History stays visible during refresh.
@@ -438,6 +447,7 @@
 - **Users:** the Restrictions tab supports weekly login schedules, temporary
   blocks and optional disconnection of active sessions. The `access_schedule`
   policy applies to TCP and UDP. Form hints now use regular-weight text.
+  Access can start and end at specified dates, with an optional one-time pause.
 
 - **Statistics:** dedicated `/statistics` page for users and profiles. SQLite
   aggregates completed sessions with sorting, pagination and CSV export.

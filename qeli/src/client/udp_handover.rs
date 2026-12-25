@@ -347,7 +347,8 @@ impl UdpHandover {
             self.counters.clone(),
             "client UDP candidate",
             active_buffer,
-        );
+        )
+        .await;
         let socket = Arc::new(ObfsUdp::new(raw_socket, self.obfs_key));
         let candidate_id = attempt.prepared.candidate_id;
         let transmit = match roaming.begin_candidate(

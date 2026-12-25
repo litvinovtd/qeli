@@ -229,16 +229,18 @@ async function main() {
   });
 
   await check('inline remove buttons share the DNS field size and an accessible name', () => {
-    for (const [file, count] of [['config.html', 14], ['users.html', 5]]) {
+    for (const [file, count] of [['config.html', 14], ['users.html', 4]]) {
       const html = fs.readFileSync(path.join(templates, file), 'utf8');
       const buttons = [...html.matchAll(/<button\b([^>]*\bbtn-remove-field\b[^>]*)>\s*<span class="qeli-icon qeli-icon-close" aria-hidden="true"><\/span>\s*<\/button>/g)];
       assert.equal(buttons.length, count, file);
       for (const [, attrs] of buttons) {
         assert.match(attrs, /class="[^"\n]*\bbtn-remove-field\b[^"\n]*"/, file);
         assert.match(attrs, /type="button"/, file);
-        assert.match(attrs, /aria-label="Remove item"|:aria-label="qeliTf\('Remove period \{\}',index\+1\)"/, file);
+        assert.match(attrs, /aria-label="Remove item"/, file);
       }
     }
+    const users = fs.readFileSync(path.join(templates, 'users.html'), 'utf8');
+    assert.match(users, /<button type="button" class="schedule-remove"[^>]*:aria-label="qeliTf\('Remove period \{\}',index\+1\)"/);
     const css = fs.readFileSync(path.join(templates, '../assets/app.css'), 'utf8');
     const rule = css.match(/\.btn\.btn-remove-field\{([^}]+)\}/)?.[1];
     assert.ok(rule, 'the served stylesheet must contain the shared button rule');
@@ -295,6 +297,77 @@ async function main() {
     model.closeModal();
     assert.equal(model.userEditorView,'general');
   });
+  await check('editing unrelated fields or weekly rules keeps exact API timestamps', async () => {
+    const writes=[];
+    const {model}=component('users.html','usersPage',{apiFetch:async(url,opts)=>{
+      if(opts?.method==='PUT')writes.push(JSON.parse(opts.body));
+      return {ok:true,revision:userRevision};
+    }});
+    model.load=async()=>{};
+    model.scheduleSupported=true;
+    for(const [blocked_until,utc_offset_minutes] of [[1800000000,180],[1800000001,180],[1800000059,180],[1800046859,180],[1799982877,-300]]){
+      const user={username:'alice',revision:userRevision,
+        access_schedule:{mode:'deny',utc_offset_minutes,windows:[],blocked_until,disconnect_active:false}};
+      model.openEdit(user);
+      model.form.bandwidth_limit=111;
+      await model.save();
+      assert.equal(Object.hasOwn(writes.at(-1),'access_schedule'),false);
+      model.openEdit(user);
+      model.form.schedule.mode='deny';model.changeScheduleMode();
+      model.setScheduleDays(model.form.schedule.rules[0],'weekend');
+      await model.save();
+      assert.equal(writes.at(-1).access_schedule.blocked_until,blocked_until);
+      model.openEdit(user);
+      model.form.schedule.until='';
+      await model.save();
+      assert.equal(writes.at(-1).access_schedule,null);
+    }
+    assert.equal(writes.length,15);
+  });
+
+  await check('weekly preview merges overnight periods and inverts blocked time without changing the saved rules', async () => {
+    const {model}=component('users.html','usersPage');
+    model.scheduleSupported=true;
+    model.openCreate();
+    const draft=model.form.schedule;
+    draft.mode='allow';model.changeScheduleMode();
+    const night=draft.rules[0];
+    Object.assign(night,{days:[7],allDay:false,start:'22:00',end:'06:00'});
+    const before=JSON.stringify(draft);
+    model.toggleScheduleEditor(night);
+    assert.equal(JSON.stringify(draft),before);
+    model.copyScheduleRule(night);
+    const morning=draft.rules[1];
+    assert.notEqual(morning.id,night.id);
+    assert.notEqual(morning.days,night.days);
+    model.toggleScheduleDay(morning,7);
+    model.toggleScheduleDay(morning,1);
+    Object.assign(morning,{start:'05:00',end:'09:00'});
+    const ranges=day=>Array.from(model.weeklyAvailability[day-1].allowed,part=>[part.start,part.end]);
+    assert.deepEqual(ranges(1),[[0,540]]);
+    assert.deepEqual(ranges(7),[[1320,1440]]);
+    assert.deepEqual(ranges(2),[]);
+    draft.mode='deny';
+    assert.deepEqual(ranges(1),[[540,1440]]);
+    assert.deepEqual(ranges(7),[[0,1320]]);
+    assert.deepEqual(ranges(2),[[0,1440]]);
+    morning.end='00:00';
+    assert.deepEqual(ranges(1),[]);
+    assert.equal(model.prepareSchedule().windows[1].end_minute,1440);
+    morning.end=morning.start;
+    model.toggleScheduleEditor(morning);
+    assert.equal(model.weeklyAvailability.length,0);
+    assert.equal(model.prepareSchedule(),undefined);
+    assert.equal(model.scheduleEditorId,morning.id);
+    model.removeScheduleRule(1);
+    draft.until='2027-01-02T10:00';draft.end='2027-01-10T18:00';
+    draft.pause=true;
+    model.clearScheduleDates();
+    assert.equal(draft.until+draft.end,'');
+    assert.equal(draft.pause,true);
+    assert.equal(draft.rules.length,1);
+  });
+
   await check('access windows survive tab switches and serialize in the selected offset', async () => {
     const writes=[];
     const {model}=component('users.html','usersPage',{apiFetch:async(url,opts)=>{
@@ -327,6 +400,29 @@ async function main() {
     model.scheduleSupported=false;model.openEdit({username:'alice',revision:userRevision});
     model.form.schedule.mode='allow';model.changeScheduleMode();await model.save();
     assert.equal(writes.length,2,'old servers must not silently accept unsupported schedules');
+  });
+  await check('date bounds and a one-time block round-trip and reject invalid ranges',()=>{
+    const {model}=component('users.html','usersPage');
+    model.scheduleSupported=true;model.accessPeriodsSupported=true;
+    model.openEdit({username:'alice',revision:userRevision});
+    const draft=model.form.schedule;
+    Object.assign(draft,{offset:180,until:'2027-01-01T10:00',end:'2027-01-31T22:00',
+      pause:true,pauseFrom:'2027-01-05T12:00',pauseUntil:'2027-01-06T09:00'});
+    const policy=model.prepareSchedule();
+    assert.equal(policy.blocked_until,Date.UTC(2027,0,1,7)/1000);
+    assert.equal(policy.allowed_until,Date.UTC(2027,0,31,19)/1000);
+    assert.equal(policy.pause_from,Date.UTC(2027,0,5,9)/1000);
+    assert.equal(policy.pause_until,Date.UTC(2027,0,6,6)/1000);
+    assert.equal(policy.windows.length,0);
+    const read=model.scheduleDraft(policy);
+    for(const key of ['until','end','pauseFrom','pauseUntil'])assert.equal(read[key],draft[key]);
+    draft.end=draft.until;assert.equal(model.prepareSchedule(),undefined);
+    draft.end='';draft.pauseUntil='';assert.equal(model.prepareSchedule(),undefined);
+    draft.pauseUntil=draft.pauseFrom;assert.equal(model.prepareSchedule(),undefined);
+    model.removeSchedulePause();assert.equal(model.prepareSchedule().pause_from,undefined);
+    draft.until='';draft.end='2027-01-31T22:00';assert.equal(model.prepareSchedule().allowed_until,policy.allowed_until);
+    model.accessPeriodsSupported=false;assert.equal(model.prepareSchedule(),undefined);
+    draft.end='';assert.equal(model.prepareSchedule(),null);
   });
   await check('user IP reservations share profile data and save separately with both revisions', async () => {
     const snapshot = {ok:true, revision:'config-a', config:{profiles:[
@@ -2514,7 +2610,7 @@ async function main() {
   await check('ambiguous writes in form, INI and history require a fresh read', async () => {
     for (const kind of ['form','raw','history']) {
       let writes = 0;
-      const {model,events} = readyEditor(kind === 'raw', {
+      const fixture = (kind === 'history' ? recoveryFixture : opts=>readyEditor(kind === 'raw',opts))({
         apiFetch:async (_, options) => {
           assert(options.signal);
           assert.equal(options.confirmWrite,true);
@@ -2522,10 +2618,9 @@ async function main() {
           return {ok:false,error:'Network error — the server may be restarting'};
         },
       });
-      const entry = {id:'snapshot',revision:'r0',created:1};
-      if (kind === 'history') { model.history = [entry]; model.historyOpen = true; }
-      else { model.dirty = true; model.rawText = 'draft'; model.cfg.logging.level = 'draft'; }
-      const submit = () => kind === 'history' ? model.restoreHistory(entry)
+      const {model,events,settings,entry}=fixture;
+      if (kind !== 'history') { model.dirty = true; model.rawText = 'draft'; model.cfg.logging.level = 'draft'; }
+      const submit = () => kind === 'history' ? settings.restoreHistory(entry)
         : kind === 'raw' ? model.saveRaw() : model.save();
       assert.equal(await submit(),false);
       assert.equal(model.loaded,false);
@@ -2603,44 +2698,98 @@ async function main() {
     assert.equal(model.adminPw,'newer');assert.equal(model.cfg.web.password_hash,undefined);assert.equal(model.adminPwStatus,'err');assert(!model.adminPwHashing);
     context.apiFetch=async()=>({ok:true,hash:'new hash'});await model.hashAdminPw();assert.equal(model.cfg.web.password_hash,'new hash');assert.equal(model.adminPw,'');assert(model.dirty);
   });
-  await check('history late replies cannot replace a newly opened modal; failures preserve snapshot and block restore',async()=>{
-    const pending=[];const {model,context}=readyEditor(false,{apiFetch:()=>new Promise(r=>pending.push(r))});
-    const old=model.openHistory();model.closeHistory();const fresh=model.openHistory();pending[1]({ok:true,entries:[{id:'new',revision:'r0',created:1,bytes:1}]});await fresh;pending[0]({ok:true,entries:[{id:'old',revision:'r0'}]});await old;
-    assert.equal(model.history[0].id,'new');assert(model.historyLoaded);assert(!model.historyLoading);context.apiFetch=async()=>({ok:false,error:'history offline'});await model.openHistory();assert(model.historyError);assert.equal(model.history[0].id,'new');assert.equal(await model.restoreHistory(model.history[0]),false);
+  function recoveryFixture(overrides={},withEditor=true) {
+    const {model,context,events}=readyEditor(false,overrides);
+    const layout=fs.readFileSync(path.join(templates,'layout.html'),'utf8');
+    vm.runInContext(layout.slice(layout.indexOf('function qeliHistoryPeriod()'),layout.indexOf("document.addEventListener('alpine:init', () => Alpine.data('app',")),context);
+    context.window.addEventListener ||= ()=>{};
+    context.window.removeEventListener ||= ()=>{};
+    if(withEditor){
+      const load=model.load;model.load=()=>{};
+      context.qeliManagedPage('config',model).init();
+      model.load=load;
+    }
+    const settings=alpineRuntime?alpineRuntime.reactive(context.app()):context.app();
+    settings.settingsOpen=true;settings.settingsTab='recovery';
+    settings.$dispatch=(...args)=>events.push(args);
+    const entry={id:'snapshot',revision:'r0',created:1,bytes:1024};
+    settings.history=[entry];settings.historyLoaded=true;settings.historyRevision='r1';
+    return {settings,model,context,events,entry:settings.history[0]};
+  }
+  await check('recovery cancels obsolete reads and blocks restoring from a failed list',async()=>{
+    const pending=[];
+    const {settings,context}=recoveryFixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({resolve,signal:opts.signal}))});
+    const old=settings.openHistory();
+    settings.setSettingsTab('backup');assert(pending[0].signal.aborted);
+    const fresh=settings.setSettingsTab('recovery');
+    pending[1].resolve({ok:true,current_revision:'r1',entries:[{id:'new',revision:'r0',created:1,bytes:1}]});await fresh;
+    pending[0].resolve({ok:true,current_revision:'r1',entries:[{id:'old',revision:'r0'}]});await old;
+    assert.equal(settings.history[0].id,'new');assert(settings.historyLoaded);assert(!settings.historyLoading);
+    context.apiFetch=async()=>({ok:false,error:'history offline'});
+    const stale=settings.history[0];await settings.openHistory();
+    assert(settings.historyError);assert.equal(settings.history.length,0);assert.equal(await settings.restoreHistory(stale),false);
   });
-  await check('history restore captures revision, serializes review, retains later edits and never restarts',async()=>{
+  await check('history restore captures both revisions, serializes review and retains later edits',async()=>{
     for(const when of ['review','POST']){
-      let confirm,reply,writes=0,sent;const {model}=readyEditor(false,{qeliConfirm:()=>new Promise(r=>confirm=r),apiFetch:(url,opts)=>{writes++;sent=JSON.parse(opts.body);return new Promise(r=>reply=r);}});const entry={id:'snapshot',revision:'r0',created:1};model.history=[entry];model.historyOpen=true;
-      const p=model.restoreHistory(entry);await model.restoreHistory(entry);model.closeHistory();assert(model.historyOpen);assert.equal(model.action,'restore');
-      if(when==='review'){model.cfg.logging.level='later';model.dirty=true;}confirm(true);if(when==='POST'){for(let n=0;n<100&&!reply;n++)await Promise.resolve();assert(reply,'fixture request did not start');model.cfg.logging.level='later';model.dirty=true;reply({ok:true,revision:'r2'});}await p;
-      assert.equal(writes,when==='review'?0:1);if(sent){assert.equal(sent.expected_revision,'r1');assert.equal(sent.expected_snapshot_revision,'r0');}assert.equal(model.cfg.logging.level,'later');assert(model.dirty);assert.equal(model.action,null);assert.equal(model.historyRestoring,null);
+      let confirm,reply,writes=0,sent;
+      const {model,settings,entry}=recoveryFixture({qeliConfirm:()=>new Promise(r=>confirm=r),apiFetch:(url,opts)=>{
+        writes++;sent=JSON.parse(opts.body);return new Promise(r=>reply=r);
+      }});
+      const p=settings.restoreHistory(entry);
+      await settings.restoreHistory(entry);await settings.closeSettings();settings.setSettingsTab('backup');
+      assert(settings.settingsOpen);assert.equal(settings.settingsTab,'recovery');assert.equal(model.action,'restore');
+      if(when==='review'){model.cfg.logging.level='later';model.dirty=true;}
+      confirm(true);
+      if(when==='POST'){
+        for(let n=0;n<100&&!reply;n++)await Promise.resolve();
+        assert(reply,'fixture request did not start');model.cfg.logging.level='later';model.dirty=true;reply({ok:true,revision:'r2'});
+      }
+      await p;
+      assert.equal(writes,when==='review'?0:1);
+      if(sent){assert.equal(sent.expected_revision,'r1');assert.equal(sent.expected_snapshot_revision,'r0');}
+      assert.equal(model.cfg.logging.level,'later');assert(model.dirty);assert.equal(model.action,null);assert.equal(settings.historyRestoring,null);
       if(when==='POST')assert(!model.loaded);
     }
   });
-  await check('history checks the compared revision and distinguishes older servers from identical files',async()=>{
-    const {model,context}=readyEditor();
-    const entry={id:'old.conf',revision:'r0',created:1};
+  await check('recovery refuses unversioned snapshots and checks the active configuration revision',async()=>{
+    const {model,settings,context,entry}=recoveryFixture();
     context.apiFetch=async()=>({ok:true,current_revision:'other',entries:[entry]});
-    assert.equal(await model.openHistory(),false);
-    assert(model.historyError);
-    assert(model.historyStale);
+    assert.equal(await settings.openHistory(),false);
+    assert(settings.historyError);assert(settings.historyStale);
     context.apiFetch=async url=>url==='api/config/history'
       ? {ok:true,current_revision:'other',entries:[entry]} : configRead('other');
-    assert(await model.reloadHistory());
-    assert.equal(model.revision,'other');
-    assert(!model.historyStale);
+    assert(await settings.reloadHistory());assert.equal(model.revision,'other');assert(!settings.historyStale);
     context.apiFetch=async()=>({ok:true,entries:[entry]});
-    assert(await model.openHistory());
-    assert.equal(model.historyNotice(entry),'Comparison unavailable');
-    assert.equal(model.historyNotice({details:{changes:[]}}),'File differs, but no parameter changes were detected');
-    model.history[0].identical=true;
-    assert.equal(await model.restoreHistory(model.history[0]),false);
-    assert.equal(model.historyNotice(model.history[0]),'Matches the current file');
+    assert.equal(await settings.openHistory(),false);assert(!settings.canRestoreHistory(settings.history[0]));
+    assert.equal(settings.historyNotice(entry),'Comparison unavailable');
+    assert.equal(settings.historyNotice({details:{changes:[]}}),'File differs, but no parameter changes were detected');
+    context.apiFetch=async()=>({ok:true,current_revision:'other',entries:[{...entry,identical:true}]});
+    assert(await settings.openHistory());
+    assert.equal(await settings.restoreHistory(settings.history[0]),false);
+    assert.equal(settings.historyNotice(settings.history[0]),'Matches the current file');
   });
-  await check('history clean restore refreshes canonical config and preserves restart requirement',async()=>{
-    const {model,context}=readyEditor(false);const entry={id:'snapshot',revision:'r0',created:1};model.history=[entry];model.historyOpen=true;
-    context.apiFetch=async(url,opts)=>opts?.method?{ok:true,revision:'r2'}:url.endsWith('defaults')?{ok:false}:{...configRead('r2','restored'),needs_full_restart:true};
-    assert.equal(await model.restoreHistory(entry),true);assert.equal(model.cfg.logging.level,'restored');assert.equal(model.revision,'r2');assert(model.needsFullRestart);assert(!model.historyOpen);
+  await check('clean recovery refreshes the editor and the list without restarting',async()=>{
+    const {model,settings,entry,context}=recoveryFixture();
+    context.apiFetch=async(url,opts)=>opts?.method?{ok:true,revision:'r2'}:url==='api/config/history'
+      ?{ok:true,current_revision:'r2',entries:[{...entry,identical:true}]}
+      :url.endsWith('defaults')?{ok:false}:{...configRead('r2','restored'),needs_full_restart:true};
+    assert.equal(await settings.restoreHistory(entry),true);assert.equal(model.cfg.logging.level,'restored');
+    assert.equal(model.revision,'r2');assert(model.needsFullRestart);assert(settings.settingsOpen);
+    assert.equal(settings.historyRevision,'r2');assert.equal(settings.history[0].identical,true);
+  });
+  await check('recovery works outside the configuration page without a second editor',async()=>{
+    const {settings,context,entry}=recoveryFixture({},false);
+    let writes=0;
+    context.apiFetch=async(url,opts)=>{
+      if(opts?.method){
+        writes++;assert.equal(url,'api/config/history/snapshot/restore');
+        assert.deepEqual(JSON.parse(opts.body),{expected_revision:'r1',expected_snapshot_revision:'r0'});
+        return {ok:true,revision:'r2'};
+      }
+      assert.equal(url,'api/config/history');return {ok:true,current_revision:'r2',entries:[]};
+    };
+    assert(await settings.restoreHistory(entry));assert.equal(writes,1);assert.equal(settings.historyRevision,'r2');
+    assert.equal(settings.history.length,0);
   });
   await check('remove confirmation retains profile identity after index shifts and aborts changed contents',async()=>{
     for(const changed of [false,true]){
@@ -2648,13 +2797,13 @@ async function main() {
       model.cfg.profiles.unshift({name:'inserted'});if(changed)target.name='edited';confirm(true);await p;assert.equal(model.cfg.profiles.includes(target),changed);assert(model.cfg.profiles.includes(other));assert.equal(model.action,null);
     }
   });
-  for(const operation of ['read','identity','history','save','hash','restart'])await check('config destroy suppresses late '+operation+' effects',async()=>{
+  for(const operation of ['read','identity','save','hash','restart'])await check('config destroy suppresses late '+operation+' effects',async()=>{
     let finish;const {model,context,events,identityRead}=readyEditor(false,{window:{removeEventListener(){}}});
     if(operation==='identity')model.loadIdentity=identityRead;
     context.apiFetch=url=>url.endsWith('defaults')?Promise.resolve({ok:false}):new Promise(r=>finish=r);context.fullRestartServer=()=>new Promise(r=>finish=r);
-    let p;if(operation==='read')p=model.load();else if(operation==='identity')p=model.loadIdentity();else if(operation==='history')p=model.openHistory();else if(operation==='save'){model.cfg.logging.level='draft';model.dirty=true;p=model.save();}else if(operation==='hash'){model.adminPw='fixture';p=model.hashAdminPw();}else p=model.applyRestart();
-    for(let n=0;n<100&&!finish;n++)await Promise.resolve();assert(finish,'fixture request did not start');model.destroy();finish(operation==='restart'?{ok:true,cameBack:true}:operation==='identity'?{ok:true,profiles:[{name:'late'}]}:operation==='history'?{ok:true,entries:[]}:{...configRead('r2','late'),hash:'late'});await p;
-    assert.equal(model.revision,'r1');assert.equal(events.length,0);assert.equal(model.cfg.web.password_hash,undefined);assert.equal(model.identity.length,0);assert.equal(model.history.length,0);
+    let p;if(operation==='read')p=model.load();else if(operation==='identity')p=model.loadIdentity();else if(operation==='save'){model.cfg.logging.level='draft';model.dirty=true;p=model.save();}else if(operation==='hash'){model.adminPw='fixture';p=model.hashAdminPw();}else p=model.applyRestart();
+    for(let n=0;n<100&&!finish;n++)await Promise.resolve();assert(finish,'fixture request did not start');model.destroy();finish(operation==='restart'?{ok:true,cameBack:true}:operation==='identity'?{ok:true,profiles:[{name:'late'}]}:{...configRead('r2','late'),hash:'late'});await p;
+    assert.equal(model.revision,'r1');assert.equal(events.length,0);assert.equal(model.cfg.web.password_hash,undefined);assert.equal(model.identity.length,0);
   });
   await check('config beforeunload protects only dirty drafts and unregisters the exact handler',async()=>{
     let added,removed;const {model,context}=readyEditor(false,{window:{addEventListener:(e,f)=>{if(e==='beforeunload')added=f;},removeEventListener:(e,f)=>{if(e==='beforeunload')removed=f;}}});model.load=()=>{};context.qeliManagedPage('config',model);model.init();let prevented=0;const event={preventDefault(){prevented++;}};
@@ -2991,11 +3140,10 @@ async function main() {
   });
   await check('config history cannot discard an uncommitted reservation', async () => {
     let calls=0;
-    const {model}=readyEditor(false,{apiFetch:async()=>{calls++;return {ok:true};}});
+    const {model,settings,entry}=recoveryFixture({apiFetch:async()=>{calls++;return {ok:true};}});
     model.cfg.profiles=[{name:'a'}];model.openReservationDraft(0);model.reservationDraft.user='alice';
-    const entry={id:'a'};model.historyOpen=true;model.history=[entry];
-    assert.equal(await model.openHistory(),false);
-    assert.equal(await model.restoreHistory(entry),false);
+    assert.equal(settings.historyDraftBlocked,true);
+    assert.equal(await settings.restoreHistory(entry),false);
     assert.equal(model.reservationDraft.user,'alice');assert.equal(calls,0);
   });
   await check('client connect confirms full routing and keeps the originally reviewed revision', async () => {

@@ -381,18 +381,26 @@ pub(crate) fn udp_payload_from_mtu(mtu: u32, ipv6: bool) -> Option<usize> {
     (mtu as usize).checked_sub(if ipv6 { 48 } else { 28 })
 }
 
-/// A dedicated, unconnected probe socket may not expose IP_MTU. Ask Linux
-/// to attach the MTU to its extended error instead. The caller must own the
-/// socket exclusively and send only to one peer.
+/// One normal receive member per SO_REUSEPORT group sends only DF probes.
+/// Only probes can contend here, never receive or ordinary data transmission.
 #[cfg(all(target_os = "linux", feature = "server"))]
-pub(crate) fn enable_probe_errors(socket: &socket2::Socket, ipv6: bool) -> io::Result<()> {
+pub(crate) type ProbeSender = std::sync::Mutex<std::sync::Arc<tokio::net::UdpSocket>>;
+
+/// Request synchronous local MTU evidence for one serialized probe. Disabling
+/// RECVERR purges the queue before another destination can use the socket.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn set_probe_errors(
+    socket: &socket2::Socket,
+    ipv6: bool,
+    enabled: bool,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let (level, option) = if ipv6 {
         (libc::IPPROTO_IPV6, libc::IPV6_RECVERR)
     } else {
         (libc::IPPROTO_IP, libc::IP_RECVERR)
     };
-    let enabled: libc::c_int = 1;
+    let enabled = libc::c_int::from(enabled);
     // SAFETY: the option value is a live integer with the expected size.
     let result = unsafe {
         libc::setsockopt(
@@ -453,7 +461,11 @@ pub(crate) fn probe_error_mtu(socket: &socket2::Socket, ipv6: bool) -> Option<u3
                 let error = std::ptr::read_unaligned(
                     libc::CMSG_DATA(header).cast::<libc::sock_extended_err>(),
                 );
-                if error.ee_errno == libc::EMSGSIZE as u32 && error.ee_info > 0 {
+                // An asynchronous ICMP error can refer to an earlier peer.
+                if error.ee_origin == libc::SO_EE_ORIGIN_LOCAL
+                    && error.ee_errno == libc::EMSGSIZE as u32
+                    && error.ee_info > 0
+                {
                     return Some(error.ee_info);
                 }
             }

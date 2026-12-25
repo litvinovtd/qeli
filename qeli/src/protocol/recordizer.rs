@@ -868,12 +868,27 @@ impl Reassembler {
             return Ok(false);
         }
         while self.pending.len() >= limit || self.buffered_bytes.saturating_add(total_len) > bytes {
-            let oldest_id = *self
+            // Track the next timestamp in the same scan. Only the victim
+            // needs the ID tie-break. If the byte cap requires another
+            // eviction, the next scan sees the remaining entries only.
+            let mut candidates = self
                 .pending
                 .iter()
-                .min_by_key(|(id, packet)| (packet.created_at, **id))
-                .expect("nonempty pending packets exceed limits")
-                .0;
+                .map(|(&id, packet)| (packet.created_at, id));
+            let mut oldest = candidates
+                .next()
+                .expect("nonempty pending packets exceed limits");
+            let mut next = None;
+            for candidate in candidates {
+                if candidate < oldest {
+                    next = Some(oldest.0);
+                    oldest = candidate;
+                } else if next.is_none_or(|time| candidate.0 < time) {
+                    next = Some(candidate.0);
+                }
+            }
+            self.oldest_pending_since = next;
+            let oldest_id = oldest.1;
             let packet = self
                 .pending
                 .remove(&oldest_id)
@@ -882,7 +897,6 @@ impl Reassembler {
             udp.remember(oldest_id, now, limit);
             udp.counters.evicted_packets.fetch_add(1, Ordering::Relaxed);
         }
-        self.oldest_pending_since = self.pending.values().map(|packet| packet.created_at).min();
         Ok(true)
     }
 
@@ -1097,6 +1111,53 @@ mod tests {
         assert_eq!(counters.snapshot().evicted_packets, 1);
         assert_eq!(counters.snapshot().ignored_fragments, 1);
         assert_eq!(counters.snapshot().rejected_envelopes, 0);
+    }
+
+    #[test]
+    fn udp_eviction_tracks_time_ties_multiple_victims_and_empty_table() {
+        let mut cfg = config(256);
+        cfg.max_inflight_packets = 3;
+        cfg.max_reassembly_bytes = 24;
+        let counters = Arc::new(ReassemblyCounters::default());
+        let mut rx = Reassembler::new_udp(cfg, counters.clone());
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        let insert = |rx: &mut Reassembler, id, total, now| {
+            let mut record = MAGIC.to_vec();
+            record.extend(frame(id, total, 0, b"aa"));
+            rx.decode_with_at(&record, now, |_| unreachable!()).unwrap();
+            assert_eq!(
+                rx.oldest_pending_since,
+                rx.pending.values().map(|p| p.created_at).min()
+            );
+        };
+        insert(&mut rx, 9, 6, start);
+        insert(&mut rx, 4, 6, start);
+        insert(&mut rx, 1, 6, later);
+        insert(&mut rx, 8, 6, later);
+        assert!(!rx.pending.contains_key(&4));
+        assert!(rx.pending.contains_key(&9));
+        assert_eq!(rx.oldest_pending_since, Some(start));
+
+        // Two victims by byte pressure, ordered by creation time then ID.
+        insert(&mut rx, 7, 18, later);
+        assert_eq!(rx.pending.len(), 2);
+        assert!(rx.pending.contains_key(&8));
+        assert_eq!(rx.buffered_bytes, 24);
+        assert_eq!(counters.snapshot().evicted_packets, 3);
+
+        let newest = later + Duration::from_secs(1);
+        insert(&mut rx, 5, 24, newest);
+        assert_eq!(rx.oldest_pending_since, Some(newest));
+        assert_eq!(rx.pending.len(), 1);
+        assert_eq!(counters.snapshot().evicted_packets, 5);
+        rx.expire(newest + Duration::from_secs(3));
+        assert!(rx.pending.contains_key(&5));
+        rx.expire(newest + Duration::from_secs(4));
+        assert!(rx.pending.is_empty());
+        assert_eq!(rx.oldest_pending_since, None);
+        assert_eq!(rx.buffered_bytes, 0);
+        assert_eq!(counters.snapshot().expired_packets, 1);
     }
 
     #[test]

@@ -384,6 +384,7 @@ struct Inner {
     last_written: Option<u64>,
     last_pruned: u64,
     baseline: HashMap<String, UserUsage>,
+    baseline_at: Option<u64>,
     error: Option<String>,
 }
 
@@ -393,12 +394,14 @@ struct Inner {
 pub(crate) struct Statistics {
     enabled: AtomicBool,
     inner: Mutex<Inner>,
+    reports: user_overview::snapshot::Cache,
 }
 
 impl Default for Statistics {
     fn default() -> Self {
         Self {
             enabled: AtomicBool::new(false),
+            reports: Default::default(),
             inner: Mutex::new(Inner {
                 path: None,
                 connection: None,
@@ -409,6 +412,7 @@ impl Default for Statistics {
                 last_written: None,
                 last_pruned: 0,
                 baseline: HashMap::new(),
+                baseline_at: None,
                 error: None,
             }),
         }
@@ -559,6 +563,7 @@ impl Statistics {
             inner.enabled_at = now();
             inner.last_written = None;
             inner.baseline.clear();
+            inner.baseline_at = None;
         }
         inner.settings = settings;
         inner.revision = revision;
@@ -593,7 +598,7 @@ impl Statistics {
         let mut latest = previous;
         let user_deltas = users
             .as_ref()
-            .map(|snapshot| usage_deltas(&inner.baseline, snapshot));
+            .map(|snapshot| usage_deltas(&inner.baseline, snapshot, inner.baseline_at, t));
         let path = inner.path.clone().context("Statistics path unavailable")?;
         let c = inner
             .connection
@@ -656,6 +661,7 @@ impl Statistics {
                 inner.last_written = latest;
                 if let Some(users) = users {
                     inner.baseline = users;
+                    inner.baseline_at = Some(t);
                 }
                 inner.error = None;
                 Ok(())
@@ -1112,16 +1118,23 @@ fn write_sessions(tx: &Transaction<'_>, pending: &[SessionRow]) -> Result<()> {
     Ok(())
 }
 
-// Use only existing accounting snapshots. The first observation, or a counter
-// reset, is never interpreted as a full interval's worth of traffic.
+// The initial snapshot is a baseline even when empty. Only a counter
+// created since the previous successful snapshot has a known zero origin.
+// Counter resets and legacy/imported totals must not become new traffic.
 fn usage_deltas(
     previous: &HashMap<String, UserUsage>,
     current: &HashMap<String, UserUsage>,
+    baseline_at: Option<u64>,
+    sampled_at: u64,
 ) -> Vec<(String, u64, u64, u64, u32)> {
+    let zero = UserUsage::default();
     current
         .iter()
         .filter_map(|(name, u)| {
-            let p = previous.get(name)?;
+            let p = previous.get(name).or_else(|| {
+                let born = u64::try_from(u.counter_started?).ok()?;
+                (baseline_at?..=sampled_at).contains(&born).then_some(&zero)
+            })?;
             let discontinuity =
                 u.used_down < p.used_down || u.used_up < p.used_up || u.sessions < p.sessions;
             let (down, up, sessions) = if discontinuity {
@@ -1718,6 +1731,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_new_counter_after_a_successful_snapshot_starts_at_zero() {
+        let empty = HashMap::new();
+        let mut current = HashMap::new();
+        for (key, started) in [
+            ("new", Some(115)),
+            ("legacy", None),
+            ("old", Some(99)),
+            ("future", Some(401)),
+        ] {
+            current.insert(
+                key.to_string(),
+                UserUsage {
+                    counter_started: started,
+                    used_down: 10,
+                    used_up: 50,
+                    sessions: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(usage_deltas(&empty, &current, None, 400).is_empty());
+        assert_eq!(
+            usage_deltas(&empty, &current, Some(100), 400),
+            vec![("new".to_string(), 10, 50, 1, 0)]
+        );
+        assert!(usage_deltas(&current, &current, Some(400), 700).is_empty());
+    }
+
+    #[test]
     fn counter_reset_does_not_invent_new_usage() {
         let old = HashMap::from([(
             "alice".into(),
@@ -1737,8 +1779,11 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        assert_eq!(usage_deltas(&old, &new), vec![("alice".into(), 0, 0, 0, 1)]);
-        assert!(usage_deltas(&HashMap::new(), &new).is_empty());
+        assert_eq!(
+            usage_deltas(&old, &new, Some(100), 400),
+            vec![("alice".into(), 0, 0, 0, 1)]
+        );
+        assert!(usage_deltas(&HashMap::new(), &new, Some(100), 400).is_empty());
         assert!(Settings {
             raw_hours: 0,
             ..Settings::default()

@@ -155,6 +155,49 @@ const COLUMNS: &str = "username,t,down,up,starts,gaps,completed,duration,start_t
     strftime('%Y-%m-%dT%H:%M:%SZ',start_time,'unixepoch'),
     strftime('%Y-%m-%dT%H:%M:%SZ',end_time,'unixepoch')";
 
+/// Materialize just this filtered, ordered result on the private reader.
+/// SQLite assigns rowids in SELECT order for CREATE TABLE AS SELECT.
+pub(super) fn freeze(
+    tx: &Transaction<'_>,
+    query: &OverviewQuery,
+    window: HistoryWindow,
+    bucket: Bucket,
+    zone: CalendarZone,
+) -> Result<usize> {
+    let plan = plan(query, bucket, zone)?;
+    tx.execute(
+        &format!(
+            "CREATE TEMP TABLE frozen AS {} SELECT * FROM report ORDER BY {}",
+            plan.query, plan.order
+        ),
+        params![
+            plan.resolution,
+            window.since,
+            window.until,
+            plan.search,
+            plan.recorded
+        ],
+    )?;
+    tx.execute_batch("DROP TABLE temp.report_accounts")?;
+    Ok(
+        tx.query_row("SELECT COALESCE(MAX(rowid),0) FROM temp.frozen", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+pub(super) fn frozen_page(c: &Connection, offset: u64, limit: u32) -> Result<Vec<Value>> {
+    let mut statement = c.prepare(&format!(
+        "SELECT {COLUMNS} FROM temp.frozen WHERE rowid>?1 ORDER BY rowid LIMIT ?2"
+    ))?;
+    let mut rows = statement.query(params![offset, limit])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        result.push(ReportRow::read(row)?.json());
+    }
+    Ok(result)
+}
+
 pub(super) fn page(
     c: &Connection,
     accounts: &HashMap<String, String>,
@@ -259,6 +302,26 @@ pub(super) fn csv(
         plan.recorded,
         EXPORT_ROWS + 1
     ])?;
+    render_csv(&mut rows, window, zone)
+}
+
+pub(super) fn frozen_csv(
+    c: &Connection,
+    window: HistoryWindow,
+    zone: CalendarZone,
+) -> Result<Value> {
+    let mut statement = c.prepare(&format!(
+        "SELECT {COLUMNS} FROM temp.frozen ORDER BY rowid LIMIT ?1"
+    ))?;
+    let mut rows = statement.query([EXPORT_ROWS + 1])?;
+    render_csv(&mut rows, window, zone)
+}
+
+fn render_csv(
+    rows: &mut rusqlite::Rows<'_>,
+    window: HistoryWindow,
+    zone: CalendarZone,
+) -> Result<Value> {
     // BOM lets desktop spreadsheet programs recognise UTF-8 usernames.
     let mut csv=String::from("\u{feff}from_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes,connections,completed_sessions,duration_seconds,counter_discontinuities\r\n");
     let mut count = 0usize;

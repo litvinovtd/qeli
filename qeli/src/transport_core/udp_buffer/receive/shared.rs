@@ -43,8 +43,20 @@ pub(super) struct Lease {
     name: String,
 }
 
-impl Lease {
-    pub(super) fn open(initial: u64) -> Option<Self> {
+// No shared directory and a temporarily busy directory have different semantics.
+// Keep the latter on the shared policy, including while its first file is pending.
+pub(super) struct Registration {
+    state: State,
+    retry_bytes: Option<u32>,
+}
+
+enum State {
+    Pending(PathBuf),
+    Active(Lease),
+}
+
+impl Registration {
+    pub(super) fn open(initial: u64) -> Option<Box<Self>> {
         // SAFETY: geteuid has no pointer arguments.
         let uid = unsafe { libc::geteuid() };
         let base = if uid == 0 {
@@ -56,9 +68,68 @@ impl Lease {
         if !tmpfs(&base) {
             return None;
         }
-        Self::create(&base.join("qeli-udp-budget"), initial).ok()
+        Self::start(base.join("qeli-udp-budget"), initial).map(Box::new)
     }
 
+    pub(super) fn start(path: PathBuf, initial: u64) -> Option<Self> {
+        let state = match Lease::create(&path, initial) {
+            Ok(lease) => State::Active(lease),
+            Err(error) if contended(&error) => State::Pending(path),
+            Err(_) => return None,
+        };
+        Some(Self {
+            state,
+            retry_bytes: None,
+        })
+    }
+
+    // Some(0) means register the actual queue only, e.g. fixed or OS default.
+    pub(super) fn retry(&mut self, actual: u64) -> Option<u32> {
+        if let State::Pending(path) = &self.state {
+            let Ok(lease) = Lease::create(path, actual) else {
+                return Some(0);
+            };
+            self.state = State::Active(lease);
+        }
+        self.retry_bytes.take()
+    }
+
+    pub(super) fn needs_retry(&self) -> bool {
+        matches!(self.state, State::Pending(_)) || self.retry_bytes.is_some()
+    }
+
+    pub(super) fn grow(
+        &mut self,
+        requested: u32,
+        desired: u64,
+        available: u64,
+        handover: bool,
+    ) -> Option<u64> {
+        let State::Active(lease) = &self.state else {
+            self.retry_bytes = Some(requested);
+            return None;
+        };
+        let ceiling = memory_ceiling(total_memory()?, available, handover);
+        let result = lease.reserve(desired, ceiling);
+        self.retry_bytes = result.as_ref().is_err_and(contended).then_some(requested);
+        result.ok()
+    }
+
+    pub(super) fn reconcile(&self, actual: u64) {
+        if let State::Active(lease) = &self.state {
+            lease.reconcile(actual);
+        }
+    }
+}
+
+fn contended(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<std::fs::TryLockError>(),
+        Some(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+impl Lease {
     fn create(path: &Path, initial: u64) -> anyhow::Result<Self> {
         let directory = Directory::open(path)?;
         let meta = fs::metadata(path)?;
@@ -124,14 +195,6 @@ impl Lease {
             self.file.set_len(next)?;
         }
         Ok(next)
-    }
-
-    pub(super) fn grow(&self, desired: u64, available: u64, handover: bool) -> Option<u64> {
-        self.reserve(
-            desired,
-            memory_ceiling(total_memory()?, available, handover),
-        )
-        .ok()
     }
 
     pub(super) fn reconcile(&self, actual: u64) {

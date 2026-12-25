@@ -9644,6 +9644,17 @@ async fn probe_udp_mtu(
     Ok(found)
 }
 
+/// The owner of an attached TUN may still be applying the published plan.
+/// The kernel bounds actual packets by the device MTU. Never admit more than
+/// the authenticated base MTU, or rely on outer IP fragmentation.
+fn udp_tun_input_mtu(plan: i32, base: i32, attached: bool, fragmentable: bool) -> i32 {
+    if attached && fragmentable {
+        base
+    } else {
+        plan
+    }
+}
+
 /// Select the inner MTU after a successful UDP path probe.
 ///
 /// For automatic PACKET_MUX sessions use the certified whole-packet capacity at startup.
@@ -9918,6 +9929,20 @@ mod mtu_ladder_tests {
             udp_inner_mtu_after_probe(1400, 1160, true, None, NetworkFamilyMode::Dual, false),
             1400
         );
+    }
+
+    #[test]
+    fn attached_udp_tun_can_use_the_fragmentable_base_without_changing_the_plan() {
+        use super::udp_tun_input_mtu;
+        for (attached, frag, limit) in [
+            (true, true, 1400),
+            (false, true, 1382),
+            (true, false, 1382),
+            (false, false, 1382),
+        ] {
+            assert_eq!(udp_tun_input_mtu(1382, 1400, attached, frag), limit);
+            assert_eq!(udp_tun_input_mtu(1380, 1380, attached, frag), 1380);
+        }
     }
 
     #[test]
@@ -12142,6 +12167,8 @@ pub(crate) async fn run_udp_tunnel(
         runtime_counters.udp.clone(),
         "client UDP",
     );
+    #[cfg(target_os = "linux")]
+    udp_buffer.finish_registration(&raw_socket).await;
     let client_device_id = core.device_id()?;
     let identity_verifier = core.identity_verifier(config);
     // `obfs` wire mode: transparently XOR every datagram (ObfsUdp). None = fake-tls.
@@ -12996,18 +13023,41 @@ pub(crate) async fn run_udp_tunnel(
     let mut mux_payload_budget = client_tx
         .max_data_for_record_budget(data_record_budget)
         .map_err(|error| anyhow::anyhow!("UDP recordizer budget is invalid: {error}"))?;
+    // Size the pump and all mux reconfiguration paths once per session.
+    // The advertised plan, downlink limit and certified outer budget stay unchanged.
+    let mut input_mtu = udp_tun_input_mtu(
+        tun_mtu,
+        base_mtu,
+        config.tun.attach_existing,
+        data_frag_enabled && udp_recordizer_config.is_some(),
+    );
     let udp_recordizer_runtime = udp_recordizer_config
         .as_ref()
         .map(|config| {
-            crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
-                config,
-                mux_payload_budget,
-                tun_mtu as usize,
-                data_frag_enabled,
-            )
+            let sender = |mtu| {
+                crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
+                    config,
+                    mux_payload_budget,
+                    mtu as usize,
+                    data_frag_enabled,
+                )
+            };
+            match sender(input_mtu) {
+                Err(error) if input_mtu > tun_mtu => {
+                    log::warn!(
+                        "Attached TUN must apply MTU {tun_mtu}, cannot admit {input_mtu}: {error}"
+                    );
+                    input_mtu = tun_mtu;
+                    sender(input_mtu)
+                }
+                result => result,
+            }
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid negotiated UDP recordizer: {error}"))?;
+    if config.tun.attach_existing && input_mtu < base_mtu && !data_frag_enabled {
+        log::warn!("Attached TUN must apply MTU {tun_mtu} (base {base_mtu}, no DATA_FRAG)");
+    }
     let mut max_empty_record_padding = client_tx
         .max_padding_for_record_budget(0, data_record_budget)
         .map_err(|error| {
@@ -13069,7 +13119,7 @@ pub(crate) async fn run_udp_tunnel(
             .saturating_add(if cfg!(target_os = "macos") { 4 } else { 0 });
         let actual = tun_read_buffer_size(
             config.performance.tun_buffer_size,
-            tun_mtu,
+            input_mtu,
             is_tap,
             cfg!(target_os = "macos"),
         );
@@ -13078,7 +13128,7 @@ pub(crate) async fn run_udp_tunnel(
                 "TUN read buffer expanded from {} to {} bytes for negotiated MTU {} ({})",
                 configured,
                 actual,
-                tun_mtu,
+                input_mtu,
                 if is_tap {
                     "tap"
                 } else if cfg!(target_os = "macos") {
@@ -13515,7 +13565,7 @@ pub(crate) async fn run_udp_tunnel(
                     let runtime = match crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                         config,
                         next_mux_budget,
-                        tun_mtu as usize,
+                        input_mtu as usize,
                         data_frag_enabled,
                     ) {
                         Ok(runtime) => runtime,
@@ -13914,7 +13964,7 @@ pub(crate) async fn run_udp_tunnel(
                     }
                     continue;
                 }
-                let mtu = tun_mtu.max(0) as usize;
+                let mtu = input_mtu.max(0) as usize;
                 if mtu != 0 && ip_packet.len() > mtu {
                     oversize_tun_drops = oversize_tun_drops.saturating_add(1);
                     udp_buffer.note_internal_drop(InternalDrop::Oversize);
@@ -14592,7 +14642,7 @@ pub(crate) async fn run_udp_tunnel(
                                             let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                                                 config,
                                                 new_mux_budget,
-                                                tun_mtu as usize,
+                                                input_mtu as usize,
                                                 data_frag_enabled,
                                             )
                                             .expect("validated UDP recordizer configuration");

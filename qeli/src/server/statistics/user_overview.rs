@@ -12,6 +12,7 @@ use std::time::Duration;
 
 mod profiles;
 mod report;
+pub(crate) mod snapshot;
 
 pub(crate) fn validate_report_offset(minutes: i16) -> Result<()> {
     anyhow::ensure!(
@@ -174,8 +175,9 @@ fn day_bounds(value: &str) -> Option<(u64, u64)> {
     Some((start, start + DAY - 1))
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default, PartialEq, Eq)]
 pub(crate) struct OverviewQuery {
+    pub snapshot: Option<String>,
     pub days: Option<u64>,
     pub profile: Option<String>,
     pub month: Option<String>,
@@ -510,6 +512,10 @@ impl Statistics {
         let window = query
             .window_in_zone(now, zone)
             .context("Invalid statistics period")?;
+        if let Some(snapshot) = self.reports.find(&query, window, zone)? {
+            drop(inner);
+            return snapshot.page(page, limit);
+        }
         let bucket = query.group_bucket(window, true)?;
         let report_bucket = query.group_bucket(window, false)?;
         let resolution = query.source_resolution(zone);
@@ -534,6 +540,18 @@ impl Statistics {
         let connection = reader
             .as_ref()
             .or_else(|| held.as_ref().and_then(|i| i.connection.as_ref()));
+        // The summary, chart, rows and CSV must come from the same read
+        // transaction. Limit the TEMP database and release the WAL immediately
+        // after materialization. No snapshots hold a sampler lock.
+        let mut tx = reader
+            .as_ref()
+            .map(|c| {
+                c.execute_batch(
+                    "PRAGMA temp_store=FILE; PRAGMA temp.cache_size=-256; PRAGMA temp.max_page_count=32768;",
+                )?;
+                report::scoped(c, &accounts)
+            })
+            .transpose()?;
         // Account keys include an incarnation identifier. A deleted account
         // or a recreated username never gets attributed to a different user.
         let mut users: HashMap<String, UserRow> = accounts
@@ -599,7 +617,11 @@ impl Statistics {
             completed = completed.saturating_add(user.completed);
             duration = duration.saturating_add(user.duration);
         }
-        let (rows, matching, page, pages) = if mode == "users" {
+        let (rows, matching, page, pages) = if let Some(tx) = tx.take() {
+            let count = report::freeze(&tx, &query, window, report_bucket, zone)?;
+            tx.commit()?;
+            (Vec::new(), count, page as usize, 0)
+        } else if mode == "users" {
             let mut rows: Vec<_> = users
                 .into_values()
                 .filter(|row| {
@@ -634,8 +656,7 @@ impl Statistics {
             (Vec::new(), 0, 1, 1)
         };
         let points: Vec<_> = series.into_iter().map(|(t, p)| p.point(t)).collect();
-        Ok(
-            json!({"ok":true,"since":window.since,"until":window.until,"server_time":now,
+        let response = json!({"ok":true,"since":window.since,"until":window.until,"server_time":now,
             "utc_offset_minutes":zone.0,"configured_utc_offset_minutes":configured_offset,
             "recording":recording,"database_exists":database_exists,"storage_error":storage_error,
             "capacity_eviction":capacity_eviction,
@@ -644,8 +665,15 @@ impl Statistics {
                 "discontinuities":summary.gaps,"completed_sessions":completed,"duration_secs":duration,"traffic_first":first,"traffic_last":last},
             "chart":{"bucket":bucket.name(),"step_secs":bucket.step(),"points":points},
             "report":{"mode":mode,"bucket":report_bucket.name()},
-            "rows":rows,"matching_count":matching,"page":page,"page_size":limit,"pages":pages}),
-        )
+            "rows":rows,"matching_count":matching,"page":page,"page_size":limit,"pages":pages});
+        drop(tx);
+        if let Some(reader) = reader {
+            let snapshot = snapshot::Snapshot::new(&query, window, zone, response, reader)?;
+            let result = snapshot.page(page as u32, limit)?;
+            self.reports.insert(snapshot)?;
+            return Ok(result);
+        }
+        Ok(response)
     }
 
     /// New opt-in response for the detailed user dialog. Long periods never
@@ -728,6 +756,10 @@ impl Statistics {
             .window_in_zone(now, zone)
             .context("Invalid statistics period")?;
         let bucket = query.group_bucket(window, false)?;
+        if let Some(snapshot) = self.reports.find(&query, window, zone)? {
+            drop(inner);
+            return snapshot.csv();
+        }
         if inner.connection.is_some() {
             if let Some(path) = inner.path.clone() {
                 let reader = open_report_reader(&path)?;
@@ -749,6 +781,94 @@ impl Statistics {
 mod tests {
     use super::*;
     use crate::server::statistics::SCHEMA;
+    #[test]
+    fn pinned_pages_and_csv_share_one_snapshot_across_writes() {
+        let dir = std::env::temp_dir().join(format!("qeli-report-{}", rand::random::<u64>()));
+        let path = dir.join("statistics.sqlite3");
+        let stats = Statistics::default();
+        stats.configure_path(path).unwrap();
+        stats
+            .save(
+                super::super::Settings {
+                    enabled: true,
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+        let now = 1_798_151_155;
+        let accounts = || HashMap::from([("a".into(), "ann".into()), ("b".into(), "bob".into())]);
+        let data = |amount| {
+            stats
+                .inner
+                .lock()
+                .unwrap()
+                .connection
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO users VALUES (86400,?1,'a','ann',100,0,1,0),
+                (86400,?1,'b','bob',?2,0,1,0)",
+                    params![now / DAY * DAY, amount],
+                )
+                .unwrap();
+        };
+        data(90);
+        for mode in ["users", "user_periods", "periods"] {
+            let mut query = OverviewQuery {
+                days: Some(30),
+                mode: Some(mode.into()),
+                limit: Some(1),
+                ..Default::default()
+            };
+            data(90);
+            let first = stats
+                .users_overview(accounts(), query.clone(), now)
+                .unwrap();
+            assert_eq!(first["summary"]["down_bytes"], 190);
+            query.until = Some(now);
+            let csv = stats
+                .users_report_csv(accounts(), query.clone(), now)
+                .unwrap();
+            data(140);
+            query.page = Some(2);
+            let legacy = stats
+                .users_overview(accounts(), query.clone(), now + 300)
+                .unwrap();
+            assert_eq!(legacy["snapshot"], first["snapshot"]);
+            query.snapshot = Some(first["snapshot"].as_str().unwrap().into());
+            let next = stats
+                .users_overview(accounts(), query.clone(), now + 300)
+                .unwrap();
+            assert_eq!(next["summary"], first["summary"]);
+            if mode != "periods" {
+                assert_eq!(first["rows"][0]["username"], "ann");
+                assert_eq!(next["rows"][0]["username"], "bob");
+            }
+            assert_eq!(
+                stats
+                    .users_report_csv(accounts(), query.clone(), now + 300)
+                    .unwrap(),
+                csv
+            );
+            query.search = Some("changed".into());
+            assert!(stats
+                .users_overview(accounts(), query.clone(), now + 300)
+                .is_err());
+            query.search = None;
+            query.snapshot = Some("expired".into());
+            assert!(stats
+                .users_report_csv(accounts(), query.clone(), now + 300)
+                .is_err());
+            query.snapshot = None;
+            query.until = None;
+            let fresh = stats.users_overview(accounts(), query, now + 300).unwrap();
+            assert_eq!(fresh["summary"]["down_bytes"], 240);
+        }
+        drop(stats);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn calendar_windows_are_utc_exact_and_bounded() {
         let (start, end) = month_bounds("2024-02").unwrap();

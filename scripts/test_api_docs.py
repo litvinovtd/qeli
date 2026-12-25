@@ -345,6 +345,12 @@ qapi() {
         self.assertTrue(validator.is_valid({
             "mode": "deny", "windows": [], "utc_offset_minutes": 0, "blocked_until": 1800000000
         }))
+        base = {"mode": "deny", "windows": [], "utc_offset_minutes": 0}
+        validator.validate({**base, "allowed_until": 1800000000})
+        validator.validate({**base, "pause_from": 100, "pause_until": 200})
+        self.assertFalse(validator.is_valid({**base, "pause_from": 100}))
+        self.assertFalse(validator.is_valid({**base, "pause_until": 200}))
+        self.assertFalse(validator.is_valid({**base, "allowed_until": None}))
 
     def test_user_update_documents_saved_revision_without_worker_confirmation(self):
         operation = self.methods["put", "/api/v1/users/{username}"]

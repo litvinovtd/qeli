@@ -907,6 +907,10 @@ paths:
         in: query
         schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
         description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
       - name: until
         in: query
         schema: {type: integer, minimum: 0}
@@ -937,6 +941,7 @@ paths:
                   ok: {type: boolean}
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
                   server_time: {type: integer, minimum: 0}
                   utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
@@ -1028,6 +1033,14 @@ paths:
       - name: to
         in: query
         schema: {type: string, format: date}
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Repeat the overview chart grouping when reusing a snapshot.
       - name: until
         in: query
         schema: {type: integer, minimum: 0}
@@ -1068,6 +1081,7 @@ paths:
                   utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
                   error: {type: string}
         '401':
           $ref: '#/components/responses/BearerRequired'
@@ -5839,6 +5853,10 @@ paths:
         in: query
         schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
         description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
       - name: until
         in: query
         schema: {type: integer, minimum: 0}
@@ -5869,6 +5887,7 @@ paths:
                   ok: {type: boolean}
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
                   server_time: {type: integer, minimum: 0}
                   utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
@@ -5960,6 +5979,14 @@ paths:
       - name: to
         in: query
         schema: {type: string, format: date}
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Repeat the overview chart grouping when reusing a snapshot.
       - name: until
         in: query
         schema: {type: integer, minimum: 0}
@@ -6000,6 +6027,7 @@ paths:
                   utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
                   since: {type: integer, minimum: 0}
                   until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
                   error: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -9489,9 +9517,9 @@ components:
       type: object
       additionalProperties: false
       required: [utc_offset_minutes, mode, windows]
-      description: Weekly login policy. Deny blocks matching windows, allow requires a match. A temporary block takes precedence. Without windows only deny with blocked_until is valid.
+      description: Login policy. Deny blocks matching weekly windows, allow requires a match. Date bounds and a temporary pause take precedence. Without windows use deny with at least one date restriction. The server validates increasing start and end times.
       x-qeli-ru:
-        description: Недельное расписание. deny запрещает вход в заданные интервалы, allow разрешает только в них. Временный запрет имеет приоритет. Без интервалов допустим только deny с blocked_until.
+        description: Правила входа. deny запрещает вход в недельные интервалы, allow разрешает только в них. Границы доступа и временный запрет имеют приоритет. Без интервалов нужен deny и хотя бы одно ограничение по дате. Сервер проверяет порядок дат.
       properties:
         utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
         mode: {type: string, enum: [allow, deny]}
@@ -9501,6 +9529,24 @@ components:
           maximum: 253402300799
           description: Unix seconds. New connections are blocked strictly before this instant.
           x-qeli-ru: Секунды Unix. Новые подключения запрещены до указанного момента.
+        allowed_until:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Exclusive end of access in Unix seconds.
+          x-qeli-ru: С этого момента вход запрещён. Время в секундах Unix.
+        pause_from:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Inclusive start of a one-time block in Unix seconds. Requires pause_until.
+          x-qeli-ru: Начало разового запрета, включительно. Указывается вместе с pause_until в секундах Unix.
+        pause_until:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Exclusive end of the one-time block in Unix seconds. Requires pause_from.
+          x-qeli-ru: Окончание разового запрета, не включается. Указывается вместе с pause_from в секундах Unix.
         disconnect_active:
           type: boolean
           default: false
@@ -9529,10 +9575,16 @@ components:
       allOf:
       - if: {properties: {windows: {maxItems: 0}}}
         then:
-          required: [blocked_until]
           properties:
-            blocked_until: {type: integer}
             mode: {const: deny}
+          anyOf:
+          - {required: [blocked_until], properties: {blocked_until: {type: integer}}}
+          - {required: [allowed_until], properties: {allowed_until: {type: integer}}}
+          - {required: [pause_from], properties: {pause_from: {type: integer}}}
+      - if: {required: [pause_from], properties: {pause_from: {type: integer}}}
+        then: {required: [pause_until], properties: {pause_until: {type: integer}}}
+      - if: {required: [pause_until], properties: {pause_until: {type: integer}}}
+        then: {required: [pause_from], properties: {pause_from: {type: integer}}}
     User:
       type: object
       properties:
@@ -13245,6 +13297,7 @@ components:
             - type: object
               properties:
                 access_schedule_supported: {type: boolean}
+                access_periods_supported: {type: boolean}
                 pagination:
                   $ref: '#/components/schemas/Pagination'
                 ok:
@@ -13323,6 +13376,7 @@ components:
             - type: object
               properties:
                 access_schedule_supported: {type: boolean}
+                access_periods_supported: {type: boolean}
                 revision:
                   $ref: '#/components/schemas/UserRevision'
                 ok:

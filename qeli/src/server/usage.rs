@@ -91,6 +91,19 @@ pub struct UserUsage {
     pub last_seen: i64,
     #[serde(default)]
     pub sessions: u64,
+    // Creation of the counter, not of the account. Older files have no
+    // evidence of a zero starting point and must be treated conservatively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) counter_started: Option<i64>,
+}
+
+impl UserUsage {
+    fn fresh() -> Self {
+        Self {
+            counter_started: Some(now_unix()),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -231,7 +244,10 @@ impl UsageStore {
             .or_default()
             .insert(session_id);
         inner.committed.insert(session_id, (0, 0));
-        let usage = inner.usage.entry(user.to_owned()).or_default();
+        let usage = inner
+            .usage
+            .entry(user.to_owned())
+            .or_insert_with(UserUsage::fresh);
         usage.sessions = usage.sessions.saturating_add(1);
         usage.last_seen = now_unix();
     }
@@ -248,7 +264,10 @@ impl UsageStore {
                 reset.down = reset.down.saturating_add(down);
                 reset.up = reset.up.saturating_add(up);
             }
-            let e = g.usage.entry(user.to_string()).or_default();
+            let e = g
+                .usage
+                .entry(user.to_string())
+                .or_insert_with(UserUsage::fresh);
             e.used_down = e.used_down.saturating_add(down);
             e.used_up = e.used_up.saturating_add(up);
             e.used_bytes = e.used_down.saturating_add(e.used_up);
@@ -369,6 +388,7 @@ impl UsageStore {
         if let Some(entry) = usage.get_mut(user) {
             entry.used_down = 0;
             entry.used_up = 0;
+            entry.counter_started = None;
             entry.used_bytes = 0;
         }
         let result = self.persist_snapshot(&usage, write);
@@ -381,6 +401,7 @@ impl UsageStore {
             .is_some_and(crate::util::atomic_write_was_published);
         if result.is_ok() || published {
             if let Some(entry) = inner.usage.get_mut(user) {
+                entry.counter_started = None;
                 entry.used_down = reset.down;
                 entry.used_up = reset.up;
                 entry.used_bytes = reset.down.saturating_add(reset.up);
@@ -907,6 +928,7 @@ mod tests {
                 used_bytes: 0,
                 last_seen: 1,
                 sessions: 1,
+                ..Default::default()
             },
         );
         migrate_legacy(&mut m);
