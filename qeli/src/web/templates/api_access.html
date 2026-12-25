@@ -5,8 +5,10 @@
       <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="view === 'methods'" @click="showMethods()">Methods</button>
     </div>
     <div class="api-base">
-      <span>Base URL</span>
-      <code class="api-path" x-text="baseUrl()" data-i18n-skip></code>
+      <div class="api-base-text">
+        <span>Base URL</span>
+        <code class="api-path" x-text="baseUrl()" data-i18n-skip></code>
+      </div>
       <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyBaseUrl()" title="Copy URL" aria-label="Copy URL"></button>
     </div>
   </div>
@@ -114,7 +116,6 @@
       <div class="api-search">
         <div class="qeli-search">
           <input x-ref="methodSearch" class="inp inp-compact dui-input dui-input-sm" type="search" x-model="filter" placeholder="Search API methods" aria-label="Search API methods">
-          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
         </div>
         <select class="inp inp-compact dui-select dui-select-sm" x-model="verb" aria-label="Filter by HTTP method">
           <option value="">All methods</option>

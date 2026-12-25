@@ -109,6 +109,12 @@
 
 #### Веб-панель, API и история статистики
 
+- **Таблицы:** фильтры, выбор количества строк, очистка поиска и пагинация
+  используют общие компоненты и стили. Навигация расположена справа под списком.
+  В личной статистике фильтры сессий собраны рядом с выбором количества строк.
+  При автообновлении история остаётся видимой до получения новых данных.
+- **API:** кнопка копирования выровнена по центру строки базового URL,
+  в том числе при переносе адреса на узком экране.
 - **Подключения:** крестик в таблице входящих подключений открывает выбор режима
   для всех сессий пользователя в выбранном профиле. По умолчанию клиенту
   разрешено автопереподключение. Второй режим останавливает повторные попытки
@@ -419,6 +425,11 @@
 
 #### Web panel, API and statistics history
 
+- **Tables:** filters, row counts, search clearing and pagination share controls
+  and styles. Navigation sits below the list on the right. Personal session
+  filters are grouped with the row count. History stays visible during refresh.
+- **API:** the copy button is centered on the base URL line, including when
+  the address wraps on narrow screens.
 - **Connections:** the incoming connection dialog ends all sessions for the
   selected user and profile. By default, clients may reconnect automatically.
   The second mode stops automatic retries on compatible clients until manually

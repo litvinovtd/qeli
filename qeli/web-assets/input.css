@@ -253,15 +253,17 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 @media (min-width:768px){
   .panel-main{ scrollbar-gutter:stable; }
 }
-.panel-toolbar{ display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.panel-toolbar,.qeli-table-controls{ display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
 .panel-toolbar .btn-sm{ min-height:2rem; }
-/* Shared record/log filters keep the compact field and action-button sizes. */
-.panel-filters{ min-width:0; max-width:100%; }
-.panel-filters :is(.inp,.btn){ height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
-.panel-filters .panel-search{ width:14rem; max-width:100%; min-width:0; flex:0 1 14rem; }
-.panel-filters .panel-filter-fields{ display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0; flex:1 1 22rem; }
+/* Shared table filters, including the row-count selector. */
+.qeli-table-controls{ min-width:0; max-width:100%; gap:.4rem; }
+.qeli-table-controls :is(.inp,.btn){ height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
+.qeli-table-controls select{ max-width:100%; min-width:0; }
+.qeli-table-controls .panel-search{ width:14rem; max-width:100%; min-width:0; flex:0 1 14rem; }
+.qeli-table-controls .qeli-table-controls{ flex:1 1 22rem; }
 @media(max-width:639px){
-  .panel-filters .panel-search{ width:100%; flex-basis:100%; }
+  .qeli-table-controls .panel-search{ width:100%; flex-basis:100%; }
+  .qeli-table-controls select{ flex:1 1 10rem; }
 }
 .segmented{ display:inline-flex; overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); }
 .segmented button{ padding:.375rem .75rem; color:var(--txt-mut); font-size:.875rem; font-weight:600; transition:color .15s,background .15s; }
@@ -314,7 +316,7 @@ select.inp.inp-fit{ width:var(--qeli-select-fit-width,auto); max-width:100%; fle
 .qeli-search-clear:hover{ color:var(--blue-2); }
 .qeli-search-clear:focus-visible{ outline:2px solid var(--blue); outline-offset:-3px; border-radius:var(--qeli-field-radius); }
 .qeli-search > input:is(:placeholder-shown,:disabled,:read-only) + .qeli-search-clear{ display:none; }
-.panel-toolbar > .qeli-search:not(.panel-search){ flex:1 1 14rem; }
+:is(.panel-toolbar,.qeli-table-controls) > .qeli-search:not(.panel-search){ flex:1 1 14rem; }
 .code-editor{ width:100%; min-height:calc(100vh - 300px); padding:16px; display:block; resize:vertical; tab-size:2;
   background:var(--log-bg); color:var(--txt); border:1px solid var(--line); outline:none;
   font-family:'JetBrains Mono','Fira Code',monospace; font-size:12.5px; line-height:1.6; }
@@ -844,8 +846,10 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
   display:flex; align-items:center; justify-content:space-between;
   flex-wrap:wrap; gap:.75rem 1rem; margin-bottom:1rem;
 }
-.api-base{ display:flex; align-items:baseline; flex-wrap:wrap; gap:.45rem .6rem; min-width:0; color:var(--txt-mut); }
-.api-base .btn-copy{ align-self:center; }
+.api-base{ display:flex; align-items:center; gap:.6rem; min-width:0; color:var(--txt-mut); }
+.api-base-text{ display:flex; align-items:baseline; gap:.6rem; min-width:0; }
+.api-base-text span{ flex:none; }
+.api-base-text code{ min-width:0; }
 .api-base code{ color:var(--txt); font-size:.8125rem; }
 .api-path{ font-family:var(--api-code-font); overflow-wrap:anywhere; }
 .api-card-head{
@@ -954,7 +958,7 @@ html[data-theme=light] ::-webkit-scrollbar-thumb:hover{background:#aebccf}
 }
 @media (max-width:550px){
   .api-base{ width:100%; }
-  .api-base code{ flex:1 1 50%; min-width:0; }
+  .api-base-text{ flex:1; }
   .api-card-head{ align-items:flex-start; flex-wrap:wrap; }
   .api-token-list .api-actions{ justify-content:flex-start; }
   .api-method-list{ max-height:60vh; }

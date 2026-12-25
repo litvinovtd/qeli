@@ -256,7 +256,8 @@ test('personal history page filters the full pinned period and keeps traffic ind
   m.setHistoryTab('traffic');assert.equal(m.historyTrafficTotals.down,50);
   m.historyData.traffic.points=Array.from({length:75},(_,i)=>({t:i,down_bytes:1,up_bytes:1}));
   m.historyTrafficPageSize=25;assert.equal(m.historyTrafficRows.length,25);
-  await m.historyPage(1);assert.equal(m.historyTrafficOffset,25);assert.equal(m.historyPageLabel,'2 / 3');
+  await m.historyPage(1);assert.equal(m.historyTrafficOffset,25);
+  assert.deepEqual([m.tablePager('history').page,m.tablePager('history').pages],[2,3]);
   m.historyPeriod='month';m.historyMonth='2024-02';assert.equal(m.historyDraftRange.until-m.historyDraftRange.since+1,29*86400);
   assert.equal(m.historyDraftRange.since,Date.UTC(2024,0,31,21)/1000);
   m.closeUserHistory();assert.equal(m.historyIndex,null);
@@ -546,6 +547,40 @@ test('returning to diagnostics refreshes changed statistics without stale comman
   await refresh;
   assert.equal(m.diagnosticRows[2].value,'No errors');assert.equal(m.diagnosticCommand,'');
   assert.equal(calls.length,6);assert.ok(calls.every(([,method])=>!method||method==='GET'));
+});
+
+test('live personal history keeps the last snapshot visible until new sessions arrive',async()=>{
+  const pending=[];
+  const {c}=fixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}))});
+  const m=reactive(model('statistics','statisticsPage',c));
+  const result=until=>({ok:true,since:0,until,has_more:false,
+    sessions:[{session_id:String(until),profile:'fixture',started:100,ended:200,down_bytes:1,up_bytes:2}],
+    traffic:{bucket:'day',points:[{t:0,down_bytes:until,up_bytes:2,discontinuities:0}]}});
+  const initial=m.openUserHistory('alice');
+  pending[0].resolve(result(500));await initial;
+  m.setHistoryTab('sessions');
+  const snapshot=m.historyData;
+  const loading=m.refreshLive();
+  await m.refreshLive();
+  assert.equal(pending.length,2);
+  assert.equal(m.historyAutoLoading,true);assert.equal(m.historyLoading,false);
+  assert.equal(m.historyData,snapshot);assert.equal(m.historyUntil,500);
+  assert.equal(m.historySessions[0].session_id,'500');
+  assert.equal(new URL(pending[1].url,c.document.baseURI).searchParams.has('until'),false);
+  pending[1].resolve({ok:false,error:'offline'});await loading;
+  assert.equal(m.historyData,snapshot);assert.equal(m.historyError,'offline');
+  const fresh=m.refreshLive();pending[2].resolve(result(600));await fresh;
+  assert.equal(m.historyError,'');assert.equal(m.historyUntil,600);
+  assert.equal(m.historySessions[0].session_id,'600');
+  const stale=m.refreshLive();
+  m.historyProfile='fixture';await m.filterHistory();
+  assert.ok(pending[3].signal.aborted);pending[3].resolve(result(700));await stale;
+  assert.equal(m.historyUntil,600);assert.equal(m.historyProfile,'fixture');
+  assert.equal(m.historyAutoLoading,false);
+  m.resetHistoryFilters();
+  const paused=m.refreshLive();m.statisticsPollingChanged(true);
+  assert.ok(pending[4].signal.aborted);pending[4].resolve(result(800));await paused;
+  assert.equal(m.historyUntil,600);
 });
 
 test('reactive session history ignores obsolete user queries and clears loading on close',async()=>{

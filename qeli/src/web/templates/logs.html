@@ -8,13 +8,12 @@
   <div x-show="logView === 'operations'">
     <div class="qeli-section-head mb-3">
       <h2 id="operations-title">Journal entries</h2>
-      <div class="panel-toolbar panel-filters operations-toolbar">
+      <div class="qeli-table-controls">
         <div class="qeli-search panel-search">
           <input type="search" class="inp inp-compact dui-input dui-input-sm" x-model="operationFilter" @input="operationPage = 1"
                  placeholder="Search actions…" aria-label="Search actions…">
-          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
         </div>
-        <select x-show="filteredOperations.length > 25" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="operationPageSize" @change="operationPage = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
+        <select x-show="filteredOperations.length > 25" class="qeli-page-size" x-model.number="operationPageSize" @change="operationPage = 1"></select>
       <button type="button" class="btn btn-ghost btn-sm ml-auto dui-btn dui-btn-sm dui-btn-ghost" @click="loadOperations()" :disabled="operationsLoading">
         <div x-show="operationsLoading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
         <span x-show="!operationsLoading" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
@@ -60,13 +59,9 @@
           </li>
         </template>
       </ul>
-      <div x-show="filteredOperations.length > 0" class="qeli-pagination qeli-list-pagination">
+      <div x-show="filteredOperations.length > 0" class="qeli-pagination">
         <span class="qeli-page-range" x-text="operationRangeLabel" data-i18n-skip></span>
-        <div class="qeli-page-nav" x-show="operationPageCount > 1" role="navigation" aria-label="Administrative actions pages">
-          <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setOperationPage(safeOperationPage - 1)" :disabled="safeOperationPage <= 1"></button>
-          <span class="qeli-page-number" role="status" x-text="operationPageLabel" data-i18n-skip></span>
-          <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setOperationPage(safeOperationPage + 1)" :disabled="safeOperationPage >= operationPageCount"></button>
-        </div>
+        <nav class="qeli-page-nav" x-data="qeliPager" data-pager="operations" x-show="operationPageCount > 1" aria-label="Administrative actions pages"></nav>
       </div>
       <p class="qeli-context-note px-2 pb-2">The journal keeps up to 200 recent actions. Details are available for newly recorded changes.</p>
     </section>
@@ -74,12 +69,11 @@
 
   <div x-show="logView === 'logs'">
   <!-- Toolbar -->
-  <div class="panel-toolbar panel-filters mb-4">
-    <div class="panel-filter-fields">
+  <div class="qeli-table-controls mb-4">
+    <div class="qeli-table-controls">
       <div class="qeli-search panel-search">
         <input class="inp inp-compact dui-input dui-input-sm" type="search" x-model="search"
                @input="applyFilter()" placeholder="Search logs…" aria-label="Search logs…">
-        <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
       </div>
       <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Line limit" x-model.number="maxLines" @change="load()">
         <option value="100">100 lines</option>
@@ -209,7 +203,9 @@ function logsPage() {
       const from = total ? (this.safeOperationPage - 1) * this.operationPageSize + 1 : 0;
       return this.operationPageCount === 1 ? qeliTf('Actions: {}', total) : qeliTf('Showing {}–{} of {} actions', from, Math.min(this.safeOperationPage * this.operationPageSize, total), total);
     },
-    get operationPageLabel() { return this.safeOperationPage + ' / ' + this.operationPageCount; },
+    tablePager() {
+      return {page:this.safeOperationPage, pages:this.operationPageCount, move:direction=>this.setOperationPage(this.safeOperationPage+direction)};
+    },
     setOperationPage(page) { this.operationPage = Math.min(Math.max(1, page), this.operationPageCount); },
     operationChanges(entry) { return window.qeliJournal.changes(entry); },
     operationPreview(entry) { return window.qeliJournal.preview(entry); },

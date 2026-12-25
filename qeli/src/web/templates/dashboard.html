@@ -138,12 +138,11 @@
       <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'outbound'" @click="selectConnections('outbound')"><span>Outgoing</span> <strong x-text="outboundCountLabel"></strong></button>
       <button type="button" class="qeli-tab" title="Total direct pairs across profiles" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
     </div>
-    <div class="dash-filters" x-show="connectionView === 'inbound'">
+    <div class="qeli-table-controls dash-filters" x-show="connectionView === 'inbound'">
         <div class="qeli-search panel-search">
           <input class="inp inp-compact dui-input dui-input-sm" type="search"
                  placeholder="Search clients…" aria-label="Search clients…" x-model="search" maxlength="256"
                  @input.debounce.200ms="resetPage()">
-          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
         </div>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm"
                 aria-label="Filter by profile" x-model="filterProfile" @change="resetPage()">
@@ -155,24 +154,17 @@
         <select class="inp inp-compact inp-fit dui-select dui-select-sm dash-mobile-sort" aria-label="Sort by" x-model="sortMode" @change="resetPage()">
           <option value="uptime_desc">Longest online</option><option value="username_asc">Username A–Z</option><option value="profile_asc">Profile A–Z</option><option value="traffic_desc">Most traffic</option><option value="drops_desc">Most drops</option>
         </select>
-        <select class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm"
-                x-show="matchingCount > 25" aria-label="Rows per page" x-model.number="pageSize" @change="resetPage()">
-          <option value="25">25 rows</option>
-          <option value="50">50 rows</option>
-          <option value="100">100 rows</option>
-        </select>
+        <select class="qeli-page-size" x-show="matchingCount > 25" x-model.number="pageSize" @change="resetPage()"></select>
     </div>
-    <div class="dash-filters" x-show="connectionView === 'outbound'" x-cloak>
+    <div class="qeli-table-controls dash-filters" x-show="connectionView === 'outbound'" x-cloak>
         <div class="qeli-search panel-search">
           <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
-          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
         </div>
     </div>
-    <div class="dash-filters dash-peer-filters" x-show="connectionView === 'peers'" x-cloak>
+    <div class="qeli-table-controls dash-filters dash-peer-filters" x-show="connectionView === 'peers'" x-cloak>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="peerProfile" @change="changePeerProfile()"><option value="">Automatic profile selection</option><template x-for="p in peerProfiles" :key="p.name"><option :value="p.name" x-text="peerProfileLabel(p)" data-i18n-skip></option></template></select>
         <div class="qeli-search panel-search">
           <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="User, IP or subnet" aria-label="Find user, VPN IP or subnet">
-          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
         </div>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Direct peer path" x-model="peerPath" @change="resetPeerPage()"><option value="">All paths</option><option value="udp">Direct UDP</option><option value="tcp">Direct TCP</option><option value="server">Via server</option><option value="stale">Outdated reports</option><option value="unreported">No reports</option></select>
     </div>
@@ -249,9 +241,7 @@
 
     <div x-show="showSessionFooter" x-cloak class="qeli-pagination dash-pagination">
       <span x-show="showSessionRange" class="qeli-page-range" x-text="pageRangeLabel"></span>
-      <div class="qeli-page-nav dash-page-buttons" x-show="pageCount > 1"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setPage(page - 1)" :disabled="safePage <= 1"></button>
-      <span class="qeli-page-number" role="status" x-text="pageLabel" data-i18n-skip></span>
-      <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setPage(page + 1)" :disabled="safePage >= pageCount"></button></div>
+      <nav class="qeli-page-nav" x-data="qeliPager" data-pager="sessions" x-show="pageCount > 1" aria-label="Session pages"></nav>
     </div>
     </div>
     <div x-show="connectionView === 'outbound'" :aria-busy="outboundLoading" x-cloak>
@@ -307,7 +297,10 @@
             <td class="tbl-td" role="cell" data-label="Status" x-text="peerPairState(pair)"></td>
           </tr></template></tbody>
         </table>
-        <div class="qeli-pagination dash-pagination"><span class="qeli-page-range" x-text="peerRange"></span><div class="qeli-page-nav dash-page-buttons" x-show="peerHasMultiplePages"><button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="peerLoading || !peerOffset" @click="peerPage(-1)"></button><span class="qeli-page-number" role="status" x-text="peerPageLabel" data-i18n-skip></span><button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="peerLoading || !peerHasNext" @click="peerPage(1)"></button></div></div>
+        <div class="qeli-pagination dash-pagination">
+          <span class="qeli-page-range" x-text="peerRange"></span>
+          <nav class="qeli-page-nav" x-data="qeliPager" data-pager="peers" x-show="peerHasMultiplePages" aria-label="Direct peer pages"></nav>
+        </div>
       </div>
       <p class="qeli-muted">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
     </div>
@@ -950,7 +943,15 @@ function dashboard() {
       if (this.pageCount > 1) return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions';
       return this.sessionFilterActive ? qeliTf('Matching sessions: {}',this.matchingCount) : qeliTf('Sessions: {}',this.matchingCount);
     },
-    get pageLabel() { return this.safePage + ' / ' + this.pageCount; },
+    tablePager(name) {
+      if (name === 'peers') {
+        const p = this.peerData;
+        return {page:p?.page_size ? 1+Math.floor(p.offset/p.page_size) : 1,
+          pages:p?.page_size ? Math.ceil(p.total/p.page_size) : 1,
+          busy:this.peerLoading || !p, move:direction=>this.peerPage(direction)};
+      }
+      return {page:this.safePage, pages:this.pageCount, busy:this.loading, move:direction=>this.setPage(this.safePage+direction)};
+    },
 
     async init() {
       this.stopEventFit = mountDashboardEventFit(this.$el?.querySelector('.dash-events-section'));
@@ -1413,7 +1414,6 @@ function dashboard() {
     },
     get peerHasNext() { return this.peerData && this.peerData.offset + this.peerData.page_size < this.peerData.total; },
     get peerHasMultiplePages() { return Boolean(this.peerData && this.peerData.total > this.peerData.page_size); },
-    get peerPageLabel() { const p=this.peerData; return p?.page_size ? (Math.floor(p.offset/p.page_size)+1)+' / '+Math.ceil(p.total/p.page_size) : ''; },
     get peerRange() { return !this.peerData ? '—' : !this.peerHasMultiplePages ? qeliTf('Pairs: {}',this.peerData.total) : qeliTf('Showing {}–{} of {} pairs',this.peerData.offset+1,this.peerData.offset+this.peerRows.length,this.peerData.total); },
     resetPeerPage() { this.peerOffset = 0; this.peerData = null; return this.loadPeers(); },
     peerPage(direction) {

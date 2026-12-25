@@ -159,10 +159,8 @@ html[data-theme=light] .config-page {
 .qeli-section-title { display:flex; flex-wrap:wrap; align-items:baseline; gap:.35rem .65rem; min-width:0; }
 .qeli-section-meta { color:var(--txt-mut); font-size:var(--qeli-small); font-weight:400; }
 .qeli-list-heading { padding:.7rem 0; border-bottom:1px solid var(--line); }
-.qeli-list-pagination { padding:.65rem .35rem; }
 .qeli-page-range { color:var(--txt-mut); font-size:.75rem; }
 .qeli-page-nav { display:inline-flex; align-items:center; gap:.15rem; flex:none; margin-inline-start:auto; }
-.transport-peer-pagination { display:flex; justify-content:flex-end; }
 .qeli-page-step,.qeli-report-download {
   display:inline-flex; align-items:center; justify-content:center; padding:0; border:0;
   border-radius:var(--qeli-field-radius); background:transparent; color:var(--blue-2);
@@ -327,12 +325,11 @@ button.cfg-jump:focus-visible { outline:2px solid var(--blue-2); outline-offset:
 
 .user-history-page .qeli-section-title{min-width:0;overflow-wrap:anywhere;}
 .user-history-page .user-stats-accounts{min-width:min(12rem,100%);}
-.user-history-page .user-stats-filters select{max-width:100%;}
 .user-history-page .history-summary{grid-template-columns:repeat(3,minmax(0,1fr));}
 .history-table .tbl-td{font-variant-numeric:tabular-nums;}
 .history-table .tbl-td:first-child{overflow-wrap:anywhere;}
 .history-table .tbl-td:not(:first-child){white-space:nowrap;}
-@container (max-width:640px){.user-history-page .history-summary{grid-template-columns:1fr;}.user-history-page .history-summary>div{border:0;padding:0;}.user-history-page .user-stats-filters{width:100%;}.user-history-page .user-stats-filters select{flex:1 1 10rem;min-width:0;}.history-table .tbl-td:not(:first-child){white-space:normal;}}
+@container (max-width:640px){.user-history-page .history-summary{grid-template-columns:1fr;}.user-history-page .history-summary>div{border:0;padding:0;}.user-history-page .qeli-table-controls{width:100%;}.history-table .tbl-td:not(:first-child){white-space:normal;}}
 .user-stats-dashboard{container-type:inline-size;min-width:0;}
 .user-stats-heading,.user-stats-table-heading,.user-stats-chart-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem;}
 .user-stats-heading{margin-bottom:.65rem;}
@@ -348,7 +345,7 @@ button.cfg-jump:focus-visible { outline:2px solid var(--blue-2); outline-offset:
 :root .user-stats-chip .dui-btn:hover:not(:disabled){background:transparent;color:var(--blue-2);}
 :root .user-stats-chip .dui-btn:focus-visible{outline:2px solid var(--blue-2);outline-offset:1px;}
 .user-stats-chip .qeli-icon{width:.8rem;height:.8rem;}
-.user-stats-filters{display:flex;align-items:center;flex-wrap:wrap;gap:.4rem;}
+.user-stats-table-heading .qeli-table-controls,.user-stats-report-toolbar .qeli-table-controls{margin-inline-start:auto;}
 .user-stats-status{align-items:center;gap:.45rem 1rem;margin-inline-start:auto;}
 .user-stats-error-detail{overflow-wrap:anywhere;}
 .user-stats-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.9rem 0;padding:1rem 0;border-bottom:1px solid var(--line);}

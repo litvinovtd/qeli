@@ -24,6 +24,62 @@ test('sidebar follows monitoring, accounts, setup and administration in keyboard
   assert.equal((nav.match(/:aria-current=/g)||[]).length,routes.length);
 });
 
+test('all table controls use the shared pager, search and row-count templates',()=>{
+  const files=readdirSync(directory).filter(name=>name.endsWith('.html')&&name!=='layout.html');
+  for(const name of files){
+    const markup=read(name.slice(0,-5));
+    assert.doesNotMatch(markup,/class="qeli-page-step|class="qeli-search-clear|<option value="25">25 rows/);
+    for(const [nav] of markup.matchAll(/<nav class="qeli-page-nav"[^>]+>/g)){
+      assert.match(nav,/x-data="qeliPager" data-pager="\w+"/);
+      assert.match(markup,/tablePager\(/);
+    }
+    for(const [select] of markup.matchAll(/<select [^\n]*class="qeli-page-size"[^\n]*<\/select>/g)){
+      assert.match(select,/x-model.number="[^"]+" @change="[^"]+"/);
+      assert.ok(select.endsWith('></select>'));
+    }
+  }
+  assert.equal(layout.match(/class="qeli-page-step /g).length,2);
+  assert.equal(layout.match(/class="qeli-search-clear"/g).length,1);
+  assert.equal(layout.match(/<option value="25">25 rows/g).length,1);
+});
+
+test('all eight pagers enforce the same boundaries and route steps to their own table',()=>{
+  const c={qeliTf:tr};
+  vm.runInNewContext(layout.slice(layout.indexOf('function qeliPager()'),layout.indexOf('function qeliMountTableControls(')),c);
+  const cases=[
+    ['dashboard','dashboard','sessions',{page:1,matchingCount:80,loadedPageSize:50},'setPage',2],
+    ['dashboard','dashboard','peers',{peerData:{offset:0,total:50,page_size:24}},'peerPage',1],
+    ['transport','transportHealthPage','peers',{workerOk:true,peers:{offset:0,total:50,page_size:24}},'peerPage',1],
+    ['users','usersPage','users',{page:1,pageSize:50,filteredUsers:Array(80)},'setPage',2],
+    ['logs','logsPage','operations',{operationPage:1,operationPageSize:50,filteredOperations:Array(80)},'setOperationPage',2],
+    ['statistics','statisticsPage','users',{statsData:{page:1,pages:3}},'setStatsPage',1],
+    ['statistics','statisticsPage','profiles',{statsData:{page:1,pages:3}},'setProfilePage',1],
+    ['statistics','statisticsPage','history',{historyTab:'sessions',historyData:{has_more:true}},'historyPage',1]
+  ];
+  for(const [name,factory,key,fixture,method,expected] of cases){
+    const calls=[];
+    const model=page(name,factory);
+    for(const [field,value] of Object.entries(fixture))Object.defineProperty(model,field,{value,writable:true});
+    model[method]=value=>calls.push(value);
+    const pager=c.qeliPager();
+    pager.$root={dataset:{pager:key}};
+    pager.tablePager=model.tablePager.bind(model);
+    assert.ok(pager.pagerFirst,name+' '+key);
+    assert.equal(pager.pagerLast,false);
+    assert.match(pager.pagerLabel,key==='history'?/^Page 1$/:/^1 \/ [23]$/);
+    pager.stepPage(-1);pager.stepPage(1);
+    assert.deepEqual(calls,[expected]);
+    if(key==='history')model.historyData.has_more=false;
+    else if(key==='peers')(model.peers||model.peerData).offset=48;
+    else if(name==='statistics')model.statsData.page=3;
+    else if(key==='operations')model.operationPage=2;
+    else model.page=2;
+    assert.ok(pager.pagerLast);
+    pager.stepPage(1);
+    assert.deepEqual(calls,[expected]);
+  }
+});
+
 test('every page template has wired buttons and valid action expressions; local page links resolve with a base path',()=>{
   const files=readdirSync(directory).filter(name=>name.endsWith('.html')).sort();
   assert.equal(files.length,13);

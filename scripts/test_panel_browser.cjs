@@ -735,7 +735,7 @@ async function interact(page,name) {
     assert.match(await pager.locator('.qeli-page-number').innerText(),/^1 \/ \d+$/);
     assert.equal(await pager.locator('.qeli-page-next').getAttribute('aria-label'),'Next');
     assert.notEqual(await pager.locator('.qeli-page-next').evaluate(el=>getComputedStyle(el,'::before').transform),'none');
-    await click(page,'setStatsPage(1)');
+    await pager.locator('.qeli-page-next').click();
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsPage===2;});
     assert.match(await pager.locator('.qeli-page-number').innerText(),/^2 \/ \d+$/);
     await overview.locator('.user-stats-table button.qeli-cell-link').click();
@@ -758,6 +758,14 @@ async function interact(page,name) {
     await page.locator('.user-stats-bar:visible').first().waitFor();
     await click(page,"setHistoryTab('sessions')");
     await checkReportPagination(page,page.locator('.history-table:visible'));
+    const sessionHead=page.locator('.user-history-page .user-stats-table-heading:has(#history-profile)');
+    const controls=sessionHead.locator('select:visible');
+    assert.equal(await controls.count(),4);
+    const centers=await controls.evaluateAll(nodes=>nodes.map(el=>{const box=el.getBoundingClientRect();return box.top+box.height/2;}));
+    assert.ok(Math.max(...centers)-Math.min(...centers)<1,'session filters and page size share a row');
+    await page.setViewportSize({width:390,height:844});
+    assert.ok(await sessionHead.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'session filters fit on mobile');
+    await page.setViewportSize({width:1440,height:940});
     const historySize=page.locator('.qeli-page-size:visible');
     await historySize.selectOption('25');
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.historyLoading&&m.historySessions.length===25;});
@@ -773,7 +781,7 @@ async function interact(page,name) {
     assert.equal(await page.locator('.history-table:visible tbody td').first().innerText(),'other');
     await click(page,'resetHistoryFilters()');
     await page.locator('#history-sort').selectOption('traffic');
-    await click(page,'historyPage(1)');
+    await page.locator('.qeli-page-nav:visible .qeli-page-next').click();
     assert.equal(await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyOffset),50);
     await page.locator('#history-period').selectOption('custom');
     await page.locator('#history-from').fill(previousMonth+'-01');
@@ -782,6 +790,24 @@ async function interact(page,name) {
     await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return m.historyData?.until-m.historyData?.since===604799;});
     await page.locator('#history-period').selectOption('report');
     await page.waitForFunction(range=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyData?.since===range[0],range);
+    await page.locator('#history-period').selectOption('7');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return m.historyData&&!m.historyLoading;});
+    await page.evaluate(()=>{
+      const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));
+      const read=m.readHistoryPage;
+      m.readHistoryPage=async function(...args){
+        this.readHistoryPage=read;
+        await new Promise(resolve=>window.releaseHistory=resolve);
+        return read.apply(this,args);
+      };
+      m.refreshLive();
+    });
+    await page.waitForFunction(()=>window.releaseHistory && Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyAutoLoading);
+    assert.equal(await page.locator('.history-table:visible tbody tr').count(),50);
+    assert.equal(await sessionHead.locator('#history-profile').isEnabled(),true);
+    assert.equal(await history.locator('.qeli-empty:visible').count(),0);
+    await page.evaluate(()=>window.releaseHistory());
+    await page.waitForFunction(()=>!Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).historyAutoLoading);
     await page.goBack();
     await history.waitFor({state:'hidden'});
     await page.goForward();
@@ -854,10 +880,10 @@ async function interact(page,name) {
     await click(page,"setProfileMode('sessions')");
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='sessions');
     await checkReportPagination(page,page.locator('.profile-stats-table:visible'));
-    await click(page,'setProfilePage(1)');
+    await page.locator('.qeli-page-nav:visible .qeli-page-next').click();
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.page===2);
     assert.equal(await page.locator('.qeli-page-number:visible').innerText(),'2 / 3');
-    await click(page,'setProfilePage(-1)');
+    await page.locator('.qeli-page-nav:visible .qeli-page-prev').click();
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.page===1);
     await click(page,"setProfileMode('profiles')");
     await page.waitForFunction(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsData?.report.mode==='profiles');
@@ -976,7 +1002,7 @@ async function interact(page,name) {
     await click(page,"clearAll('vpn')");await cancelConfirmation(page);
     await click(page,"view = 'policy'");await click(page,"view = 'blocks'");
   }else if(name==='api_access'){
-    const baselines=await page.locator('.api-base > :is(span,code)').evaluateAll(nodes=>nodes.map(node=>{
+    const baselines=await page.locator('.api-base-text > :is(span,code)').evaluateAll(nodes=>nodes.map(node=>{
       const marker=document.createElement('span');
       marker.style.cssText='display:inline-block;width:0;height:0;vertical-align:baseline';
       node.prepend(marker);
@@ -986,6 +1012,20 @@ async function interact(page,name) {
     }));
     assert.equal(baselines.length,2);
     assert.ok(Math.abs(baselines[0]-baselines[1])<1,'Base URL label and address must share a text baseline');
+    const checkBaseUrl=async()=>{
+      const {gap,overflow}=await page.locator('.api-base').evaluate(base=>{
+        const text=base.querySelector('.api-base-text').getBoundingClientRect();
+        const copy=base.querySelector('button').getBoundingClientRect();
+        return {gap:Math.abs(text.top+text.height/2-copy.top-copy.height/2),overflow:base.scrollWidth-base.clientWidth};
+      });
+      assert.ok(gap<1,'Copy button must be centered on the Base URL text group: '+gap);
+      assert.ok(overflow<=1,'Base URL and copy button must fit the toolbar');
+    };
+    await checkBaseUrl();
+    const viewport=page.viewportSize();
+    await page.setViewportSize({width:320,height:800});
+    await checkBaseUrl();
+    await page.setViewportSize(viewport);
     assert.match(await page.locator('time').last().innerText(),/Unknown time/);
     await click(page,'openCreate()');
     await page.locator('.api-token-form input[type="date"]').waitFor({state:'visible'});

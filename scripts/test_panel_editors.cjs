@@ -1954,17 +1954,18 @@ async function main() {
     }});
     await model.load();
     const pending=model.setPage(2);
-    assert.equal(model.pageLabel,'1 / 2');
+    assert.deepEqual([model.tablePager('sessions').page,model.tablePager('sessions').pages],[1,2]);
+    assert.ok(model.tablePager('sessions').busy);
     assert.equal(model.clients[0].username,'page one');
     finish({ok:false,error:'fixture refusal'});
     await pending;
-    assert.equal(model.pageLabel,'1 / 2');
+    assert.deepEqual([model.tablePager('sessions').page,model.tablePager('sessions').pages],[1,2]);
     assert.equal(model.clients[0].username,'page one');
 
     const retry=model.load(true);
     finish(clientPageReply('api/clients?page=2&per_page=50',[{username:'page two'}],100));
     await retry;
-    assert.equal(model.pageLabel,'2 / 2');
+    assert.deepEqual([model.tablePager('sessions').page,model.tablePager('sessions').pages],[2,2]);
     assert.equal(model.pageFrom,51);
     assert.equal(model.clients[0].username,'page two');
   });

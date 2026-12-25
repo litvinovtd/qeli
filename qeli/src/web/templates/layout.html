@@ -753,6 +753,22 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
   <!-- Page content. Top padding lives on the inner wrapper (not on <main>) so a
        sticky in-page bar can pin flush under the topbar with no gap above it,
        while pages still get their top spacing. -->
+<!-- Static fragments are mounted before Alpine scans the page. Only the local
+     bindings vary; the markup, keyboard behavior and translations are shared. -->
+<template id="qeli-page-options">
+  <option value="25">25 rows</option>
+  <option value="50">50 rows</option>
+  <option value="100">100 rows</option>
+</template>
+<template id="qeli-page-buttons">
+  <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="pagerFirst" @click="stepPage(-1)"></button>
+  <span class="qeli-page-number" role="status" x-text="pagerLabel" data-i18n-skip></span>
+  <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="pagerLast" @click="stepPage(1)"></button>
+</template>
+<template id="qeli-search-button">
+  <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
+</template>
+
   <main class="panel-main flex-1 overflow-auto px-4 md:px-6 pb-6" data-page="{{page}}">
     <div id="page-content" class="pt-6">
       <div x-cloak x-show="pollPaused" role="status" class="qeli-notice qeli-notice-flex flex-wrap justify-between" data-kind="warning">
@@ -1640,7 +1656,43 @@ function app() {
     }
   };
 }
+// A pager reads only its parent page's state. No executable expressions are
+// constructed from DOM attributes. Each page keeps its own data-loading policy.
+function qeliPager() {
+  return {
+    get pager() { return this.tablePager(this.$root.dataset.pager); },
+    get pagerLabel() {
+      const {page, pages} = this.pager;
+      return pages == null ? qeliTf('Page {}',page) : page+' / '+pages;
+    },
+    get pagerFirst() { return this.pager.busy || this.pager.page <= 1; },
+    get pagerLast() {
+      const {page, pages, more, busy} = this.pager;
+      return busy || (pages == null ? !more : page >= pages);
+    },
+    stepPage(direction) {
+      if (direction === -1 ? this.pagerFirst : this.pagerLast) return;
+      return this.pager.move(direction);
+    }
+  };
+}
+function qeliMountTableControls(root) {
+  const fragment = id => document.getElementById(id).content.cloneNode(true);
+  for (const select of root.querySelectorAll('select.qeli-page-size:empty')) {
+    select.classList.add('inp','inp-compact','inp-fit','dui-select','dui-select-sm');
+    select.setAttribute('aria-label','Rows per page');
+    select.append(fragment('qeli-page-options'));
+  }
+  for (const nav of root.querySelectorAll('.qeli-page-nav:empty')) nav.append(fragment('qeli-page-buttons'));
+  for (const input of root.querySelectorAll('.qeli-search > input[type="search"]')) {
+    if (!input.nextElementSibling?.classList.contains('qeli-search-clear')) input.after(fragment('qeli-search-button'));
+  }
+  // The direct-peer controls live inside an Alpine x-if template.
+  for (const template of root.querySelectorAll('template')) qeliMountTableControls(template.content);
+}
 document.addEventListener('alpine:init', () => Alpine.data('app', () => qeliManagedPage('app', app())));
+document.addEventListener('alpine:init', () => Alpine.data('qeliPager', qeliPager));
+document.addEventListener('alpine:init', () => qeliMountTableControls(document.querySelector('.panel-main')));
 
 // Any request that comes back 401 means the session expired — bounce to login.
 (function () {

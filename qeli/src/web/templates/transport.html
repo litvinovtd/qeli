@@ -36,11 +36,10 @@
         <h2 id="transport-profiles-title">Profiles</h2>
         <span class="qeli-section-meta" x-show="loaded && profiles.length" x-text="profileCount()" data-i18n-skip></span>
       </div>
-      <div class="panel-toolbar panel-filter-fields transport-filters" x-show="loaded && profiles.length">
+      <div class="qeli-table-controls transport-filters" x-show="loaded && profiles.length">
         <div class="qeli-search panel-search">
           <input x-ref="profileSearch" x-model.debounce.200ms="query" class="inp inp-compact dui-input dui-input-sm" type="search"
                  placeholder="Search profiles" aria-label="Search profiles">
-          <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
         </div>
         <select x-model="statusFilter" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by state">
           <option value="all">All states</option>
@@ -408,7 +407,6 @@
                     <div class="qeli-search">
                       <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch"
                              @input.debounce.250ms="filterPeers()" placeholder="Find user, VPN IP or subnet" aria-label="Find user, VPN IP or subnet">
-                      <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
                     </div>
                     <select class="inp inp-compact dui-select dui-select-sm" x-model="peerPath" @change="filterPeers()" aria-label="Direct peer path">
                       <option value="">All paths</option>
@@ -469,12 +467,10 @@
                       </div>
                     </article>
                   </template>
-                  <nav class="qeli-page-nav transport-peer-pagination" aria-label="Direct peer pages"
-                       x-show="peers.total > peers.page_size || peers.offset">
-                    <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" :disabled="peerLoading || !peers.offset" @click="peerPage(-1)"></button>
-                    <span class="qeli-page-number" role="status" x-text="peerPageRange()" data-i18n-skip></span>
-                    <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" :disabled="peerLoading || peers.offset + peers.page_size >= peers.total" @click="peerPage(1)"></button>
-                  </nav>
+                  <div class="qeli-pagination" x-show="peers.total > peers.page_size || peers.offset">
+                    <span class="qeli-page-range" x-text="peerPageRange()" data-i18n-skip></span>
+                    <nav class="qeli-page-nav" x-data="qeliPager" data-pager="peers" aria-label="Direct peer pages"></nav>
+                  </div>
                 </div>
               </template>
             </section>
@@ -892,6 +888,12 @@ function transportHealthPage() {
       } finally {
         if (sequence === this.peerSequence) this.peerLoading = false;
       }
+    },
+    tablePager() {
+      const p=this.peers;
+      return {page:p?.page_size ? 1+Math.floor(p.offset/p.page_size) : 1,
+        pages:p?.page_size ? Math.ceil(p.total/p.page_size) : 1,
+        busy:this.peerLoading || !p || !this.workerOk || !!this.peerError, move:direction=>this.peerPage(direction)};
     },
     peerPageRange() {
       const { offset, pairs, total } = this.peers;

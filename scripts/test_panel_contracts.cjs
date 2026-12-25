@@ -21,7 +21,7 @@ async function main() {
     model.clientCount=1;assert.equal(model.showSessionFooter,false);
     model.search='';model.clientCount=30;model.matchingCount=30;
     assert.equal(model.showSessionRange,false);assert.equal(model.showSessionFooter,false,'page-size selector belongs above the table');
-    assert(html.indexOf('aria-label="Rows per page"')<html.indexOf('class="qeli-pagination dash-pagination"'));
+    assert(html.indexOf('class="qeli-page-size"')<html.indexOf('class="qeli-pagination dash-pagination"'));
     model.loadedPageSize=25;model.clients=Array(25).fill({});
     assert.equal(model.showSessionRange,true);assert.equal(model.pageRangeLabel,'Showing 1–25 of 30 sessions');
     model.matchingCount=1;model.clientCount=1;model.loadedPageSize=50;model.statusFresh=false;

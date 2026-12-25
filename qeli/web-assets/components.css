@@ -36,7 +36,7 @@
 }
 :root :is(.dui-input,.dui-select,.dui-file-input) { height:var(--qeli-field-height); min-height:var(--qeli-field-height); padding-block:0; }
 :root :is(.dui-input.inp-compact,.dui-select.inp-compact),
-:root :is(.panel-filters,.panel-filter-fields) :is(.dui-input,.dui-select) { height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
+:root .qeli-table-controls :is(.dui-input,.dui-select) { height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
 :root select.dui-select { padding-inline:.65rem 1.8rem; text-align:left; text-align-last:left; }
 :root .dui-input[type=search] { padding-inline-start:1.9rem; }
 :root .dui-textarea { min-height:5rem; height:auto; padding:.55rem .75rem; line-height:1.5; }
@@ -166,10 +166,6 @@ dialog:not([open]),[popover]:not(:popover-open) { display:none; }
 @media (max-width: 600px) {
   .operation-change { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .operation-change-field { grid-column: 1 / -1; }
-}
-
-@media (max-width: 639px) {
-  .operations-toolbar .panel-filter-fields { display: contents; }
 }
 
 /* Compact sidebar console: preferences first, server status and logout below. */

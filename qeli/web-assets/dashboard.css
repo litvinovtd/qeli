@@ -120,10 +120,9 @@
 .dash-connection-heading { margin-bottom:.35rem; }
 .dash-connection-heading h2 { overflow-wrap:anywhere; }
 .dash-connection-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem 1.25rem; margin-bottom:.65rem; }
-.dash-filters { display:flex; flex:1 1 22rem; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:.4rem; min-width:0; }
+.dash-filters { flex:1 1 22rem; justify-content:flex-end; }
 .dash-filters .panel-search { flex:1 1 11rem; min-width:6rem; max-width:20rem; }
 .dash-peer-filters .panel-search { min-width:min(100%,14rem); max-width:24rem; }
-.dash-pagination { border-top:0; padding-top:.65rem; }
 .dash-filters .dash-mobile-sort { display:none; }
 .dash-peer-directions { display:grid; gap:.22rem; }
 .dash-peer-direction { display:flex; align-items:baseline; gap:.45rem; line-height:1.35; }

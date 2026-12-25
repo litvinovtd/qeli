@@ -26,12 +26,11 @@
     </button>
   </div>
 
-  <div class="panel-toolbar panel-filters mb-3">
+  <div class="qeli-table-controls mb-3">
     <div class="qeli-search panel-search">
       <input class="inp inp-compact dui-input dui-input-sm" type="search"
              placeholder="Search users…" aria-label="Search users…" x-model="search"
              @input.debounce.200ms="[page = 1, refreshUserView()]">
-      <button type="button" class="qeli-search-clear" @click="clearSearch($event)" aria-label="Clear search" title="Clear search"></button>
     </div>
     <select class="inp inp-compact inp-fit dui-select dui-select-sm"
             aria-label="Filter by state" x-model="statusFilter" @change="[page = 1, refreshUserView()]">
@@ -82,7 +81,7 @@
       <option value="created_desc">Newest users</option>
       <option value="created_asc">Oldest users</option>
     </select>
-    <select x-show="filteredUsers.length > 25" class="qeli-page-size inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Rows per page" x-model.number="pageSize" @change="page = 1"><option value="25">25 rows</option><option value="50">50 rows</option><option value="100">100 rows</option></select>
+    <select x-show="filteredUsers.length > 25" class="qeli-page-size" x-model.number="pageSize" @change="page = 1"></select>
     <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost users-recent-sort" :aria-pressed="sortMode === 'lastseen_desc'" @click="sortRecentlySeen()"><span aria-hidden="true">⇅</span><span>Recently seen</span></button>
   </div>
 
@@ -233,13 +232,9 @@
     </table>
     </div>
 
-    <div x-show="filteredUsers.length > 0" class="qeli-pagination qeli-list-pagination">
+    <div x-show="filteredUsers.length > 0" class="qeli-pagination">
       <span class="qeli-page-range" x-text="pageRangeLabel"></span>
-      <div x-show="pageCount > 1" class="qeli-page-nav">
-        <button type="button" class="qeli-page-step qeli-page-prev" aria-label="Previous" title="Previous" @click="setPage(page - 1)" :disabled="safePage <= 1"></button>
-        <span class="qeli-page-number" role="status" x-text="pageLabel" data-i18n-skip></span>
-        <button type="button" class="qeli-page-step qeli-page-next" aria-label="Next" title="Next" @click="setPage(page + 1)" :disabled="safePage >= pageCount"></button>
-      </div>
+      <nav class="qeli-page-nav" x-data="qeliPager" data-pager="users" x-show="pageCount > 1" aria-label="User pages"></nav>
     </div>
   </div>
 
@@ -991,7 +986,9 @@ function usersPage() {
     get pageFrom() { return this.filteredUsers.length ? (this.safePage - 1) * this.pageSize + 1 : 0; },
     get pageTo() { return Math.min(this.safePage * this.pageSize, this.filteredUsers.length); },
     get pageRangeLabel() { return this.pageCount === 1 ? qeliTf('Users: {}', this.filteredUsers.length) : 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.filteredUsers.length + ' users'; },
-    get pageLabel() { return this.safePage + ' / ' + this.pageCount; },
+    tablePager() {
+      return {page:this.safePage, pages:this.pageCount, move:direction=>this.setPage(this.safePage+direction)};
+    },
     setPage(next) { this.page = Math.min(Math.max(1, next), this.pageCount); },
 
     get allSel() { return this.pageUsers.length > 0 && this.pageUsers.every(u => this.selected.includes(u.username)); },
