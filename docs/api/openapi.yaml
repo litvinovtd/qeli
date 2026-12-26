@@ -923,6 +923,7 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 100, default: 50}
       - name: search
         in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
         schema: {type: string, maxLength: 256}
       - name: sort
         in: query
@@ -1063,6 +1064,7 @@ paths:
         schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
       - name: search
         in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
         schema: {type: string, maxLength: 256}
       - name: sort
         in: query
@@ -1132,6 +1134,7 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 100, default: 50}
       - name: offset
         in: query
+        description: Zero-based session offset. Counts may exceed the addressable window. Narrow the date range or filters if the next offset would exceed 100000.
         schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
       - name: profile
         in: query
@@ -1308,6 +1311,8 @@ paths:
                   recording: {type: boolean}
                   database_exists: {type: boolean}
                   storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
                   profiles: {type: array, items: {type: string}}
                   summary:
                     type: object
@@ -4642,6 +4647,8 @@ paths:
         The server validates the archive and takes a local snapshot first. Restart after success. HTTP 400 covers
         rejected archive or input, 409 covers conflicts or contention, and 500 covers server faults. If `publication_started:true`,
         some files may be on disk. Check `rollback_snapshot` and current state before retrying.
+        An explicit error with `publication_started:false` and no rollback snapshot confirms rejection before
+        publication. Missing or incomplete responses do not establish that the restore failed before publication.
         The five-snapshot retention limit also applies to failed publications and preserves the snapshot in the response.
       x-qeli-ru:
         summary: Восстановить конфигурацию из tar.gz. Параметр exact=true также удаляет файлы, которых нет в архиве
@@ -4653,7 +4660,9 @@ paths:
           и зависимости хуков маршрутизации. Перед записью сервер проверяет архив и сохраняет локальный снимок.
           После успеха требуется перезапуск. HTTP 400 означает отклонённый архив или запрос, 409 — конфликт или
           занятость, 500 — серверную ошибку. Если вернулся `publication_started:true`, часть изменений могла попасть
-          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора. При ошибке публикации также действует
+          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора. Явная ошибка с
+          `publication_started:false` без снимка отката означает отказ до записи. Отсутствие ответа
+          или неполный ответ этого не гарантирует. При ошибке публикации также действует
           лимит в пять снимков. Снимок из текущего ответа сохраняется.
       x-qeli-examples:
         requestEn: |-
@@ -5918,6 +5927,7 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 100, default: 50}
       - name: search
         in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
         schema: {type: string, maxLength: 256}
       - name: sort
         in: query
@@ -6058,6 +6068,7 @@ paths:
         schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
       - name: search
         in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
         schema: {type: string, maxLength: 256}
       - name: sort
         in: query
@@ -6127,6 +6138,7 @@ paths:
         schema: {type: integer, minimum: 1, maximum: 100, default: 50}
       - name: offset
         in: query
+        description: Zero-based session offset. Counts may exceed the addressable window. Narrow the date range or filters if the next offset would exceed 100000.
         schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
       - name: profile
         in: query
@@ -6303,6 +6315,8 @@ paths:
                   recording: {type: boolean}
                   database_exists: {type: boolean}
                   storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
                   profiles: {type: array, items: {type: string}}
                   summary:
                     type: object

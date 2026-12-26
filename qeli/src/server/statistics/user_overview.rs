@@ -261,12 +261,12 @@ impl OverviewQuery {
         let page = self.page.unwrap_or(1);
         let limit = self.limit.unwrap_or(50);
         let sort = self.sort.as_deref().unwrap_or("traffic_desc");
-        let search = self.search.as_deref().unwrap_or("").trim();
+        let search = self.search.as_deref().unwrap_or("");
         let (field, direction) = sort.split_once('_').context("Invalid history sorting")?;
         anyhow::ensure!(
             (1..=100_000).contains(&page)
                 && (1..=100).contains(&limit)
-                && search.len() <= 256
+                && search.chars().count() <= 256
                 && (["username", "traffic", "down", "up", "sessions", "duration"].contains(&field)
                     || field == "period" && self.mode()? != "users")
                 && ["asc", "desc"].contains(&direction),
@@ -277,7 +277,7 @@ impl OverviewQuery {
             limit,
             field,
             direction == "desc",
-            search.to_ascii_lowercase(),
+            search.trim().to_ascii_lowercase(),
         ))
     }
 
@@ -772,6 +772,20 @@ impl Statistics {
 mod tests {
     use super::*;
     use crate::server::statistics::SCHEMA;
+
+    #[test]
+    fn search_limit_counts_unicode_scalars_not_utf8_bytes() {
+        for character in ["a", "я", "🚲", " "] {
+            let mut query = OverviewQuery {
+                search: Some(character.repeat(256)),
+                ..Default::default()
+            };
+            assert!(query.options().is_ok());
+            query.search = Some(character.repeat(257));
+            assert!(query.options().is_err());
+        }
+    }
+
     #[test]
     fn pinned_pages_and_csv_share_one_snapshot_across_writes() {
         let dir = std::env::temp_dir().join(format!("qeli-report-{}", rand::random::<u64>()));

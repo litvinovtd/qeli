@@ -61,25 +61,7 @@
     </select>
     <select class="inp inp-compact inp-fit dui-select dui-select-sm users-mobile-sort"
             aria-label="Sort by" x-model="sortMode" @change="[page = 1, refreshUserView()]">
-      <option value="online_desc">Online first</option>
-      <option value="online_asc">Offline first</option>
-      <option value="username_asc">Username A–Z</option>
-      <option value="username_desc">Username Z–A</option>
-      <option value="usage_desc">Most data used</option>
-      <option value="usage_asc">Least data used</option>
-      <option value="address_asc">Address ascending</option>
-      <option value="address_desc">Address descending</option>
-      <option value="bandwidth_desc">Highest bandwidth</option>
-      <option value="bandwidth_asc">Lowest bandwidth</option>
-      <option value="lastseen_desc">Recently seen</option>
-      <option value="group_asc">Group A–Z</option>
-      <option value="group_desc">Group Z–A</option>
-      <option value="profiles_asc">Profiles A–Z</option>
-      <option value="profiles_desc">Profiles Z–A</option>
-      <option value="sessions_desc">Most sessions</option>
-      <option value="sessions_asc">Fewest sessions</option>
-      <option value="created_desc">Newest users</option>
-      <option value="created_asc">Oldest users</option>
+      <template x-for="option in userSortOptions" :key="option.value"><option :value="option.value" :selected="sortMode===option.value" x-text="qeliT(option.label)"></option></template>
     </select>
     <select x-show="filteredUsers.length > 25" class="qeli-page-size" x-model.number="pageSize" @change="page = 1"></select>
     <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost users-recent-sort" :aria-pressed="sortMode === 'lastseen_desc'" @click="sortRecentlySeen()"><span aria-hidden="true">⇅</span><span>Recently seen</span></button>
@@ -300,7 +282,7 @@
           <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
-      <div class="transport-detail-nav shrink-0">
+      <div class="settings-nav shrink-0">
         <div class="segmented dui-join" role="group" :aria-label="qeliT('User settings sections')">
           <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" aria-controls="user-editor-general" :aria-pressed="userEditorView === 'general'"
                   @click="setUserEditorView('general')">General</button>
@@ -1071,18 +1053,13 @@ function usersPage() {
       }
       return [...rows.values()];
     },
-    sortState(key) {
-      const [active, direction] = this.sortMode.split('_');
-      return active !== key ? 'none' : direction === 'desc' ? 'descending' : 'ascending';
-    },
-    sortMark(key) {
-      return {none:'↕', ascending:'↑', descending:'↓'}[this.sortState(key)];
-    },
+    get userSortOptions() { return qeliSortOptions(qeliPageSchemas.users.sortMode); },
+    sortState(key) { return qeliSortState(this.sortMode,key); },
+    sortMark(key) { return qeliSortMark(this.sortState(key)); },
     sortBy(key) {
-      if (!['username','online','address','bandwidth','usage','group','profiles','sessions','created'].includes(key)) return;
-      const ascending = this.sortState(key) === 'descending'
-        || (this.sortState(key) === 'none' && ['username','group','profiles','address'].includes(key));
-      this.sortMode = key + (ascending ? '_asc' : '_desc');
+      const next=qeliNextSort(this.sortMode,key,this.userSortOptions);
+      if (next===this.sortMode) return;
+      this.sortMode=next;
       this.page = 1;
       this.refreshUserView();
     },
@@ -1154,7 +1131,7 @@ function usersPage() {
     },
     get pageFrom() { return this.filteredUsers.length ? (this.safePage - 1) * this.pageSize + 1 : 0; },
     get pageTo() { return Math.min(this.safePage * this.pageSize, this.filteredUsers.length); },
-    get pageRangeLabel() { return this.pageCount === 1 ? qeliTf('Users: {}', this.filteredUsers.length) : 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.filteredUsers.length + ' users'; },
+    get pageRangeLabel() { return this.pageCount === 1 ? qeliTf('Users: {}', this.filteredUsers.length) : qeliRange('Showing {}–{} of {} users',this.pageFrom-1,this.pageTo-this.pageFrom+1,this.filteredUsers.length); },
     tablePager() {
       return {page:this.safePage, pages:this.pageCount, move:direction=>this.setPage(this.safePage+direction)};
     },
@@ -1254,7 +1231,6 @@ function usersPage() {
 
 
     userActionId(name) { return 'user-actions-' + encodeURIComponent(name); },
-    get kickRows() { return this.kickModal.rows; },
     canKick({username}) {
       return !this.destroyed && !document.hidden && !this.saving && !this.bulkBusy && !this.loadError &&
         this.presence(username) === 'online' && this.users.some(u => u.username === username && u.enabled);
@@ -1267,15 +1243,8 @@ function usersPage() {
       return this.openUsage(user.username, this.usageFor(user.username), action);
     },
     usageFor(name) { return this.usageByUser[name] || {}; },
-    trafficAmount(bytes) {
-      const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
-      let amount = Number(bytes), unit = 0;
-      while (amount >= 1000 && unit < units.length - 1) { amount /= 1000; unit++; }
-      return this.usageNumber(amount) + ' ' + units[unit];
-    },
-    usageNumber(value) {
-      return Number(value).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2});
-    },
+    trafficAmount(bytes) { return qeliBytes(bytes); },
+    usageNumber(value) { return qeliDecimal(value); },
     usagePct(u) { return u.data_limit_gb ? Math.min(100, ((u.used_down || 0) / (u.data_limit_gb * 1e9)) * 100) : 0; },
     usageColor(u) { const p = this.usagePct(u); return p >= 100 ? '#ef4444' : (p >= 80 ? '#f59e0b' : '#10b981'); },
     expStr(u) { if (!u.expire_at) return ''; const d = Math.ceil((u.expire_at * 1000 - Date.now()) / 86400000); return d > 0 ? qeliTf('{}d', d) : this.qeliT('Expired'); },

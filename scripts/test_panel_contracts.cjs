@@ -101,7 +101,7 @@ async function main() {
       const query=new URLSearchParams(url.split('?')[1]);
       const count=profiles.find(p=>p.name===query.get('profile'))?.direct_pairs || 0;
       const total=query.get('search') ? 0 : count;
-      return {ok:true,status:{offset:Number(query.get('offset')),total,page_size:50,pairs:total?[{id:'fixture'}]:[]}};
+      return {ok:true,status:{offset:Number(query.get('offset')),total,page_size:50,paused:[],pairs:total?[{id:'fixture'}]:[]}};
     }});
     model.statusFresh=true;model.statusAt=Date.now();model.workerOk=true;
     await model.loadOverview();assert.equal(model.directPairsLabel,'1');
@@ -159,9 +159,9 @@ async function main() {
     const refresh=model.loadOverview(true);
     await new Promise(resolve=>setImmediate(resolve));
     assert(pending[1].url.includes('profile=second'));
-    pending[1].resolve({ok:true,status:{offset:0,total:1,page_size:50,pairs:[{id:'current'}]}});
+    pending[1].resolve({ok:true,status:{offset:0,total:1,page_size:50,paused:[],pairs:[{id:'current'}]}});
     await refresh;
-    pending[0].resolve({ok:true,status:{offset:0,total:0,page_size:50,pairs:[]}});
+    pending[0].resolve({ok:true,status:{offset:0,total:0,page_size:50,paused:[],pairs:[]}});
     await original;
     assert.equal(model.peerProfile,'second');
     assert.equal(model.peerRows[0].id,'current');

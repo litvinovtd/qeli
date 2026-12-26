@@ -102,6 +102,23 @@ class ApiDocsTests(unittest.TestCase):
                 props = response["content"]["application/json"]["schema"]["properties"]
                 self.assertEqual(props["snapshot_expired"]["type"], "boolean")
 
+    def test_statistics_filters_and_quality_are_consistent(self):
+        for prefix in ("/api", "/api/v1"):
+            base = prefix + "/statistics/"
+            for suffix in ("profiles", "users", "sessions/{username}"):
+                op = self.methods["get", base + suffix]
+                props = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+                self.assertEqual(props["session_quality"]["$ref"], "#/components/schemas/SessionHistoryQuality")
+                self.assertEqual(props["capacity_eviction"]["$ref"], "#/components/schemas/StatisticsCapacityEviction")
+            sessions = self.methods["get", base + "sessions/{username}"]
+            offset = next(p for p in sessions["parameters"] if p["name"] == "offset")
+            self.assertEqual(offset["schema"]["maximum"], 100000)
+            for suffix in ("users", "users/export"):
+                params = self.methods["get", base + suffix]["parameters"]
+                search = next(p for p in params if p["name"] == "search")
+                self.assertEqual(search["schema"]["maxLength"], 256)
+                self.assertIn("Unicode", search["description"])
+
     def test_statistics_settings_and_history_contract(self):
         op = self.methods["post", "/api/statistics/settings"]
         revision = next(p for p in op["parameters"] if p["name"] == "X-Qeli-Revision")

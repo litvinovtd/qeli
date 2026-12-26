@@ -425,7 +425,7 @@ button.cfg-jump:focus-visible { outline:2px solid var(--blue-2); outline-offset:
 .user-stats-table-heading{margin:1.15rem 0 .65rem;}
 .user-stats-report-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.65rem;margin-bottom:.75rem;}
 .user-stats-report-toolbar .qeli-tabs{max-width:100%;}
-.user-stats-table{min-width:0;}
+.user-stats-table,.profile-stats-table,.history-table{min-width:0;}
 .user-stats-table th.text-right .users-sort{justify-content:flex-end;text-align:right;}
 .user-stats-help{margin:1rem 0 .4rem;font-size:.8rem;}
 .user-stats-help summary{display:list-item;cursor:pointer;width:fit-content;}

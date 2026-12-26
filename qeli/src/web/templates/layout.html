@@ -267,7 +267,7 @@ const qeliPageSchemas = {
 };
 function qeliPreferenceValue(value, rule) {
   if (Array.isArray(rule)) return rule.includes(value) ? value : undefined;
-  if (rule === 'text') return typeof value === 'string' && value.length <= 256 ? value : undefined;
+  if (rule === 'text') return typeof value === 'string' && Array.from(value).length <= 256 ? value : undefined;
   if (rule === 'bool') return typeof value === 'boolean' ? value : undefined;
   if (rule === 'page' || rule === 'page0') return Number.isSafeInteger(value) && value >= (rule === 'page' ? 1 : 0) && value <= 100000 ? value : undefined;
   if (rule === 'levels' && Array.isArray(value) && value.length <= 5 && value.every(v=>['ERROR','WARN','INFO','DEBUG','TRACE'].includes(v))) return [...new Set(value)];
@@ -390,16 +390,112 @@ function qeliLatestReader(fetcher=apiFetch) {
   return {cancel,run,read(url,options={}){return run(signal=>fetcher(url,{...options,signal}));}};
 }
 
+// Rendering only: network traffic is decimal, memory and storage are binary.
+function qeliDecimal(value) {
+  return Number(value).toLocaleString(window.qeliLang?.(), {maximumFractionDigits:2});
+}
+function qeliBytes(bytes, binary=false) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  const base = binary ? 1024 : 1000;
+  const units = binary ? ['B','KiB','MiB','GiB','TiB','PiB','EiB'] : ['B','KB','MB','GB','TB','PB','EB'];
+  let unit=0;
+  while (bytes >= base && unit < units.length-1) {bytes/=base; unit++;}
+  return qeliDecimal(bytes)+' '+units[unit];
+}
+
+const qeliSortLabels = {
+  online_desc: 'Online first',
+  online_asc: 'Offline first',
+  username_asc: 'Username A–Z',
+  username_desc: 'Username Z–A',
+  usage_desc: 'Most data used',
+  usage_asc: 'Least data used',
+  address_asc: 'Address ascending',
+  address_desc: 'Address descending',
+  bandwidth_desc: 'Highest bandwidth',
+  bandwidth_asc: 'Lowest bandwidth',
+  lastseen_desc: 'Recently seen',
+  group_asc: 'Group A–Z',
+  group_desc: 'Group Z–A',
+  profiles_asc: 'Profiles A–Z',
+  profiles_desc: 'Profiles Z–A',
+  sessions_desc: 'Most sessions',
+  sessions_asc: 'Fewest sessions',
+  created_desc: 'Newest users',
+  created_asc: 'Oldest users',
+  period_desc: 'Newest period first',
+  period_asc: 'Oldest period first',
+  traffic_desc: 'Most traffic',
+  traffic_asc: 'Least traffic',
+  duration_desc: 'Longest session duration',
+  duration_asc: 'Shortest session duration',
+  down_desc: 'Most sent to clients',
+  up_desc: 'Most received from clients',
+  uptime_desc: 'Longest online',
+  profile_asc: 'Profile A–Z',
+  drops_desc: 'Most drops',
+  down_asc: 'Least sent to clients',
+  up_asc: 'Least received from clients',
+  profile_desc: 'Profile Z–A',
+  started_desc: 'Latest start first',
+  started_asc: 'Earliest start first',
+};
+function qeliSortOptions(values) {
+  return values.map(value=>({value,label:qeliSortLabels[value]}));
+}
+function qeliSortState(current, field) {
+  return current===field+'_desc'?'descending':current===field+'_asc'?'ascending':'none';
+}
+function qeliSortMark(state) {
+  return ({none:'↕',ascending:'↑',descending:'↓'})[state];
+}
+function qeliNextSort(current, field, options) {
+  const values=options.map(o=>o.value);
+  const first=values.find(value=>value.startsWith(field+'_'));
+  if (!first) return current;
+  const reverse=field+(current===field+'_asc'?'_desc':'_asc');
+  return current.startsWith(field+'_') && values.includes(reverse) ? reverse : first;
+}
+function qeliRange(label, offset, count, total) {
+  return qeliTf(label,count ? offset+1 : 0,offset+count,total);
+}
+function qeliPeerPager(p, busy, move) {
+  return {page:p ? 1+Math.floor(p.offset/p.page_size) : 1,
+    pages:p ? Math.max(1,Math.ceil(p.total/p.page_size)) : 1, busy:busy||!p, move};
+}
+function qeliPeerRange(p) {
+  if (!p) return '';
+  return qeliRange('Showing {}–{} of {} pairs',p.offset,p.pairs.length,p.total);
+}
+function qeliNextPeerOffset(p, direction) {
+  if (!p) return null;
+  const next=p.offset+direction*p.page_size;
+  return next<0 || next>=p.total ? null : next;
+}
+async function qeliReadPeers(profile, offset, search, path) {
+  const query = new URLSearchParams({profile,offset});
+  if (search.trim()) query.set('search',search.trim());
+  if (path) query.set('path',path);
+  const reply=await apiFetch('api/transport/peers?'+query);
+  const p=reply?.status;
+  if (!reply?.ok || !p || !Array.isArray(p.pairs) || !Array.isArray(p.paused) ||
+      !Number.isSafeInteger(p.total) || p.total<0 || !Number.isSafeInteger(p.page_size) ||
+      p.page_size<=0 || p.offset!==offset || p.pairs.length>p.page_size)
+    throw new Error(reply?.error || 'Direct peer status is unavailable');
+  return p;
+}
+
 function qeliKickActions(page) {
   const reader = qeliLatestReader((...args) => apiFetch(...args));
   const idle = () => ({
     show:false, loading:false, saving:false, username:'', profile:'', profiles:[],
-    supported:null, mode:'allow', mixed:false, rows:[], fromUsers:false,
+    supported:null, mode:'allow', mixed:false, rows:[], count:0,
   });
   async function sessions(username) {
     const {current,result} = await reader.read('api/clients?' + new URLSearchParams({search:username}), {cache:'no-store'});
     if (!current) return null;
     if (!result.ok || !Array.isArray(result.clients)) throw new Error(result.error || qeliT('Request failed'));
+    if (result.pagination?.total > result.clients.length) throw new Error(qeliT('Request failed'));
     return result.clients.filter(row => row.username === username);
   }
   return Object.defineProperties(page, Object.getOwnPropertyDescriptors({
@@ -408,16 +504,18 @@ function qeliKickActions(page) {
       reader.cancel();
       this.kickModal = idle();
     },
-    async kickUser(user) {
+    kick(c) { return this.openKick(c, c.profile); },
+    kickUser(user) { return this.openKick(user, ''); },
+    async openKick(user, fixedProfile) {
       if (this.kickModal.show || !this.canKick(user)) return;
-      this.kickModal = {...idle(), show:true, loading:true, username:user.username, fromUsers:true};
+      this.kickModal = {...idle(), show:true, loading:true, username:user.username};
       const modal = this.kickModal;
       try {
         const rows = await sessions(user.username);
         if (!rows || this.destroyed || modal !== this.kickModal) return;
-        modal.rows = rows;
+        modal.rows = fixedProfile ? rows.filter(row => row.profile === fixedProfile) : rows;
         if (rows.some(row => typeof row.profile !== 'string' || !row.profile)) return;
-        modal.profiles = [...new Set(rows.map(row => row.profile))].sort();
+        modal.profiles = [...new Set(modal.rows.map(row => row.profile))].sort();
         if (modal.profiles.length) this.selectKickProfile(modal.profiles[0]);
       } catch (error) {
         if (!this.destroyed && modal === this.kickModal) this.$dispatch('notify', {msg:error.message, type:'error'});
@@ -435,14 +533,11 @@ function qeliKickActions(page) {
     setKickTarget(c, rows) {
       const supported = c.kick_reconnect_supported;
       Object.assign(this.kickModal, {
-        show:true, username:c.username, profile:c.profile, supported,
+        show:true, username:c.username, profile:c.profile, supported, count:rows.length,
         mode:supported === true ? 'allow' : 'stop',
         mixed:supported === true && rows.some(other =>
           this.kickKey(other) === this.kickKey(c) && other.kick_reconnect_supported !== true)
       });
-    },
-    kick(c) {
-      if (this.canKick(c) && !this.kickModal.show) this.setKickTarget(c, this.kickRows);
     },
     kickKey(c) { return JSON.stringify([c.profile,c.username]); },
     get kickActionLabel() {
@@ -451,7 +546,7 @@ function qeliKickActions(page) {
     },
     get canConfirmKick() {
       const modal = this.kickModal;
-      return modal.show && !modal.loading && !modal.saving && !!modal.profile && this.canKick(modal) && this.kickRows.some(c =>
+      return modal.show && !modal.loading && !modal.saving && !!modal.profile && this.canKick(modal) && modal.rows.some(c =>
         this.kickKey(c) === this.kickKey(modal) && c.kick_reconnect_supported === modal.supported);
     },
     closeKick() {
@@ -464,19 +559,19 @@ function qeliKickActions(page) {
       const body = {profile};
       if (modal.supported === true) body.reconnect_allowed = modal.mode === 'allow';
       modal.saving = true;
-      this.kickPending.push(key);
       try {
-        if (modal.fromUsers) {
-          const rows = await sessions(username);
-          if (!rows || this.destroyed || modal !== this.kickModal) return;
-          const before = modal.rows.filter(c => c.profile === profile);
-          const after = rows.filter(c => c.profile === profile);
-          const signature = list => list.map(c => String(c.kick_reconnect_supported)).sort().join(',');
-          if (signature(before) !== signature(after) || !this.canKick(modal)) {
-            modal.rows = [];
-            return;
-          }
+        // A kick always affects the whole account on this profile, not just
+        // the clicked row or the currently visible page of sessions.
+        const rows = await sessions(username);
+        if (!rows || this.destroyed || modal !== this.kickModal) return;
+        const signature = list => JSON.stringify(list.filter(c => c.profile === profile)
+          .map(c => JSON.stringify([c.session_id ?? [c.ip, c.peer], c.kick_reconnect_supported])).sort());
+        if (signature(modal.rows) !== signature(rows) || !this.canKick(modal)) {
+          modal.rows = [];
+          modal.count = 0;
+          return;
         }
+        this.kickPending.push(key);
         const r = await apiFetch(`api/clients/${encodeURIComponent(username)}/kick`, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -621,6 +716,10 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
     try {
       const result = JSON.parse(text);
       if (uncertain && resp.status >= 500) {
+        // Only a structured refusal from the restore handler rules out publication.
+        if (String(url).split('?')[0] === 'api/restore' && result?.ok === false &&
+            result.publication_started === false && result.rollback_snapshot == null &&
+            typeof result.error === 'string' && result.error.trim()) return result;
         return {...(result && typeof result === 'object' && !Array.isArray(result) ? result : {}), ...unknown(), error:result?.error || unknown().error};
       }
       if (!result || typeof result !== 'object' || Array.isArray(result) || typeof result.ok !== 'boolean') {
@@ -879,6 +978,21 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
        while pages still get their top spacing. -->
 <!-- Static fragments are mounted before Alpine scans the page. Only the local
      bindings vary; the markup, keyboard behavior and translations are shared. -->
+  <template id="qeli-chart-tip">
+    <strong class="dash-tooltip-time" x-text="chartHoverView.time" data-i18n-skip></strong>
+    <small x-show="chartHoverView.interval" x-text="chartHoverView.interval" data-i18n-skip></small>
+    <template x-for="row in chartHoverView.rows" :key="row.key">
+      <div class="dash-tooltip-row">
+        <i class="dash-legend-dot" :class="row.color" aria-hidden="true"></i>
+        <span class="dash-tooltip-label" x-text="row.label" data-i18n-skip></span>
+        <strong x-text="row.value" data-i18n-skip></strong>
+        <small x-show="row.detail" x-text="row.detail" data-i18n-skip></small>
+      </div>
+    </template>
+  </template>
+  <template id="qeli-chart-times">
+    <template x-for="tick in chartTimes" :key="tick.key"><span :class="tick.className" :style="tick.style" x-text="tick.label" data-i18n-skip></span></template>
+  </template>
 <template id="qeli-page-options">
   <option value="25">25 rows</option>
   <option value="50">50 rows</option>
@@ -1564,7 +1678,7 @@ function app() {
       }
       return this.openHistory();
     },
-    historySize(bytes) { return window.fmt ? window.fmt(bytes) : String(bytes); },
+    historySize(bytes) { return qeliBytes(bytes,true); },
     historyTime(seconds) {
       if (!seconds) return qeliT('Unknown time');
       return new Date(seconds*1000).toLocaleString(window.qeliLang?.()==='ru' ? 'ru-RU' : 'en-US');
@@ -1659,9 +1773,10 @@ function app() {
       this.backupDatabaseExists=this.backupStatisticsSupported && r.database_exists===true;
       if(!this.backupDatabaseExists)this.includeBackupStatistics=false;
     },
-    async openSettings(){
+    async openSettings(tab){
       if(this.restoreBusy || this.statisticsSaving || this.historyRestoring !== null)return;
       const sequence=++this.statisticsSequence;
+      if(tab==='diagnostics')this.settingsTab=tab;
       this.sidebarOpen=false;this.settingsOpen=true;
       this.includeBackupStatistics=false;this.backupDatabaseExists=false;this.backupStatisticsSupported=false;
       this.cancelPanelDiagnostics();this.diagnosticReport=null;this.diagnosticCheckedAt=null;this.diagnosticError='';
@@ -2058,6 +2173,8 @@ function qeliPager() {
 }
 function qeliMountTableControls(root) {
   const fragment = id => document.getElementById(id).content.cloneNode(true);
+  for (const tip of root.querySelectorAll('.dash-plot-tooltip:empty')) tip.append(fragment('qeli-chart-tip'));
+  for (const axis of root.querySelectorAll('.dash-chart-times:empty')) axis.append(fragment('qeli-chart-times'));
   for (const select of root.querySelectorAll('select.qeli-page-size:empty')) {
     select.classList.add('inp','inp-compact','inp-fit','dui-select','dui-select-sm');
     select.setAttribute('aria-label','Rows per page');
@@ -2111,13 +2228,7 @@ function verNewer(a, b) {
 }
 
 // Global helpers
-function fmt(b) {
-  if (!b) return '0 B';
-  if (b < 1024) return b + ' B';
-  if (b < 1048576) return (b/1024).toFixed(1) + ' KB';
-  if (b < 1073741824) return (b/1048576).toFixed(1) + ' MB';
-  return (b/1073741824).toFixed(2) + ' GB';
-}
+function fmt(b) { return qeliBytes(b); }
 function dur(s) {
   if (s < 60) return qeliTf('{}s', s);
   if (s < 3600) return qeliTf('{}m {}s', Math.floor(s/60), s%60);

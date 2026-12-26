@@ -271,8 +271,8 @@
 
       <fieldset :disabled="form.saving || formConverting" class="qeli-dialog-body space-y-4">
         <div>
-          <label class="field-label">Name <span class="text-red-400">*</span></label>
-          <input x-model="form.name" class="inp dui-input dui-input-sm" :disabled="form.editing" placeholder="home-relay">
+          <label for="client-form-name" class="field-label">Name <span class="text-red-400">*</span></label>
+          <input id="client-form-name" x-model="form.name" class="inp dui-input dui-input-sm" :disabled="form.editing" placeholder="home-relay">
         </div>
 
         <!-- Field form (common keys) -->
@@ -280,49 +280,49 @@
           <div class="space-y-4">
             <div class="grid grid-cols-2 gap-3">
               <div>
-                <label class="field-label">Server (host:port)</label>
-                <input x-model="form.server" class="inp font-mono dui-input dui-input-sm" placeholder="vpn.example.com:443">
+                <label for="client-form-server" class="field-label">Server (host:port)</label>
+                <input id="client-form-server" x-model="form.server" class="inp font-mono dui-input dui-input-sm" placeholder="vpn.example.com:443">
               </div>
               <div>
-                <label class="field-label">Protocol</label>
-                <select x-model="form.proto" @change="onClientTransportChange()" class="inp dui-select dui-select-sm"><option>tcp</option><option>udp</option></select>
+                <label for="client-form-proto" class="field-label">Protocol</label>
+                <select id="client-form-proto" x-model="form.proto" @change="onClientTransportChange()" class="inp dui-select dui-select-sm"><option>tcp</option><option>udp</option></select>
               </div>
               <div>
-                <label class="field-label">Wire mode</label>
-                <select x-model="form.mode" class="inp dui-select dui-select-sm"><option>fake-tls</option><option :disabled="form.proto === 'udp'">reality-tls</option><option>obfs</option><option :disabled="form.proto === 'udp'">plain</option></select>
+                <label for="client-form-mode" class="field-label">Wire mode</label>
+                <select id="client-form-mode" x-model="form.mode" class="inp dui-select dui-select-sm"><option>fake-tls</option><option :disabled="form.proto === 'udp'">reality-tls</option><option>obfs</option><option :disabled="form.proto === 'udp'">plain</option></select>
               </div>
               <div>
-                <label class="field-label">User</label>
-                <input x-model="form.user" class="inp dui-input dui-input-sm">
+                <label for="client-form-user" class="field-label">User</label>
+                <input id="client-form-user" x-model="form.user" class="inp dui-input dui-input-sm">
               </div>
               <div>
-                <label class="field-label">Password</label>
-                <input x-model="form.pass" type="password" class="inp dui-input dui-input-sm">
+                <label for="client-form-pass" class="field-label">Password</label>
+                <input id="client-form-pass" x-model="form.pass" type="password" class="inp dui-input dui-input-sm">
               </div>
               <div>
-                <label class="field-label">TUN device <span class="field-desc font-normal">(optional — auto vpnN if blank)</span></label>
-                <input x-model="form.dev" class="inp font-mono dui-input dui-input-sm" placeholder="vpn0" maxlength="15">
+                <label for="client-form-dev" class="field-label">TUN device <span class="field-desc font-normal">(optional — auto vpnN if blank)</span></label>
+                <input id="client-form-dev" x-model="form.dev" class="inp font-mono dui-input dui-input-sm" placeholder="vpn0" maxlength="15">
               </div>
               <div x-show="form.mode === 'fake-tls' || (form.proto === 'tcp' && (form.mode === 'reality-tls' || (form.mode === 'obfs' && form.front === 'websocket')))">
-                <label class="field-label" x-show="form.mode !== 'obfs'">SNI</label>
-                <label class="field-label" x-show="form.mode === 'obfs'">HTTP Host</label>
-                <input x-model="form.sni" class="inp dui-input dui-input-sm" placeholder="www.microsoft.com">
+                <label for="client-form-sni" class="field-label" x-show="form.mode !== 'obfs'">SNI</label>
+                <label for="client-form-sni" class="field-label" x-show="form.mode === 'obfs'">HTTP Host</label>
+                <input id="client-form-sni" x-model="form.sni" class="inp dui-input dui-input-sm" placeholder="www.microsoft.com">
               </div>
               <div class="col-span-2">
-                <label class="field-label">Pinned server key (hex) <span class="field-desc font-normal">(required for reality-tls)</span></label>
-                <input x-model="form.key" class="inp font-mono text-xs dui-input dui-input-sm" placeholder="from qeli show-identity">
+                <label for="client-form-key" class="field-label">Pinned server key (hex) <span class="field-desc font-normal">(required for reality-tls)</span></label>
+                <input id="client-form-key" x-model="form.key" class="inp font-mono text-xs dui-input dui-input-sm" placeholder="from qeli show-identity">
               </div>
               <div x-show="form.proto === 'tcp' && ['fake-tls', 'reality-tls'].includes(form.mode)" class="col-span-2">
-                <label class="field-label">REALITY short_id</label>
-                <input x-model="form.rsid" class="inp font-mono text-xs dui-input dui-input-sm">
+                <label for="client-form-rsid" class="field-label">REALITY short_id</label>
+                <input id="client-form-rsid" x-model="form.rsid" class="inp font-mono text-xs dui-input dui-input-sm">
               </div>
               <div x-show="form.mode==='obfs'" class="col-span-2">
-                <label class="field-label">obfs pre-shared key</label>
-                <input x-model="form.obfs_key" class="inp dui-input dui-input-sm">
+                <label for="client-form-obfs_key" class="field-label">obfs pre-shared key</label>
+                <input id="client-form-obfs_key" x-model="form.obfs_key" class="inp dui-input dui-input-sm">
               </div>
               <div x-show="form.proto === 'tcp' && form.mode === 'obfs'">
-                <label class="field-label">obfs fronting</label>
-                <select x-model="form.front" class="inp dui-select dui-select-sm"><option value="websocket">websocket</option><option value="none">none</option></select>
+                <label for="client-form-front" class="field-label">obfs fronting</label>
+                <select id="client-form-front" x-model="form.front" class="inp dui-select dui-select-sm"><option value="websocket">websocket</option><option value="none">none</option></select>
               </div>
               <div x-show="form.mode === 'obfs' || (form.proto === 'udp' && form.mode === 'fake-tls')" class="col-span-2">
                 <label class="flex items-center gap-2 text-xs text-slate-300"><input class="dui-checkbox dui-checkbox-xs" type="checkbox" x-model="form.awg"> AmneziaWG junk</label>
@@ -334,27 +334,32 @@
                 </div>
               </div>
               <div class="col-span-2">
-                <label class="field-label">Inner IPv6 policy</label>
-                <select x-model="form.ipv6" class="inp dui-select dui-select-sm">
-                  <option value="auto">auto — accept the server's IPv4/dual/IPv6 plan</option>
-                  <option value="required">required — refuse a plan without IPv6</option>
-                  <option value="off">off — refuse IPv6 inside the tunnel</option>
+                <label for="client-form-ipv6" class="field-label">Inner IPv6 policy</label>
+                <select aria-describedby="client-form-ipv6-detail" id="client-form-ipv6" x-model="form.ipv6" class="inp dui-select dui-select-sm">
+                  <option value="auto" data-i18n-skip>auto</option>
+                  <option value="required" data-i18n-skip>required</option>
+                  <option value="off" data-i18n-skip>off</option>
                 </select>
+                <p class="field-desc mt-2" id="client-form-ipv6-detail">
+                  <span x-show="form.ipv6 === 'auto'">auto — accept the server's IPv4/dual/IPv6 plan</span>
+                  <span x-show="form.ipv6 === 'required'">required — refuse a plan without IPv6</span>
+                  <span x-show="form.ipv6 === 'off'">off — refuse IPv6 inside the tunnel</span>
+                </p>
               </div>
               <div class="col-span-2">
-                <label class="field-label">Tunnel include routes</label>
+                <label for="client-form-include" class="field-label">Tunnel include routes</label>
                 <p class="field-desc mb-1.5">Comma-separated IPv4/IPv6 CIDRs routed through this tunnel in split mode.</p>
-                <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.include" placeholder="10.20.0.0/16, 2001:db8:20::/48">
+                <input class="inp font-mono dui-input dui-input-sm" type="text" id="client-form-include" x-model="form.include" placeholder="10.20.0.0/16, 2001:db8:20::/48">
               </div>
               <div class="col-span-2">
-                <label class="field-label">Tunnel exclude routes</label>
+                <label for="client-form-exclude" class="field-label">Tunnel exclude routes</label>
                 <p class="field-desc mb-1.5">Comma-separated IPv4/IPv6 CIDRs kept on their matching-family physical path.</p>
-                <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.exclude" placeholder="192.168.50.0/24, 2001:db8:50::/48">
+                <input class="inp font-mono dui-input dui-input-sm" type="text" id="client-form-exclude" x-model="form.exclude" placeholder="192.168.50.0/24, 2001:db8:50::/48">
               </div>
               <div class="col-span-2" x-show="form.ipv6 !== 'off' || form.lan_subnet_ipv6">
-                <label class="field-label">IPv6 LAN behind this client</label>
+                <label for="client-form-lan_subnet_ipv6" class="field-label">IPv6 LAN behind this client</label>
                 <p class="field-desc mb-1.5">One routed IPv6 CIDR for gateway mode. Configure the same prefix as this user's client_subnet on the server.</p>
-                <input class="inp font-mono dui-input dui-input-sm" type="text" x-model="form.lan_subnet_ipv6" placeholder="fd42:50::/64">
+                <input class="inp font-mono dui-input dui-input-sm" type="text" id="client-form-lan_subnet_ipv6" x-model="form.lan_subnet_ipv6" placeholder="fd42:50::/64">
               </div>
             </div>
 
@@ -381,8 +386,8 @@
         <!-- Raw INI (full client config) -->
         <template x-if="form.rawMode">
           <div>
-            <label class="field-label">Client config (INI)</label>
-            <textarea x-model="form.raw" rows="14" class="inp font-mono text-xs dui-textarea dui-textarea-sm" spellcheck="false"
+            <label for="client-form-raw" class="field-label">Client config (INI)</label>
+            <textarea id="client-form-raw" x-model="form.raw" rows="14" class="inp font-mono text-xs dui-textarea dui-textarea-sm" spellcheck="false"
               placeholder="[qeli]&#10;server = vpn.example.com:443&#10;proto = tcp&#10;user = alice&#10;pass = ...&#10;key = ...&#10;mode = reality-tls&#10;ipv6 = auto&#10;# allow_ipv4_leak = false&#10;# allow_ipv6_leak = false&#10;# dev = vpn0 / mtu = 0 / gateway = false / route_local / kill_switch / dns = tunnel&#10;[logging]&#10;level = info"></textarea>
             <p class="field-desc mt-1.5">Raw INI accepts the complete client schema, including ipv6, allow_ipv4_leak, allow_ipv6_leak, device_type, dev_attach, routes, DNS, MTU, kill switch and [logging]. See client.conf and the IPv6 guide.</p>
           </div>

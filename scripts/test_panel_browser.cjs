@@ -249,6 +249,18 @@ async function checkTrafficHeaderAlignment(page){
   const table=page.locator('.responsive-sessions');
   await table.locator('tbody tr').first().waitFor({state:'visible'});
   await page.evaluate(()=>document.fonts.ready);
+  await page.evaluate(()=>setQeliLang('ru'));
+  for(const width of [900,960,1024,1100,1280]){
+    await page.setViewportSize({width,height:900});
+    const gaps=await table.evaluate(el=>{
+        const boxes=[...el.querySelectorAll('thead th')].map(th=>{
+          const range=document.createRange();range.selectNodeContents(th.querySelector('button')||th);
+          const box=range.getBoundingClientRect();return [Math.round(box.left),Math.round(box.right)];
+        });
+        return boxes.slice(1).map(([left],i)=>left-boxes[i][1]);
+      });
+    assert(gaps.length===8 && gaps.every(gap=>gap>0),'overlapping session headers at '+width+': '+gaps);
+  }
   for(const width of [1366,1600,1920,2560]){
     await page.setViewportSize({width,height:1000});
     for(const language of ['en','ru']){
@@ -434,6 +446,7 @@ async function interact(page,name) {
     await click(page,'kick(c)');
     const kick=await dialog(page,'qeli-kick-title');
     const confirm=kick.locator('button[\\@click="confirmKick()"]');
+    await kick.locator('input[value=allow]').waitFor({state:'visible'});
     assert(await kick.locator('input[value=allow]').isChecked());
     assert.equal(await confirm.innerText(),'Разорвать сессию');
     await kick.locator('input[value=stop]').check();
@@ -444,6 +457,7 @@ async function interact(page,name) {
     await kick.waitFor({state:'hidden'});
     await page.setViewportSize({width:1600,height:1000});
     await click(page,'kick(c)');
+    await kick.locator('input[value=allow]').waitFor({state:'visible'});
     assert(await kick.locator('input[value=allow]').isChecked());
     await closeDialog(page,kick);
     await page.evaluate(()=>setQeliLang('en'));
@@ -644,6 +658,13 @@ async function interact(page,name) {
     assert.ok(await week.first().locator('.schedule-track > span').evaluate(el=>Math.abs(el.offsetWidth/el.parentElement.offsetWidth-.75)<.01));
     await page.setViewportSize({width:390,height:844});
     assert.ok(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'restriction editor fits on a phone');
+    await page.setViewportSize({width:320,height:844});
+    const tabs=editor.locator('.settings-nav button:visible');
+    assert.equal(await tabs.count(),4);
+    assert(await tabs.evaluateAll(items=>items.every(tab=>{
+      const {left,right}=tab.getBoundingClientRect(),nav=tab.closest('.settings-nav').getBoundingClientRect();
+      return tab.scrollWidth<=tab.clientWidth+1&&left>=nav.left&&right<=nav.right;
+    })),'all four user editor tabs fit on a narrow phone');
     await page.setViewportSize({width:1440,height:940});
     await page.evaluate(()=>setQeliLang('en'));
     await click(page,"setUserEditorView('general')");
@@ -706,7 +727,16 @@ async function interact(page,name) {
   }else if(name==='statistics'){
     await checkCadence(page,'statisticsPage','refreshTimer');
     const beforeSearch=await page.evaluate(()=>Alpine.$data(document.querySelector('[x-data="statisticsPage"]')).statsSequence);
-    await checkSearchClear(page.locator('input[x-model="statsSearch"]'));
+    const reportSearch=page.locator('input[x-model="statsSearch"]');
+    assert(await reportSearch.evaluate(el=>{
+      el.value='новый';el.dispatchEvent(new Event('input',{bubbles:true}));
+      return Promise.resolve().then(()=>document.querySelector('.qeli-report-download').disabled);
+    }),'an unapplied search must immediately block export');
+    await reportSearch.fill('😀'.repeat(257));
+    assert(await page.locator('#stats-search-error').isVisible());
+    assert(await page.locator('.qeli-report-download:visible').isDisabled());
+    await reportSearch.fill('');
+    await checkSearchClear(reportSearch);
     await page.waitForFunction(before=>{
       const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));
       return m.statsSequence>before && !m.statsLoading && !m.statsSearch && new URLSearchParams(m.statsAppliedQuery).get('search')==='';
@@ -952,6 +982,15 @@ async function interact(page,name) {
     await page.locator('.profile-stats-table:visible').waitFor();
     await checkValueLink('.profile-stats-table button.qeli-cell-link');
     assert.equal(await page.locator('.profile-stats-table:visible tbody tr').count(),2);
+    await page.setViewportSize({width:1024,height:900});
+    assert(await page.locator('.profile-stats-table:visible').evaluate(t=>t.parentElement.scrollWidth<=t.parentElement.clientWidth+1));
+    await page.setViewportSize({width:390,height:844});
+    const mobileSort=page.locator('select[x-model="profileSort"]');
+    assert(await mobileSort.isVisible());
+    await mobileSort.selectOption('down_asc');
+    await page.waitForFunction(()=>{const m=Alpine.$data(document.querySelector('[x-data="statisticsPage"]'));return !m.statsLoading&&m.statsLoadedSort==='down_asc';});
+    await page.setViewportSize({width:1440,height:900});
+    assert.equal(await page.locator('.profile-stats-table th[aria-sort="ascending"]').count(),1);
     const profileDownload=page.waitForEvent('download');
     await page.locator('.qeli-report-download:visible').click();
     assert.match((await profileDownload).suggestedFilename(),/^qeli-statistics-profiles-.*\.csv$/);
@@ -988,7 +1027,13 @@ async function interact(page,name) {
     await page.locator('.user-stats-table:visible').waitFor();
   }else if(name==='client'){
     await checkCadence(page,'clientPage','timer');
-    await click(page,'openEdit(p.name)');await closeDialog(page,await dialog(page,'qeli-client-editor-title'));
+    await click(page,'openEdit(p.name)');
+    const clientEditor=await dialog(page,'qeli-client-editor-title');
+    for(const field of ['proto','mode','user','pass','ipv6']){
+      const control=clientEditor.locator('#client-form-'+field);
+      assert(await control.evaluate(el=>el.labels?.length===1),'missing or ambiguous label: '+field);
+    }
+    await closeDialog(page,clientEditor);
     await click(page,'openDiagnostics(p)');const diagnostics=await dialog(page,'client-diag-title');
     await click(page,"showDiagnosticView('network')");await click(page,"showDiagnosticView('log')");
     await checkDisabledBindings(page);await closeDialog(page,diagnostics);
@@ -1275,7 +1320,7 @@ async function main(){
           await stats.locator('.user-stats-table button.qeli-cell-link').waitFor({state:'visible'});
           await stats.getByText('Общая статистика',{exact:true}).waitFor({state:'visible'});
           assert(await stats.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile statistics stay within the page');
-          assert(await stats.locator('[role=status]').getByText('Старые записи истории удалены из-за достижения лимита хранилища.',{exact:true}).isVisible());
+          assert(await stats.locator('[role=status]').getByText('Старые записи удалены из-за лимита хранилища.',{exact:true}).isVisible());
         }
         await page.evaluate(()=>setQeliLang('en'));
       }

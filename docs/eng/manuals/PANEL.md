@@ -379,6 +379,18 @@ For sessions use an exact `profile`, `duration` (`all`, `short` under 60 s,
 includes all period `profiles` and filtered `matching_count` and `duration_secs`.
 Keep the filters and `until` when changing `offset`. Use `traffic=false` to skip
 reloading chart data.
+Session offsets stop at 100,000. The count still includes every match. Narrow
+the date range or filters if another page would exceed that limit. The profile
+calendar lists months with completed sessions for the selected profile and users.
+User search accepts up to 256 Unicode code points. CSV export stays disabled
+until the report reflects the search.
+
+User, profile and personal session reports expose `session_quality` and
+`capacity_eviction`. The warning links to **Settings → Diagnostics**. These
+are recorder and storage indicators, not proof of missing data in the selected
+range. Traffic uses decimal KB, MB and GB; memory and file sizes use KiB,
+MiB and GiB.
+
 Use the returned `until` and `utc_offset_minutes` for subsequent pages and
 exports. The export endpoints return CSV in the JSON field `csv`.
 If the users overview returns a `snapshot`, pass it with the same filters,
@@ -467,6 +479,11 @@ This opens the dashboard dialog. Choose a profile if several are active.
 The panel checks sessions and reconnect support again before submitting.
 **Disable account** is separate: it ends all sessions and blocks even manual
 sign-in until an administrator enables the account again.
+
+Both entry points check every session for that account and profile, including
+other pages. The dialog warns if only some clients support reconnect control.
+If sessions or capabilities change at confirmation, reopen the dialog to
+review the current selection.
 
 Each row of the live-client table carries two operations; both go to the data plane over
 the control socket and take effect immediately.
@@ -714,6 +731,8 @@ Filesystem failures opening/checking locks and tar extraction failures return
 HTTP 500; actual external FileLock contention timeout returns HTTP 409. Structurally
 invalid uploads still return HTTP 400. Pre-publication failure reports
 `publication_started: false` and `rollback_snapshot: null`.
+The panel displays the reason for such an explicit refusal. If the response is
+lost or incomplete, check the current state before retrying.
 If storage becomes read-only after extraction, staging cannot be removed either:
 a private `.restore-staging-*` directory remains with modes 0700/0600. Once storage
 is writable and restore has finished, inspect and remove that temporary directory.

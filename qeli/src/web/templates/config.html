@@ -90,10 +90,14 @@
         <div class="max-w-xl">
           <label for="config-server-firewall" class="field-label">Firewall mode</label>
           <select id="config-server-firewall" class="inp dui-select dui-select-sm" x-model="cfg.firewall" @change="markDirty()"
-            aria-describedby="config-server-firewall-help config-server-firewall-restart">
-            <option value="managed">managed — Qeli (default)</option>
-            <option value="external">external — host or router</option>
+            aria-describedby="config-server-firewall-detail config-server-firewall-help config-server-firewall-restart">
+            <option value="managed" data-i18n-skip>managed</option>
+            <option value="external" data-i18n-skip>external</option>
           </select>
+          <p class="field-desc mt-2" id="config-server-firewall-detail">
+            <span x-show="cfg.firewall === 'managed'">managed — Qeli (default)</span>
+            <span x-show="cfg.firewall === 'external'">external — host or router</span>
+          </p>
           <p id="config-server-firewall-help" class="field-desc mt-2">Applies to all profiles. In external mode, configure firewall, NAT and forwarding outside Qeli.</p>
           <p id="config-server-firewall-restart" class="field-desc">Changing this mode requires a full restart of Qeli, not just of the VPN worker.</p>
         </div>
@@ -458,24 +462,38 @@
           <div>
             <label for="config-logging-level" class="field-label">Log level</label>
             <p class="field-desc">Minimum severity level to record</p>
-            <select id="config-logging-level" class="inp dui-select dui-select-sm" x-model="cfg.logging.level" @change="markDirty()">
-              <option value="error">error — only errors</option>
-              <option value="warn">warn — errors and warnings</option>
-              <option value="info">info — standard (recommended)</option>
-              <option value="debug">debug — verbose</option>
-              <option value="trace">trace — very verbose</option>
+            <select aria-describedby="config-logging-level-detail" id="config-logging-level" class="inp dui-select dui-select-sm" x-model="cfg.logging.level" @change="markDirty()">
+              <option value="error" data-i18n-skip>error</option>
+              <option value="warn" data-i18n-skip>warn</option>
+              <option value="info" data-i18n-skip>info</option>
+              <option value="debug" data-i18n-skip>debug</option>
+              <option value="trace" data-i18n-skip>trace</option>
             </select>
+            <p class="field-desc mt-2" id="config-logging-level-detail">
+              <span x-show="cfg.logging.level === 'error'">error — only errors</span>
+              <span x-show="cfg.logging.level === 'warn'">warn — errors and warnings</span>
+              <span x-show="cfg.logging.level === 'info'">info — standard (recommended)</span>
+              <span x-show="cfg.logging.level === 'debug'">debug — verbose</span>
+              <span x-show="cfg.logging.level === 'trace'">trace — very verbose</span>
+            </p>
           </div>
           <div>
             <label for="config-logging-time-format" class="field-label">Log timestamp</label>
             <p class="field-desc">Shape of the timestamp in front of each line</p>
-            <select id="config-logging-time-format" class="inp dui-select dui-select-sm" x-model="cfg.logging.time_format" @change="markDirty()">
-              <option value="datetime">datetime — 2026-07-18 18:10:03.259 (local)</option>
-              <option value="rfc3339">rfc3339 — 2026-07-18T18:10:03.259Z (UTC)</option>
-              <option value="time">time — 18:10:03.259 (no date)</option>
-              <option value="epoch">epoch — 1782000603.259 (unix)</option>
-              <option value="none">none — journald/syslog stamps it already</option>
+            <select aria-describedby="config-logging-time-format-detail" id="config-logging-time-format" class="inp dui-select dui-select-sm" x-model="cfg.logging.time_format" @change="markDirty()">
+              <option value="datetime" data-i18n-skip>datetime</option>
+              <option value="rfc3339" data-i18n-skip>rfc3339</option>
+              <option value="time" data-i18n-skip>time</option>
+              <option value="epoch" data-i18n-skip>epoch</option>
+              <option value="none" data-i18n-skip>none</option>
             </select>
+            <p class="field-desc mt-2" id="config-logging-time-format-detail">
+              <span x-show="cfg.logging.time_format === 'datetime'">datetime — 2026-07-18 18:10:03.259 (local)</span>
+              <span x-show="cfg.logging.time_format === 'rfc3339'">rfc3339 — 2026-07-18T18:10:03.259Z (UTC)</span>
+              <span x-show="cfg.logging.time_format === 'time'">time — 18:10:03.259 (no date)</span>
+              <span x-show="cfg.logging.time_format === 'epoch'">epoch — 1782000603.259 (unix)</span>
+              <span x-show="cfg.logging.time_format === 'none'">none — journald/syslog stamps it already</span>
+            </p>
           </div>
           <div>
             <label for="config-logging-format" class="field-label">Log format</label>

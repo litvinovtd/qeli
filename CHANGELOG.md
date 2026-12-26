@@ -109,6 +109,15 @@
 
 #### Веб-панель, API и история статистики
 
+- **Панель:** общий диалог повторно проверяет все сессии пользователя в профиле.
+  Унифицированы единицы объёма, сортировка, пагинация, прямые пары и подсказки
+  графиков. Исправлены пересечения заголовков, ширина отчётов и подписи полей.
+  Отказ до начала восстановления теперь отличается от потери ответа.
+- **Статистика:** экспорт CSV ждёт применения поиска (до 256 символов Unicode).
+  Календарь учитывает профиль. Устранены повторные подписи периодов, исправлены
+  подсказки направлений и граница страниц сессий. API профилей сообщает о
+  состоянии записи и очистке по лимиту. Учёт и квоты не изменены.
+
 - **Сессии:** серверная фильтрация по профилю и длительности, сортировка,
   количество и суммарная длительность за период без загрузки всей истории.
   Личный отчёт восстанавливается после ошибки списка пользователей. Исправлены
@@ -449,6 +458,15 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **Panel:** both disconnect entry points recheck all sessions for the account
+  and profile. Shared byte units, sorting, paging, peer loading and chart
+  tooltips. Fixed overlapping headers, report widths and field labels.
+  Restore now distinguishes an explicit pre-publication refusal from a lost reply.
+- **Statistics:** CSV waits for the current search (256 Unicode code points).
+  Profile-scoped month selection, distinct calendar ticks, series-aware tooltips
+  and bounded session paging. The profile API exposes recording quality and
+  capacity eviction. Traffic accounting and quotas are unchanged.
 
 - **Sessions:** server-side profile and duration filters, sorting, counts and
   duration totals without downloading all history. Personal links recover after

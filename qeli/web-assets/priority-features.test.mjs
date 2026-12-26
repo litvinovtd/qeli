@@ -44,6 +44,72 @@ test('statistics only shows recording warnings, not a success badge',()=>{
   assert.doesNotMatch(read('statistics')+layout,/Recording enabled/);
   assert.match(read('statistics'),/x-show="historyData && !historyRecording"/);
 });
+test('traffic and binary sizes use separate units with the same locale',()=>{
+  const {c}=fixture();
+  for(const [lang,expected] of [['ru','1,07 GB'],['en','1.07 GB']]){
+    c.window.qeliLang=()=>lang;
+    assert.equal(c.qeliBytes(2**30),expected);
+    assert.equal(c.qeliBytes(2**30,true),'1 GiB');
+    assert.equal(c.qeliBytes(1000),'1 KB');
+    assert.equal(c.qeliBytes(1024,true),'1 KiB');
+    assert.equal(c.qeliBytes(null),'—');
+  }
+});
+test('pending, overly long and cleared searches cannot export stale rows',async()=>{
+  const requests=[],{c}=fixture({apiFetch:async url=>{requests.push(url);return {ok:false};}});
+  const m=reactive(model('statistics','statisticsPage',c));
+  m.statsData={since:10,until:20};m.statsAppliedQuery='search=old';
+  for(const char of ['x','я','😀']){
+    m.statsSearch=char.repeat(256);assert(!m.statsSearchTooLong);
+    m.statsSearchChanged();assert(m.statsQueryPending);
+    await m.exportUserStatistics();
+    m.statsSearch+=char;m.statsSearchChanged();assert(m.statsSearchTooLong);
+    await m.loadUserStatistics();
+  }
+  m.statsSearch='';m.statsSearchChanged();await m.exportUserStatistics();
+  assert(m.statsQueryPending);assert.deepEqual(requests,[]);
+  clearTimeout(m.statsSearchTimer);m.statsAppliedQuery='search=';assert(!m.statsQueryPending);
+});
+test('monthly profile calendar is scoped even when no month has data',async()=>{
+  const calls=[],{c}=fixture({apiFetch:async url=>{
+    calls.push(new URL(url,'https://fixture.test').searchParams);
+    return {ok:true,server_time:1798000000,utc_offset_minutes:0,profiles:['udp','tcp'],
+      report:{mode:'periods',bucket:'month'},rows:[],pages:1};
+  }});
+  const m=reactive(model('statistics','statisticsPage',c));
+  m.reportTab='profiles';m.statsPeriod='month';m.statsMonth='2026-11';m.profileFilter='udp';
+  await m.profileChanged();
+  assert.equal(calls[0].get('profile'),'udp');assert.equal(m.statsMonth,'');
+  assert.deepEqual(Array.from(m.profileNames),['tcp','udp']);
+  m.profileFilter='';await m.profileChanged();assert(!calls[1].has('profile'));
+});
+test('last reachable session page shows real count without requesting invalid offsets',async()=>{
+  const {c}=fixture(),m=reactive(model('statistics','statisticsPage',c));
+  m.historyOpen=true;m.historyTab='sessions';m.historyOffset=100000;
+  m.historyData={matching_count:110000,sessions:[{}],capacity_eviction:{last_eviction:123},
+    session_quality:{dropped_sessions:1}};
+  assert(m.statsCapacityEvicted&&m.statsSessionWarning);
+  assert(m.historyMoreRecords&&!m.historyHasMore);
+  assert.equal(m.tablePager('history').pages,2001);
+  assert.match(m.historyPageRange,/100001.*110000/);
+  m.loadUserHistory=()=>assert.fail('requested invalid offset');
+  await m.historyPage(1);
+  m.historyOpen=false;assert(!m.statsCapacityEvicted&&!m.statsSessionWarning);
+});
+test('calendar ticks are distinct, chart labels and tooltips reflect the selected series',()=>{
+  const {c}=fixture(),m=reactive(model('statistics','statisticsPage',c));
+  const since=Date.UTC(2025,9,1)/1000,next=Date.UTC(2025,10,1)/1000;
+  m.statsData={since,until:Date.UTC(2025,11,1)/1000-1,chart:{bucket:'month',
+    points:[since,next].map(t=>({t,down_bytes:700000,up_bytes:300000}))}};
+  assert.equal(m.chartTimes.length,2);
+  assert.equal(new Set(m.chartTimes.map(t=>t.label)).size,2);
+  for(const [series,value] of [['total','1 MB'],['down','700 KB'],['up','300 KB']]){
+    m.statsSeries=series;
+    const bar=m.statsChart.bars[0];m.inspectStatsBar(bar);
+    assert.equal(m.chartHoverView.rows.length,1);assert.equal(m.chartHoverView.rows[0].value,value);
+    assert(bar.title.includes(value));
+  }
+});
 test('calendar lists only observed months for the current scope and report timezone',async()=>{
   const zone=345, stamp=(month)=>Date.UTC(2026,month-1,1)/1000-zone*60, calls=[];
   const data={ok:true,server_time:stamp(12)+100,utc_offset_minutes:zone,configured_utc_offset_minutes:zone,report:{mode:'periods',bucket:'month'},pages:1,

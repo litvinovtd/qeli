@@ -200,8 +200,8 @@ function logsPage() {
     },
     get operationRangeLabel() {
       const total = this.filteredOperations.length;
-      const from = total ? (this.safeOperationPage - 1) * this.operationPageSize + 1 : 0;
-      return this.operationPageCount === 1 ? qeliTf('Actions: {}', total) : qeliTf('Showing {}–{} of {} actions', from, Math.min(this.safeOperationPage * this.operationPageSize, total), total);
+      return this.operationPageCount === 1 ? qeliTf('Actions: {}', total) :
+        qeliRange('Showing {}–{} of {} actions',(this.safeOperationPage-1)*this.operationPageSize,this.pagedOperations.length,total);
     },
     tablePager() {
       return {page:this.safeOperationPage, pages:this.operationPageCount, move:direction=>this.setOperationPage(this.safeOperationPage+direction)};

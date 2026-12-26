@@ -20,8 +20,9 @@
             </template>
           </select>
         </label>
-        <p class="qeli-caption" x-show="kickModal.profile">All sessions of this user on the selected profile will end. The account stays active.</p>
-        <fieldset x-show="kickModal.supported === true" :disabled="kickModal.saving" :aria-label="qeliT('Reconnection')">
+        <p class="qeli-caption" x-show="kickModal.count" x-text="qeliTf('Sessions: {}',kickModal.count)"></p>
+        <p class="qeli-caption" x-show="kickModal.count">All sessions of this user on the selected profile will end. The account stays active.</p>
+        <fieldset x-show="kickModal.count && kickModal.supported === true" :disabled="kickModal.saving" :aria-label="qeliT('Reconnection')">
           <label>
             <input type="radio" class="dui-radio" name="kick-mode" value="allow" x-model="kickModal.mode">
             <span><strong>End session</strong><span class="field-desc">The client can reconnect automatically if enabled in its settings.</span></span>
@@ -31,8 +32,8 @@
             <span><strong>Disconnect without automatic reconnect</strong><span class="field-desc">Start the connection manually on the device to reconnect.</span></span>
           </label>
         </fieldset>
-        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.supported == null">This server does not offer a choice. The client may need to be started manually.</p>
-        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.supported === false">This client does not support reconnect control. It may reconnect after the session ends.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.count && kickModal.supported == null">This server does not offer a choice. The client may need to be started manually.</p>
+        <p class="qeli-caption qeli-tone-warning" x-show="kickModal.count && kickModal.supported === false">This client does not support reconnect control. It may reconnect after the session ends.</p>
         <p class="qeli-caption qeli-tone-warning" x-show="kickModal.mixed">Some sessions do not support reconnect control and may reconnect.</p>
         <p class="qeli-caption qeli-tone-warning" x-show="!kickModal.loading && !kickModal.saving && !canConfirmKick" role="status">Session data changed or is unavailable. Close this dialog and check the connections again.</p>
       </div>

@@ -226,7 +226,6 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 /* ── buttons ── */
 .btn{ white-space:nowrap; }
 .btn:disabled{ opacity:.5; cursor:not-allowed; }
-.btn-primary{ background:linear-gradient(110deg,#2268c2,#1754ad); color:#fff; box-shadow:var(--glow-blue); }
 .btn-primary:hover:not(:disabled){ box-shadow:0 0 46px -6px rgba(74,158,255,.7); }
 .btn-success{ background:rgba(0,230,118,.12); border-color:rgba(0,230,118,.32); color:var(--green-2); }
 .btn-success:hover:not(:disabled){ background:rgba(0,230,118,.2); }
@@ -237,9 +236,7 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .btn-warn:hover:not(:disabled){ background:rgba(255,176,32,.2); }
 .btn-ghost{ background:rgba(255,255,255,.03); color:var(--txt-mut); border:1px solid var(--line); }
 .btn-ghost:hover:not(:disabled){ background:rgba(255,255,255,.07); color:var(--txt); border-color:rgba(120,150,210,.3); }
-.btn-sm{ padding:5px 11px; font-size:.75rem; border-radius:8px; }
 .btn.btn-copy{ flex:none; justify-content:center; width:2rem; height:2rem; padding:0; }
-.btn.btn-copy-field{ width:2.5rem; height:auto; align-self:stretch; }
 .btn-copy::before{
   content:"";
   width:1rem;
@@ -257,7 +254,6 @@ code,pre,.mono,.font-mono{ font-family:'JetBrains Mono',ui-monospace,Menlo,monos
 .panel-toolbar .btn-sm{ min-height:2rem; }
 /* Shared table filters, including the row-count selector. */
 .qeli-table-controls{ min-width:0; max-width:100%; gap:.4rem; }
-.qeli-table-controls :is(.inp,.btn){ height:var(--qeli-field-compact-height); min-height:var(--qeli-field-compact-height); padding-block:0; }
 .qeli-table-controls select{ max-width:100%; min-width:0; }
 .qeli-table-controls .panel-search{ width:14rem; max-width:100%; min-width:0; flex:0 1 14rem; }
 .qeli-table-controls .qeli-table-controls{ flex:1 1 22rem; }

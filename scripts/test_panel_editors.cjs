@@ -30,7 +30,7 @@ function component(file, factory, overrides = {}) {
   const context = {
     clearInterval() {}, clearTimeout() {}, setTimeout() { return 0; },
     console, URL, URLSearchParams, AbortSignal, AbortController, document: { readyState: 'loading', hidden: false, addEventListener() {}, removeEventListener() {}, getElementById() { return null; } }, window: {},
-    qeliT: s => s, qeliTf: s => s, qeliConfirm: async () => true,
+    qeliT: s => s, qeliTf: (s,...args) => s.replace(/\{\}/g,()=>args.shift()), qeliConfirm: async () => true,
     apiFetch: async () => ({ ok: true }), fetch: async () => ({ json: async () => ({ ok: false }) }),
     ...overrides,
   };
@@ -272,7 +272,7 @@ async function main() {
   });
   await check('user editor uses the shared segmented tabs and keeps drafts when switching', () => {
     const {model,html} = component('users.html','usersPage');
-    assert.match(html, /class="transport-detail-nav shrink-0">\s*<div class="segmented\b[^"]*" role="group"/);
+    assert.match(html, /class="settings-nav shrink-0">\s*<div class="segmented\b[^"]*" role="group"/);
     for (const [view, label] of [['general','General'],['reservations','IP reservations'],['networks','Networks and routes'],['restrictions','Restrictions']]) {
       assert.match(html, new RegExp('aria-controls="user-editor-' + view + '"[\\s\\S]*?@click="setUserEditorView\\(\\x27' + view + '\\x27\\)">' + label));
     }
@@ -838,17 +838,17 @@ async function main() {
     const pager = html.indexOf('aria-label="Direct peer pages"');
     assert(pager > html.indexOf('pair in peers.pairs'), 'direct peer navigation follows the list');
     await model.selectPeers();
-    assert.equal(model.peerPageRange(), '1–24 / 50');
+    assert.equal(model.peerPageRange(), 'Showing 1–24 of 50 pairs');
     await model.peerPage(1);
-    assert.equal(model.peerPageRange(), '25–48 / 50');
+    assert.equal(model.peerPageRange(), 'Showing 25–48 of 50 pairs');
     await model.peerPage(1);
-    assert.equal(model.peerPageRange(), '49–50 / 50');
+    assert.equal(model.peerPageRange(), 'Showing 49–50 of 50 pairs');
     assert.deepEqual(model.peers.pairs.map(pair => pair.id), [48, 49]);
     await model.peerPage(1);
     assert.equal(calls, 3);
     model.peerPath = 'udp';
     await model.filterPeers();
-    assert.equal(model.peerPageRange(), '1–2 / 2');
+    assert.equal(model.peerPageRange(), 'Showing 1–2 of 2 pairs');
   });
   await check('direct cipher editing sends every supported value and preserves it when routing is disabled', async () => {
     const submitted = [];
@@ -1194,7 +1194,8 @@ async function main() {
       assert.equal(model.filteredUsers[0].username,'alpha',key);assert.equal(model.sortState(key),'ascending');
       model.sortBy(key);assert.equal(model.filteredUsers[0].username,'zeta',key);assert.equal(model.sortState(key),'descending');
       assert(html.includes(':aria-sort="sortState(\''+key+'\')"'));assert(html.includes('@click="sortBy(\''+key+'\')"'));
-      assert(html.includes('value="'+key+'_asc"'));assert(html.includes('value="'+key+'_desc"'));
+      assert(html.includes('x-for="option in userSortOptions"'));
+      for(const direction of ['asc','desc'])assert(model.userSortOptions.some(o=>o.value===key+'_'+direction&&o.label));
     }
     assert.deepEqual([...model.selected],['zeta']);
     const mode=model.sortMode;model.sortBy('__proto__');assert.equal(model.sortMode,mode);
@@ -1239,6 +1240,17 @@ async function main() {
     context.fetch = async (_url, options) => { request = options; return {ok:true, text:async () => '{"ok":true}'}; };
     await context.apiFetch('api/users', {method:'POST'}); assert(request.signal); assert.equal(timers.size, 0);
     const signal = new AbortController().signal; await context.apiFetch('api/status', {signal}); assert.equal(request.signal, signal); assert.equal(timers.size, 0);
+    for(const [payload,unknown] of [
+      [{ok:false,publication_started:false,error:'not enough space'},false],
+      [{ok:false,error:'generic'},true],
+      [{ok:false,publication_started:true,error:'partial'},true],
+      [{ok:false,publication_started:false,error:'conflict',rollback_snapshot:'snap'},true],
+    ]){
+      context.fetch=async()=>({ok:false,status:500,text:async()=>JSON.stringify(payload)});
+      const result=await context.apiFetch('api/restore?statistics=1',{method:'POST'});
+      assert.equal(!!result.confirmation_unknown,unknown);assert.equal(result.error,payload.error);
+      assert((await context.apiFetch('api/users',{method:'POST'})).confirmation_unknown);
+    }
     for(const text of ['null','[]','{}','{"ok":"true"}']){
       context.fetch=async()=>({ok:true,status:200,text:async()=>text});
       assert.equal((await context.apiFetch('api/status')).ok,false);
@@ -1370,7 +1382,7 @@ async function main() {
     const select = global.match(/<select id="config-server-firewall"[\s\S]*?<\/select>/)[0];
     assert.match(select, /x-model="cfg.firewall" @change="markDirty\(\)"/);
     assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['managed','external']);
-    assert.match(select, /aria-describedby="config-server-firewall-help config-server-firewall-restart"/);
+    assert.match(select, /aria-describedby="config-server-firewall-detail config-server-firewall-help config-server-firewall-restart"/);
     assert.match(global, /requires a full restart of Qeli, not just of the VPN worker/);
     assert.match(html, /x-show="loaded && needsFullRestart"[^>]+role="status"/);
 
@@ -2155,7 +2167,7 @@ async function main() {
     const {model}=component('dashboard.html','dashboard',{apiFetch:url=>new Promise(resolve=>requests.push({url,resolve}))});
     model.statusFresh=true;model.statusAt=Date.now();model.healthAt=Date.now();model.workerOk=true;model.healthWorkerOk=true;model.healthLoaded=true;model.healthRecent=true;
     model.healthProfiles=['one','two'].map(name=>({name,status:'active',runtime_available:true,routing:{peer_direct:true}}));
-    const response=(offset=0)=>({ok:true,status:{offset,total:3,page_size:2,pairs:[{id:'p',endpoints:[{user:'a',report:{path:'udp'}},{user:'b',report:{path:'tcp',stale:true}}],status:'authorized'}]}});
+    const response=(offset=0)=>({ok:true,status:{offset,total:3,page_size:2,paused:[],pairs:[{id:'p',endpoints:[{user:'a',report:{path:'udp'}},{user:'b',report:{path:'tcp',stale:true}}],status:'authorized'}]}});
     const start=model.selectConnections('peers');
     assert(requests[0].url.includes('profile=one'));
     model.peerProfile='two';model.peerPath='udp';model.peerSearch='bob';
@@ -3055,32 +3067,41 @@ async function main() {
   await check('dashboard prevents duplicate kicks for the same account and profile while pending',async()=>{
     const writes=[];let resolve;
     const {model}=component('dashboard.html','dashboard',{apiFetch:(url,opts)=>{
+      if(url==='api/clients?search=fixture')return {ok:true,clients:model.clients};
       assert.equal(url,'api/clients/fixture/kick');
       assert.equal(opts.method,'POST');writes.push(JSON.parse(opts.body));return new Promise(r=>resolve=r);
     }});
     model.statusFresh=model.inboundFresh=true;model.statusAt=model.inboundAt=Date.now();
     const row={username:'fixture',profile:'p',kick_reconnect_supported:true};
     model.clients=[row];
-    model.kick(row);
+    await model.kick(row);
     assert.equal(model.kickModal.mode,'allow');
     assert.equal(writes.length,0);
-    const first=model.confirmKick();
+    const first=model.confirmKick();await new Promise(r=>setImmediate(r));
     assert.deepEqual(writes,[{profile:'p',reconnect_allowed:true}]);assert(!model.canKick(row));
     model.closeKick();assert(model.kickModal.show);
     await model.confirmKick();assert.equal(writes.length,1);
     resolve({ok:false,error:'fixture'});await first;assert(model.canKick(row));
-    model.kick(row);model.kickModal.mode='stop';
-    const second=model.confirmKick();
+    await model.kick(row);model.kickModal.mode='stop';
+    const second=model.confirmKick();await new Promise(r=>setImmediate(r));
     assert.deepEqual(writes[1],{profile:'p',reconnect_allowed:false});
     resolve({ok:false,error:'fixture'});await second;
-    model.kick(row);assert.equal(model.kickModal.mode,'allow');
+    await model.kick(row);assert.equal(model.kickModal.mode,'allow');
     model.clients=[];await model.confirmKick();assert.equal(writes.length,2);
+    model.closeKick();
+    const legacyRow={...row,session_id:1,kick_reconnect_supported:false};
+    model.clients=[legacyRow,{...row,session_id:2}];
+    await model.kick(legacyRow);
+    assert.equal(model.kickModal.count,2);assert(model.kickModal.mixed);
+    assert.equal(model.kickModal.mode,'allow');
+    model.clients=[legacyRow,{...row,session_id:3}];
+    await model.confirmKick();assert.equal(writes.length,2);assert(!model.canConfirmKick);
     model.closeKick();
     for (const supported of [undefined,false]) {
       const old={...row,kick_reconnect_supported:supported};
-      model.clients=[old];model.kick(old);
+      model.clients=[old];await model.kick(old);
       assert.equal(model.kickModal.mode,'stop');
-      const legacy=model.confirmKick();
+      const legacy=model.confirmKick();await new Promise(r=>setImmediate(r));
       assert.deepEqual(writes.at(-1),{profile:'p'});
       resolve({ok:false,error:'fixture'});await legacy;
     }
@@ -3223,7 +3244,7 @@ async function main() {
   });
   await check('peer diagnostics run only while the matching view is visible and supported', async () => {
     let reads=0;
-    const {model}=component('transport.html','transportHealthPage',{apiFetch:async()=>{reads++;return {ok:true,status:{pairs:[],paused:[]}};}});
+    const {model}=component('transport.html','transportHealthPage',{apiFetch:async()=>{reads++;return {ok:true,status:{offset:0,total:0,page_size:50,pairs:[],paused:[]}};}});
     model.workerOk=true;model.selectedName='a';model.detailView='configuration';
     await model.refreshPeers(true);assert.equal(reads,0);
     model.peerSupported=false;await model.selectPeers();assert.equal(reads,0);

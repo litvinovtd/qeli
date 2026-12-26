@@ -1,6 +1,9 @@
 //! Read-only completed-session reports. Only current account incarnations
 //! participate; aggregate and page in SQLite, never on the packet path.
-use super::{open_report_reader, report, CalendarZone, OverviewQuery, Statistics};
+use super::{
+    capacity_status, open_report_reader, report, session_quality, CalendarZone, OverviewQuery,
+    Statistics,
+};
 use anyhow::{Context, Result};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -68,7 +71,10 @@ impl Statistics {
             "sessions" => ("profile, a.username AS username, started, ended AS t, down, up, 1 AS completed, ended-started AS duration, s.session_id AS sid, s.account_key AS account".to_string(), ""),
             _ => anyhow::bail!("Invalid profile mode"),
         };
-        let mut result = json!({"ok":true,"since":range.since,"until":range.until,"server_time":now,
+        let capacity = capacity_status(inner.connection.as_ref())?;
+        let quality = session_quality(&inner, now)?;
+        let mut result = json!({"ok":true,"capacity_eviction":capacity,"session_quality":quality,
+            "since":range.since,"until":range.until,"server_time":now,
             "utc_offset_minutes":zone.0,"configured_utc_offset_minutes":configured,
             "recording":inner.settings.enabled,"storage_error":inner.error,"database_exists":inner.connection.is_some(),
             "summary":{"accounts":accounts.len(),"profiles":0,"down_bytes":0,"up_bytes":0,"completed_sessions":0,"duration_secs":0},
@@ -242,6 +248,8 @@ mod tests {
                 .unwrap()
         };
         let result = report("sessions", "-branch", false);
+        assert!(result["session_quality"]["worker_current"].is_boolean());
+        assert_eq!(result["capacity_eviction"]["deleted_rows"], 0);
         assert_eq!(result["matching_count"], 5101);
         assert_eq!(result["rows"].as_array().unwrap().len(), 50);
         assert_eq!(result["summary"]["down_bytes"], 5101 * 12);
