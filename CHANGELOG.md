@@ -109,6 +109,16 @@
 
 #### Веб-панель, API и история статистики
 
+- **Сессии:** серверная фильтрация по профилю и длительности, сортировка,
+  количество и суммарная длительность за период без загрузки всей истории.
+  Личный отчёт восстанавливается после ошибки списка пользователей. Исправлены
+  смена часового пояса, обновление истёкшего среза и повторная выгрузка CSV.
+- **Восстановление:** проверка целевого хранилища SQLite до публикации, защита
+  черновика и корректный выбор базы при задержке ответа и первом включении записи.
+- **Панель:** исправлено редактирование вероятности полного размера в Alpine CSP,
+  добавлен возврат к адаптивному значению UDP. Исправлены фокус мобильного меню,
+  интервал обновления журнала, оформление выбора режима отключения и перевод.
+
 - **Пользователи:** для пользователей в сети меню «Завершить сессии» открывает
   общий с главной страницей диалог выбора профиля и режима переподключения.
   «Отключить учётную запись» отдельно запрещает вход до повторного включения.
@@ -439,6 +449,15 @@
   text is retained in the catalogue and the global allow list is unchanged.
 
 #### Web panel, API and statistics history
+
+- **Sessions:** server-side profile and duration filters, sorting, counts and
+  duration totals without downloading all history. Personal links recover after
+  directory errors. Fixed timezone changes, snapshot renewal and CSV retry.
+- **Restore:** check the SQLite destination before publication, protect settings
+  drafts and update database options after slow reads and first-time recording.
+- **Panel:** fixed full-size probability editing under Alpine CSP, added an
+  adaptive UDP reset, corrected mobile drawer focus, log polling interval,
+  disconnect radio styling and Russian copy.
 
 - **Users:** the End sessions action for online users opens the dashboard's
   profile and reconnect dialog. Disable account separately blocks sign-in

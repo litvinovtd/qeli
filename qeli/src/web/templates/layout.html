@@ -652,7 +652,8 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
 <body class="flex h-screen overflow-hidden" x-data="app" @notify.window="notify($event.detail.msg, $event.detail.type, $event.detail.timeout)"
   @qeli-confirm.window="onConfirmRequest($event.detail)"
   @focusin.window="[confirmFocusIn($event), rehomeToast()]"
-      @keydown.escape.window="sidebarOpen = false"
+      @keydown.escape.window="closeSidebar()"
+      @resize.window="syncSidebar()"
       @qeli-polling-change.window="pollingChanged($event.detail.paused)"
       @qeli-language-change.window="refreshTitle()"
       @qeli-dashboard-status.window="acceptDashboardStatus($event.detail)"
@@ -667,12 +668,12 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
 
 <!-- Dimmed backdrop behind the mobile drawer. Below md the sidebar overlays the
      content instead of taking 224px of a 375px-wide screen. -->
-<div x-cloak x-show="sidebarOpen" @click="sidebarOpen = false"
+<div x-cloak x-show="sidebarOpen" @click="closeSidebar()"
      class="fixed inset-0 z-20 md:hidden" style="background:rgba(4,7,14,.6)"></div>
 
 <!-- Sidebar — a fixed off-canvas drawer below md, a normal static column at md+. -->
 <aside id="panel-sidebar" class="panel-sidebar w-56 flex flex-col flex-shrink-0 fixed inset-y-0 left-0 z-30 transition-transform duration-200 md:static md:z-10"
-       :class="{ 'panel-sidebar-open': sidebarOpen }"
+       :class="{ 'panel-sidebar-open': sidebarOpen }" x-ref="sidebar" :inert="mobileSidebar && !sidebarOpen"
        style="background:var(--chrome-bg);backdrop-filter:blur(12px);border-right:1px solid var(--line)">
   <!-- Brand band — exactly one topbar tall so its bottom border lines up with
        the content topbar's divider. -->
@@ -797,13 +798,13 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
 
 <!-- Main -->
 
-<div class="flex-1 flex flex-col overflow-hidden relative z-10">
+<div class="flex-1 flex flex-col overflow-hidden relative z-10" :inert="sidebarOpen">
   <!-- Topbar — same height as the sidebar brand band (their dividers align). -->
   <header class="panel-topbar flex items-center justify-between px-4 md:px-6 flex-shrink-0 gap-3" style="height:var(--topbar-h);background:var(--chrome-bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)">
     <div class="panel-topbar-title flex items-center gap-3 min-w-0">
       <!-- Drawer toggle — the only way to reach the nav below md, where the sidebar is off-canvas. -->
       <button type="button" class="panel-nav-toggle md:hidden flex-shrink-0 p-1 -ml-1 rounded-lg hover:bg-white/5 dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" aria-controls="panel-sidebar"
-              style="color:var(--txt-mut)" @click="sidebarOpen = !sidebarOpen"
+              style="color:var(--txt-mut)" x-ref="drawerToggle" @click="openSidebar()"
               :aria-expanded="sidebarOpen ? 'true' : 'false'" aria-label="Toggle navigation">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
       </button>
@@ -992,20 +993,26 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
         </div>
       </div>
       <div x-show="settingsTab === 'backup'" class="settings-pane">
+        <p x-show="statisticsLoading || statisticsSaving" class="settings-feedback qeli-muted" role="status">Loading…</p>
+        <div x-show="!statisticsLoading && !statisticsLoaded" class="settings-backup-row">
+          <span class="settings-feedback qeli-tone-critical" role="alert" x-text="qeliT(statisticsError)"></span>
+          <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="reloadStatisticsSettings()">Retry</button>
+        </div>
+        <p x-show="statisticsDirty()" class="settings-note qeli-tone-warning">Save or discard statistics changes before restoring.</p>
         <div class="settings-backup-row">
           <div>
             <h4>Create backup</h4>
             <p class="settings-note">Download a configuration archive from this server.</p>
             <label x-show="backupDatabaseExists" class="settings-note flex items-center gap-2">
-              <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="includeBackupStatistics" :disabled="backupBusy || restoreBusy">
+              <input type="checkbox" class="dui-checkbox dui-checkbox-xs" x-model="includeBackupStatistics" :disabled="backupUnavailable()">
               <span>Include statistics database</span>
             </label>
           </div>
-          <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" :disabled="backupBusy || restoreBusy" @click="downloadBackup()">Download archive</button>
+          <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" :disabled="backupUnavailable()" @click="downloadBackup()">Download archive</button>
         </div>
         <div class="settings-backup-row">
           <div><h4>Restore configuration</h4><p class="settings-note">Select a previously saved archive and review the restore options.</p></div>
-          <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" :disabled="restoreBusy || backupBusy" @click="chooseRestore()">Restore</button>
+          <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" :disabled="backupUnavailable() || statisticsDirty()" @click="chooseRestore()">Restore</button>
         </div>
         <p class="settings-note settings-backup-note">Statistics are excluded by default. Archive limits: 16 MiB compressed, 64 MiB uncompressed.</p>
         <p x-show="backupBusy" class="settings-feedback qeli-muted" role="status">Preparing backup…</p>
@@ -1098,7 +1105,7 @@ async function apiFetch(url, {confirmWrite = false, timeoutMs, ...opts} = {}) {
     </div>
     <div class="qeli-dialog-footer">
       <button type="button" class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeSettings()" :disabled="statisticsSaving || historyRestoring !== null">Close</button>
-      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="settingsTab === 'statistics' && statisticsLoaded" :disabled="statisticsSaving || !statisticsValid || statisticsRevision===null" @click="saveStatistics()">Save</button>
+      <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" x-show="settingsTab === 'statistics' && statisticsLoaded" :disabled="backupUnavailable() || !statisticsValid || statisticsRevision===null" @click="saveStatistics()">Save</button>
     </div>
   </div>
 </dialog>
@@ -1201,8 +1208,12 @@ function panelBackupController(){return {
     restoreBusy:false, restoreIssue:qeliReadRestoreState(),
     backupBusy:false, backupMessage:'', backupError:false, backupController:null,
     backupDatabaseExists:false, includeBackupStatistics:false, backupStatisticsSupported:false,
+    backupUnavailable() {
+      return !!(this.destroyed || this.restoreBusy || this.backupBusy || this.statisticsLoading ||
+        this.statisticsSaving || this.statisticsLoaded === false || this.historyRestoring != null);
+    },
     chooseRestore() {
-      if (this.destroyed || this.restoreBusy || this.backupBusy || this.historyRestoring !== null) return;
+      if (this.backupUnavailable() || this.statisticsDirty()) return;
       if (this.restoreIssue) {
         this.$dispatch('notify', {msg:this.qeliT('Check and acknowledge the previous restore first.'),type:'warn'});
         return;
@@ -1224,7 +1235,7 @@ function panelBackupController(){return {
       return host ? name.replace(/^qeli-backup-/i, 'qeli-backup-' + host + '-') : name;
     },
     async downloadBackup() {
-      if (this.destroyed || this.backupBusy || this.restoreBusy) return;
+      if (this.backupUnavailable()) return;
       const controller = new AbortController();
       this.backupController = controller;
       this.backupBusy = true; this.backupError = false; this.backupMessage = '';
@@ -1282,7 +1293,7 @@ function panelBackupController(){return {
     // Restore /etc/qeli from an uploaded backup .tar.gz (server snapshots first).
     async restore(ev) {
       const file = ev.target.files[0];
-      if (!file || this.destroyed || this.restoreBusy || this.backupBusy || this.historyRestoring !== null) return;
+      if (!file || this.backupUnavailable() || this.statisticsDirty?.()) { ev.target.value=''; return; }
       if (this.restoreIssue) {
         this.$dispatch('notify', {msg:this.qeliT('Check and acknowledge the previous restore first.'),type:'warn'});
         ev.target.value = ''; return;
@@ -1643,8 +1654,13 @@ function app() {
       const s=this.statisticsStorage, mib=b=>Number.isFinite(b)?(b/1048576).toFixed(1):'—';
       return qeliTf('Database: {} / {} MiB · WAL: {} MiB',mib(s.database_bytes),s.max_mib,mib(s.wal_bytes));
     },
+    updateBackupOptions(r){
+      if(typeof r.backup_statistics_supported==='boolean')this.backupStatisticsSupported=r.backup_statistics_supported;
+      this.backupDatabaseExists=this.backupStatisticsSupported && r.database_exists===true;
+      if(!this.backupDatabaseExists)this.includeBackupStatistics=false;
+    },
     async openSettings(){
-      if(this.statisticsSaving || this.historyRestoring !== null)return;
+      if(this.restoreBusy || this.statisticsSaving || this.historyRestoring !== null)return;
       const sequence=++this.statisticsSequence;
       this.sidebarOpen=false;this.settingsOpen=true;
       this.includeBackupStatistics=false;this.backupDatabaseExists=false;this.backupStatisticsSupported=false;
@@ -1659,8 +1675,7 @@ function app() {
         this.statisticsZoneAvailable=qeliReportOffsetValid(r.settings.report_utc_offset_minutes);
         this.statisticsDraft={...this.statisticsDraft,max_mib:null,report_utc_offset_minutes:0,...r.settings};
         this.statisticsStorage={...r.storage,...r.capacity_eviction};
-        this.backupStatisticsSupported=r.backup_statistics_supported===true;
-        this.backupDatabaseExists=this.backupStatisticsSupported && r.database_exists===true;
+        this.updateBackupOptions(r);
         this.statisticsLoaded=true;this.statisticsBaseline=qeliStamp(this.statisticsDraft);
         this.statisticsRevision=Number.isSafeInteger(r.revision)&&r.revision>=0?r.revision:null;
         this.statisticsNeedsReload=this.statisticsRevision===null;
@@ -1683,14 +1698,14 @@ function app() {
       }
     },
     async saveStatistics(){
-      if(!this.statisticsLoaded||!this.statisticsValid||this.statisticsSaving||this.statisticsRevision===null)return;
+      if(this.backupUnavailable()||!this.statisticsValid||this.statisticsRevision===null)return;
       this.statisticsSaving=true;this.statisticsError='';this.statisticsSaved=false;
       try{
         const draft={...this.statisticsDraft,max_mib:this.statisticsDraft.max_mib===''?null:this.statisticsDraft.max_mib};
         if(!this.statisticsZoneAvailable)delete draft.report_utc_offset_minutes;
         const r=await apiFetch('api/statistics/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Qeli-Revision':String(this.statisticsRevision)},body:JSON.stringify(draft)});
         if(this.destroyed)return;
-        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.statisticsZoneAvailable=qeliReportOffsetValid(r.settings.report_utc_offset_minutes);this.statisticsDraft={max_mib:null,report_utc_offset_minutes:0,...r.settings};this.statisticsStorage={...this.statisticsStorage,...r.storage,...r.capacity_eviction};this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.statisticsError=r.error?'Statistics storage unavailable':'';this.$dispatch('qeli-statistics-change',{offset:this.statisticsDraft.report_utc_offset_minutes});this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
+        if(r.ok&&r.settings&&Number.isSafeInteger(r.revision)&&r.revision>=0){this.updateBackupOptions(r);this.statisticsZoneAvailable=qeliReportOffsetValid(r.settings.report_utc_offset_minutes);this.statisticsDraft={max_mib:null,report_utc_offset_minutes:0,...r.settings};this.statisticsStorage={...this.statisticsStorage,...r.storage,...r.capacity_eviction};this.statisticsRevision=r.revision;this.statisticsBaseline=qeliStamp(this.statisticsDraft);this.statisticsSaved=true;this.statisticsError=r.error?'Statistics storage unavailable':'';this.$dispatch('qeli-statistics-change',{offset:this.statisticsDraft.report_utc_offset_minutes});this.$dispatch('notify',{msg:'Statistics settings saved',type:'success'});}
         else{this.statisticsError=r.error||'Could not save statistics settings';if(r.kind==='statistics_revision_conflict'||r.kind==='statistics_revision_required'||r.confirmation_unknown||r.ok){this.statisticsRevision=null;this.statisticsNeedsReload=true;}}
       }catch{this.statisticsError='Statistics settings unavailable';this.statisticsRevision=null;this.statisticsNeedsReload=true;}
       finally{this.statisticsSaving=false;}
@@ -1700,6 +1715,22 @@ function app() {
     toastQueue: [], toastSequence: 0, toastOmitted: 0,
     confirmModal: { show: false, title: '', message: '', danger: false, label: 'Confirm', cancelLabel: 'Cancel', alternateLabel: '', _resolve: null },
     sidebarOpen: false,   // drawer state; only meaningful below the md breakpoint
+    mobileSidebar: typeof window.matchMedia==='function' && window.matchMedia('(max-width: 767.98px)').matches,
+    syncSidebar(){
+      this.mobileSidebar=window.matchMedia('(max-width: 767.98px)').matches;
+      if(!this.mobileSidebar)this.sidebarOpen=false;
+    },
+    openSidebar(){
+      this.sidebarOpen=true;
+      this.$nextTick(()=>{
+        if(this.sidebarOpen)this.$refs.sidebar.querySelector('a[aria-current="page"], nav a.active')?.focus();
+      });
+    },
+    closeSidebar(){
+      if(!this.sidebarOpen)return;
+      this.sidebarOpen=false;
+      this.$nextTick(()=>this.$refs.drawerToggle.focus());
+    },
     loggingOut: false,
     update: { show: false, tag: '', url: '', cmd: '' },
     installKind: 'other',

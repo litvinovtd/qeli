@@ -43,6 +43,15 @@ def decode_js_string(quote: str, body: str) -> str:
         return body.replace(r"\n", "\n").replace(r"\'", "'").replace(r'\"', '"')
 
 
+# Account for classes installed by the shared page-size component, not
+# arbitrary selects. The browser suite also verifies the mounted options.
+page_size_mount = re.search(
+    r"querySelectorAll\('select\.qeli-page-size:empty'\)\)\s*\{\s*"
+    r"select\.classList\.add\(([^)]+)\);[^}]*select\.append\(fragment\('qeli-page-options'\)\)",
+    (TEMPLATES / "layout.html").read_text(encoding="utf-8"),
+)
+page_size_classes = set(re.findall(r"'([\w-]+)'", page_size_mount[1])) if page_size_mount else set()
+
 i18n_text = I18N.read_text(encoding="utf-8")
 dictionary_entries = [decode_js_string(match.group(1), match.group(2)) for match in STRING_KEY.finditer(i18n_text)]
 dictionary = set(dictionary_entries)
@@ -102,6 +111,8 @@ class TemplateAudit(HTMLParser):
         if tag not in VOID_TAGS:
             self.element_stack.append((tag, data, self.line))
         classes = set((data.get("class") or "").split())
+        if tag == "select" and "qeli-page-size" in classes:
+            classes.update(page_size_classes)
         input_type = (data.get("type") or "text").lower()
 
         for name, value in attrs:
@@ -190,7 +201,7 @@ class TemplateAudit(HTMLParser):
                 {"toggle-wrap", "modal", "modal-bg"} & classes
                 or data.get("role") in {"button", "switch", "dialog"}
                 or data.get("@click.self")
-                or "sidebarOpen" in click
+                or (data.get("x-show") == "sidebarOpen" and click == "closeSidebar()")
             )
             if not allowed:
                 fail(self.path, self.line, "clickable div must be a shared toggle, modal, or keyboard-operable role")

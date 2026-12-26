@@ -2170,7 +2170,7 @@ async function main() {
     const {model,events}=component('layout.html','app');model.page='dashboard';model.$refs={restoreFile:{click(){clicked++;}}};
     model.setDashboardResources([{key:'cpu',value:'90%'}]);assert.equal(model.dashboardResources.length,1);
     model.dashboardSelect('cpu');assert.equal(model.dashboardChart,'cpu');assert.equal(events.at(-1)[0],'qeli-dashboard-chart');
-    model.settingsOpen=true;model.chooseRestore();assert.equal(model.settingsOpen,false);assert.equal(clicked,1);
+    model.settingsOpen=true;model.statisticsLoaded=true;model.chooseRestore();assert.equal(model.settingsOpen,false);assert.equal(clicked,1);
     assert.equal(typeof model.downloadBackup,'function');
   });
   await check('dashboard detail links open the selected transport, client and operation journal views',async()=>{
@@ -2927,6 +2927,7 @@ async function main() {
     assert.match(model.loadError,/live session list/);
     const event=()=>({target:{files:[{name:'backup-fixture',arrayBuffer:async()=>new ArrayBuffer(0)}]}});
     const {model:settings}=component('layout.html','app',{window:{qeliT:s=>s},apiFetch:async()=>response});
+    settings.statisticsLoaded=true;
     await settings.restore(event());
     assert.equal(settings.restoreIssue.snapshot,'rollback-fixture.tar.gz');
     response = {ok:false,error:'subsequent preflight failed'};
@@ -2946,7 +2947,7 @@ async function main() {
       if(url==='api/restore?inspect=1')return {ok:inspectOk,has_statistics:hasStatistics};
       return {ok:true,statistics_restored:url.includes('statistics=1')};
     }});
-    model.backupStatisticsSupported=true;
+    model.statisticsLoaded=true;model.backupStatisticsSupported=true;
     context.qeliConfirm=async(title,message,options)=>{
       assert.equal(!!options.option,hasStatistics);
       if(options.option){assert.equal(options.option.checked,false);options.option.checked=include;}
@@ -2974,6 +2975,7 @@ async function main() {
     context.qeliConfirm=async()=>true;
     model.$refs={restoreFile:{click:()=>selected++}};
     const event=size=>({target:{files:[{name:'fixture.gz',size,arrayBuffer:async()=>{reads++;return new ArrayBuffer(0);}}]}});
+    model.statisticsLoaded=true;
     await model.restore(event(17*1024*1024));assert.equal(reads,0);assert.equal(writes,0);
     await model.restore(event(1));assert.equal(writes,1);assert.equal(model.restoreIssue.kind,'unknown');
     model.chooseRestore();assert.equal(selected,0);
@@ -3120,6 +3122,7 @@ async function main() {
       fetch:async()=>{reads++;return new Promise(r=>resolve=r);},
     });
     const response=(ok,headers={},detail='fixture')=>({ok,status:ok?200:409,headers:{get:k=>headers[k]||null},text:async()=>detail,blob:async()=>({size:12})});
+    model.statisticsLoaded=true;
     let run=model.downloadBackup();await model.downloadBackup();assert.equal(reads,1);
     resolve(response(false));await run;assert.equal(model.backupError,true);assert.equal(clicked,0);assert.equal(model.backupMessage,'fixture');
     run=model.downloadBackup();resolve(response(true,{'Content-Type':'text/html'}));await run;assert.equal(clicked,0);assert.equal(model.backupError,true);

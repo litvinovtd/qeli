@@ -55,7 +55,7 @@ fn apply_storage_limit(c: &Connection, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-fn check_write_space(path: &Path, c: &Connection) -> Result<()> {
+fn check_free_space(path: &Path, additional: u64) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let mut fs = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -67,9 +67,14 @@ fn check_write_space(path: &Path, c: &Connection) -> Result<()> {
     let fs = unsafe { fs.assume_init() };
     let available = (fs.f_bavail as u128) * (fs.f_frsize as u128);
     anyhow::ensure!(
-        available >= u128::from(RESERVE_BYTES),
-        "Statistics storage has less than 64 MiB free"
+        available >= u128::from(RESERVE_BYTES) + u128::from(additional),
+        "Statistics storage needs 64 MiB free in addition to the requested data"
     );
+    Ok(())
+}
+
+fn check_write_space(path: &Path, c: &Connection) -> Result<()> {
+    check_free_space(path, 0)?;
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     let wal = PathBuf::from(wal);
@@ -373,6 +378,13 @@ fn open(path: &Path) -> Result<Connection> {
     c.pragma_update(None, "user_version", 1)?;
     apply_storage_limit(&c, default_limit)?;
     Ok(c)
+}
+
+#[derive(Default)]
+pub(crate) struct SessionFilter<'a> {
+    pub profile: Option<&'a str>,
+    pub duration: Option<&'a str>,
+    pub sort: Option<&'a str>,
 }
 
 struct Inner {
@@ -727,41 +739,95 @@ impl Statistics {
         until: u64,
         limit: u32,
         offset: u32,
+        filter: SessionFilter<'_>,
     ) -> Result<Value> {
         anyhow::ensure!(
             (1..=100).contains(&limit) && offset <= 100_000 && since <= until,
             "Invalid session history range"
         );
+        // Only constant fragments are interpolated. The account and profile
+        // are always bound parameters, including for historical profiles.
+        let duration = match filter.duration.unwrap_or("all") {
+            "all" => "",
+            "short" => " AND ended-started<60",
+            "medium" => " AND ended-started>=60 AND ended-started<600",
+            "long" => " AND ended-started>=600",
+            _ => anyhow::bail!("Invalid session duration"),
+        };
+        let order = match filter.sort.unwrap_or("newest") {
+            "newest" => "ended DESC",
+            "oldest" => "ended ASC",
+            "duration" => "ended-started DESC,ended DESC",
+            "traffic" => "down+up DESC,ended DESC",
+            _ => anyhow::bail!("Invalid session sort"),
+        };
+        let profile = filter.profile.filter(|p| !p.is_empty());
         let inner = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
-        let mut rows = Vec::new();
-        if let Some(c) = &inner.connection {
-            let mut query = c.prepare(
-                "SELECT session_id,profile,started,ended,down,up
-                FROM sessions WHERE account_key=?1 AND ended>=?2 AND ended<=?3
-                ORDER BY ended DESC,session_id DESC,started DESC,profile DESC LIMIT ?4 OFFSET ?5",
-            )?;
-            let result =
-                query.query_map(params![account_key, since, until, limit + 1, offset], |r| {
+        let mut result = json!({
+            "ok":true, "sessions":[], "profiles":[], "has_more":false,
+            "matching_count":0, "duration_secs":0, "recording":inner.settings.enabled,
+            "capacity_eviction":capacity_status(inner.connection.as_ref())?,
+            "session_quality":session_quality(&inner, now())?
+        });
+        if inner.connection.is_none() {
+            return Ok(result);
+        }
+        // Keep the sampler free during long scans. In-memory test fixtures
+        // have no path and must use the existing connection.
+        let reader = inner
+            .path
+            .as_deref()
+            .map(user_overview::open_report_reader)
+            .transpose()?;
+        let held = if reader.is_some() {
+            drop(inner);
+            None
+        } else {
+            Some(inner)
+        };
+        let c = reader
+            .as_ref()
+            .or_else(|| held.as_ref()?.connection.as_ref())
+            .context("Statistics database unavailable")?;
+        let tx = c.unchecked_transaction()?;
+        let range = "FROM sessions WHERE account_key=?1 AND ended>=?2 AND ended<=?3";
+        let scoped = format!("{range} AND (?4 IS NULL OR profile=?4){duration}");
+        let mut names = tx.prepare(&format!("SELECT DISTINCT profile {range} ORDER BY profile"))?;
+        let profiles = names
+            .query_map(params![account_key, since, until], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (count, seconds): (u64, u64) = tx.query_row(
+            &format!("SELECT COUNT(*),COALESCE(SUM(MAX(ended-started,0)),0) {scoped}"),
+            params![account_key, since, until, profile],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut page = tx.prepare(&format!(
+            "SELECT session_id,profile,started,ended,down,up {scoped}
+             ORDER BY {order},session_id DESC,started DESC,profile DESC LIMIT ?5 OFFSET ?6"
+        ))?;
+        let rows = page
+            .query_map(
+                params![account_key, since, until, profile, limit, offset],
+                |r| {
                     Ok(json!({
-                        "session_id":r.get::<_,String>(0)?,"profile":r.get::<_,String>(1)?,
+                        "session_id":r.get::<_,String>(0),"profile":r.get::<_,String>(1)?,
                         "started":r.get::<_,u64>(2)?,"ended":r.get::<_,u64>(3)?,
                         "down_bytes":r.get::<_,u64>(4)?,"up_bytes":r.get::<_,u64>(5)?
                     }))
-                })?;
-            for row in result {
-                rows.push(row?);
-            }
-        }
-        let has_more = rows.len() > limit as usize;
-        rows.truncate(limit as usize);
-        Ok(
-            json!({"ok":true,"sessions":rows,"has_more":has_more,"recording":inner.settings.enabled,
-                "capacity_eviction":capacity_status(inner.connection.as_ref())?,
-                "session_quality":session_quality(&inner, now())?}),
-        )
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        result["has_more"] = json!(u64::from(offset + limit) < count);
+        result["matching_count"] = json!(count);
+        result["duration_secs"] = json!(seconds);
+        result["profiles"] = json!(profiles);
+        result["sessions"] = Value::Array(rows);
+        Ok(result)
     }
 
     /// Optional traffic observations, independent of completed-session totals
@@ -1277,6 +1343,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_page_filters_the_whole_account_before_pagination() {
+        let stats = Statistics::default();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<5100)
+             INSERT INTO sessions SELECT printf('%04d',i),1000,1059,'a','key','main',i,1 FROM seq;
+             INSERT INTO sessions VALUES
+             ('a',1000,1060,'a','key','extra',10000,1),
+             ('b',1000,1599,'a','key','extra',2,3),
+             ('c',1000,1600,'a','key','extra',1,1),
+             ('d',1000,1601,'a','key','late',1,1),
+             ('e',1000,1600,'a','deleted','old',1,1);",
+        )
+        .unwrap();
+        stats.inner.lock().unwrap().connection = Some(db);
+        let read = |profile: Option<&str>, duration: &str, sort: &str, offset| {
+            stats.session_history(
+                "key",
+                1059,
+                1600,
+                50,
+                offset,
+                SessionFilter {
+                    profile,
+                    duration: Some(duration),
+                    sort: Some(sort),
+                },
+            )
+        };
+        let page = read(None, "short", "newest", 5050).unwrap();
+        assert_eq!(page["profiles"], json!(["extra", "main"]));
+        assert_eq!(page["matching_count"], 5100);
+        assert_eq!(page["duration_secs"], 5100 * 59);
+        assert_eq!(page["sessions"][0]["session_id"], "0050");
+        assert_eq!(page["has_more"], false);
+        assert_eq!(
+            read(None, "short", "oldest", 5000).unwrap()["has_more"],
+            true
+        );
+        let extra = read(Some("extra"), "medium", "duration", 0).unwrap();
+        assert_eq!(extra["matching_count"], 2);
+        assert_eq!(extra["duration_secs"], 659);
+        assert_eq!(extra["sessions"][0]["session_id"], "b");
+        assert_eq!(
+            read(None, "long", "newest", 0).unwrap()["matching_count"],
+            1
+        );
+        assert_eq!(
+            read(None, "all", "traffic", 0).unwrap()["sessions"][0]["session_id"],
+            "a"
+        );
+        assert_eq!(
+            read(Some("missing"), "all", "newest", 0).unwrap()["matching_count"],
+            0
+        );
+        assert!(read(None, "bad", "newest", 0).is_err());
+        assert!(read(None, "all", "bad", 0).is_err());
+    }
+
+    #[test]
     fn sqlite_counter_conversions_remain_checked() {
         let c = Connection::open_in_memory().unwrap();
         let maximum = i64::MAX as u64;
@@ -1651,7 +1778,9 @@ mod tests {
             0
         );
         assert_eq!(
-            stats.session_history("alice", 0, 10, 50, 0).unwrap()["sessions"][0]["down_bytes"],
+            stats
+                .session_history("alice", 0, 10, 50, 0, SessionFilter::default())
+                .unwrap()["sessions"][0]["down_bytes"],
             3
         );
         drop(stats);
@@ -2021,13 +2150,15 @@ mod tests {
         assert_eq!(rows, (2, 350, 26));
         let history = Statistics::default();
         history.inner.lock().unwrap().connection = Some(c);
-        assert!(
-            history.session_history("alice-2", 0, t, 50, 0).unwrap()["sessions"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        let first = history.session_history("alice-1", 0, t, 1, 0).unwrap();
+        assert!(history
+            .session_history("alice-2", 0, t, 50, 0, SessionFilter::default())
+            .unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let first = history
+            .session_history("alice-1", 0, t, 1, 0, SessionFilter::default())
+            .unwrap();
         assert_eq!(first["sessions"][0]["down_bytes"], 250);
         assert_eq!(first["has_more"], true);
     }

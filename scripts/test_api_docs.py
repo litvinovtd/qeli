@@ -88,6 +88,20 @@ class ApiDocsTests(unittest.TestCase):
                                               "restart_required": True, "statistics_restored": True,
                                               "rollback_snapshot": "previous.tgz"}))
 
+    def test_statistics_server_filtering_and_expired_snapshots(self):
+        for prefix in ("/api", "/api/v1"):
+            op = self.methods["get", prefix + "/statistics/sessions/{username}"]
+            params = {p["name"]: p["schema"] for p in op["parameters"]}
+            self.assertEqual(params["profile"]["type"], "string")
+            self.assertEqual(params["duration"]["enum"], ["all", "short", "medium", "long"])
+            self.assertEqual(params["sort"]["enum"], ["newest", "oldest", "duration", "traffic"])
+            props = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+            self.assertTrue({"profiles", "matching_count", "duration_secs"} <= props.keys())
+            for suffix in ("users", "users/export"):
+                response = self.methods["get", prefix + "/statistics/" + suffix]["responses"]["200"]
+                props = response["content"]["application/json"]["schema"]["properties"]
+                self.assertEqual(props["snapshot_expired"]["type"], "boolean")
+
     def test_statistics_settings_and_history_contract(self):
         op = self.methods["post", "/api/statistics/settings"]
         revision = next(p for p in op["parameters"] if p["name"] == "X-Qeli-Revision")

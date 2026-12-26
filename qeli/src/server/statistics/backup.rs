@@ -112,6 +112,60 @@ impl Statistics {
         Ok(())
     }
 
+    // Check the destination after staging and taking the rollback snapshot.
+    // Never open/create the live database merely to inspect a backup.
+    pub(crate) fn preflight_restore(&self, path: &Path) -> Result<()> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        Self::check_destination(&mut inner, path)
+    }
+
+    fn check_destination(inner: &mut Inner, path: &Path) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let live = inner
+            .path
+            .as_deref()
+            .context("Statistics storage is not configured")?;
+        let size = path.metadata()?.len();
+        ensure!(
+            size <= inner.settings.storage_limit()?,
+            "Statistics exceed server storage limit"
+        );
+        let name = path.to_str().context("Invalid snapshot path")?;
+        ensure!(!name.contains(['?', '#', '%']), "Invalid snapshot path");
+        if let Some(c) = inner.connection.as_mut() {
+            ensure!(
+                std::fs::symlink_metadata(live)?.is_file(),
+                "Invalid statistics path"
+            );
+            check_free_space(live, size)?;
+            check_write_space(live, c)?;
+            c.transaction_with_behavior(TransactionBehavior::Immediate)?
+                .rollback()?;
+        } else {
+            match std::fs::symlink_metadata(live) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.into()),
+                Ok(_) => anyhow::bail!("Statistics database unavailable"),
+            }
+            // Probe the same filesystem even if recording has never been enabled.
+            let parent = live.parent().context("Invalid statistics path")?;
+            std::fs::create_dir_all(parent)?;
+            check_free_space(parent, size)?;
+            let probe = parent.join(format!(".qeli-restore-{:016x}", rand::random::<u64>()));
+            let file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&probe)?;
+            std::fs::remove_file(probe)?;
+            file.set_len(1)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn restore_history(&self, path: &Path) -> Result<()> {
         // The source is in the private staging directory and has passed the
         // schema and integrity checks. Only fixed tables are read from it.
@@ -119,15 +173,12 @@ impl Statistics {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!("Statistics state unavailable"))?;
+        Self::check_destination(&mut inner, path)?;
         let live = inner
             .path
             .clone()
             .context("Statistics storage is not configured")?;
         let limit = inner.settings.storage_limit()?;
-        ensure!(
-            path.metadata()?.len() <= limit,
-            "Statistics exceed server storage limit"
-        );
         if inner.connection.is_none() {
             ensure!(!live.try_exists()?, "Statistics database unavailable");
             inner.connection = Some(open(&live)?);
@@ -136,7 +187,6 @@ impl Statistics {
         check_write_space(&live, c)?;
         apply_storage_limit(c, limit)?;
         let name = path.to_str().context("Invalid snapshot path")?;
-        ensure!(!name.contains(['?', '#', '%']), "Invalid snapshot path");
         c.execute(
             "ATTACH DATABASE ?1 AS history",
             [format!("file:{name}?mode=ro&immutable=1")],
@@ -205,6 +255,10 @@ mod tests {
         stats.validate_snapshot(&snapshot).unwrap();
         db.execute_batch("DELETE FROM host; DELETE FROM sessions; DELETE FROM users;")
             .unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(stats.preflight_restore(&snapshot).is_err());
+        db.execute_batch("ROLLBACK").unwrap();
+        stats.preflight_restore(&snapshot).unwrap();
         stats.restore_history(&snapshot).unwrap();
         for table in ["host", "users", "sessions"] {
             let count: u64 = db
@@ -216,6 +270,8 @@ mod tests {
         let fresh = Statistics::default();
         fresh.configure_path(directory.0.join("fresh.db")).unwrap();
         fresh.validate_snapshot(&snapshot).unwrap();
+        fresh.preflight_restore(&snapshot).unwrap();
+        assert!(!directory.0.join("fresh.db").exists());
         fresh.restore_history(&snapshot).unwrap();
         assert!(!fresh.enabled());
     }

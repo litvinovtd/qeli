@@ -23,11 +23,11 @@
         <p class="qeli-caption" x-show="kickModal.profile">All sessions of this user on the selected profile will end. The account stays active.</p>
         <fieldset x-show="kickModal.supported === true" :disabled="kickModal.saving" :aria-label="qeliT('Reconnection')">
           <label>
-            <input type="radio" name="kick-mode" value="allow" x-model="kickModal.mode">
+            <input type="radio" class="dui-radio" name="kick-mode" value="allow" x-model="kickModal.mode">
             <span><strong>End session</strong><span class="field-desc">The client can reconnect automatically if enabled in its settings.</span></span>
           </label>
           <label>
-            <input type="radio" name="kick-mode" value="stop" x-model="kickModal.mode">
+            <input type="radio" class="dui-radio" name="kick-mode" value="stop" x-model="kickModal.mode">
             <span><strong>Disconnect without automatic reconnect</strong><span class="field-desc">Start the connection manually on the device to reconnect.</span></span>
           </label>
         </fieldset>

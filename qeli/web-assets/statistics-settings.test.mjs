@@ -19,6 +19,25 @@ function fixture(reply={ok:true,settings:defaults,revision:0},write=null){
   return {model,reads,actions,store,c};
 }
 
+test('backup waits for capability, protects drafts and reflects the first database immediately',async()=>{
+  let complete,opened=0;
+  const {model,c}=fixture();
+  model.$refs={restoreFile:{click(){opened++;}}};
+  c.apiFetch=()=>new Promise(resolve=>{complete=resolve;});
+  let pending=model.openSettings();
+  model.chooseRestore();assert.equal(opened,0);assert.equal(model.backupUnavailable(),true);
+  complete({ok:false});await pending;
+  model.chooseRestore();assert.equal(opened,0);assert.equal(model.backupUnavailable(),true);
+  pending=model.openSettings();
+  complete({ok:true,settings:defaults,database_exists:false,backup_statistics_supported:true,revision:0});
+  await pending;assert.equal(model.backupUnavailable(),false);assert.equal(model.backupDatabaseExists,false);
+  model.statisticsDraft.enabled=true;model.chooseRestore();assert.ok(model.settingsOpen);assert.equal(opened,0);
+  pending=model.saveStatistics();model.chooseRestore();assert.equal(opened,0);assert.ok(model.backupUnavailable());
+  complete({ok:true,settings:{...defaults,enabled:true},database_exists:true,revision:1});await pending;
+  assert.ok(model.backupDatabaseExists);assert.equal(model.includeBackupStatistics,false);
+  model.chooseRestore();assert.equal(opened,1);
+});
+
 test('settings opt-in is explicit and validates every retention field',async()=>{
   const {model,reads,actions}=fixture();
   assert.equal(model.statisticsDraft.enabled,false);

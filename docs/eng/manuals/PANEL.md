@@ -357,6 +357,12 @@ completed sessions' durations, not unique online time. Missing traffic is
 not zero. The month selector lists recorded months for the current scope.
 Personal history has its own month list and does not change the overall report.
 
+In a personal report, **Sessions** lists profiles across the entire period,
+including those missing from the current page. The server filters completed
+sessions before counting, summing durations, sorting and returning one page.
+These filters do not change the traffic chart. Saving retention settings
+preserves the period. Changing the report offset recalculates calendar boundaries.
+
 In **Statistics → Profiles**, choose **By profile**, **By period** or **Sessions**.
 The server groups completed sessions by their end time. This differs from
 observed user traffic and excludes active sessions. A profile with no matching
@@ -367,12 +373,20 @@ uses Unix seconds and records the report offset in minutes.
 The read-only integration endpoints require an administrator token:
 `GET /api/v1/statistics/users`, `GET /api/v1/statistics/profiles` and their
 `/export` variants, plus `GET /api/v1/statistics/sessions/{username}`.
+For sessions use an exact `profile`, `duration` (`all`, `short` under 60 s,
+`medium` 60–599 s or `long` from 600 s) and `sort` (`newest` by default,
+`oldest`, `duration` or `traffic` for combined bytes descending). The response
+includes all period `profiles` and filtered `matching_count` and `duration_secs`.
+Keep the filters and `until` when changing `offset`. Use `traffic=false` to skip
+reloading chart data.
 Use the returned `until` and `utc_offset_minutes` for subsequent pages and
 exports. The export endpoints return CSV in the JSON field `csv`.
 If the users overview returns a `snapshot`, pass it with the same filters,
 grouping and sort order. The snapshot freezes results as observed at query
 time for up to 15 minutes. Request a fresh overview after eviction or a
 server restart. Without the handle, background writes may change totals.
+On `snapshot_expired:true` the panel retries once without the expired handle.
+If this happens during export, review the new report and request CSV again.
 See [OpenAPI](../../api/openapi.yaml) for query parameters and examples.
 
 **Settings → Diagnostics** shows the actual restart-permission probe timestamp
@@ -412,7 +426,7 @@ estimate is an upper bound for queue wait inside the server. **Configuration**
 shows tunnel, routing, DNS, masking and buffer settings. In **Direct peers**, you
 can inspect effective policy, paths and grants and pause or resume a pair.
 
-The page polls every five seconds and suspends background polling in a hidden
+The page polls at the header interval and suspends background polling in a hidden
 browser tab. On a read error, the page marks the retained snapshot as stale.
 When polling is paused or the loss snapshot expires, the last-60-seconds card
 shows a dash and old losses no longer put a profile in **Needs attention**.
@@ -613,6 +627,10 @@ recording is disabled, **Settings → Backups → Include statistics database**
 committed WAL data. A missing database or an archive over the size limits
 causes the requested download to fail. Back up large databases separately.
 
+Wait for settings to load or retry after an error. Save or discard pending
+statistics changes before restoring. Enabling recording updates database
+availability immediately without opting into backup.
+
 The panel first uses `POST /api/restore?inspect=1` to list the archive without
 changing configuration or history. If the file contains a snapshot, the
 confirmation offers a separate, unchecked **Restore statistics too** option.
@@ -623,7 +641,10 @@ integrity and the storage limit before publication. A missing or corrupt
 snapshot is rejected. When restoring history, the manual rollback archive
 also includes the previous database if present. Local recording, retention
 and timezone settings are preserved. Recording stays off on a fresh server.
-Statistics do not replace accounting or quotas.
+Statistics do not replace accounting or quotas. With history selected, the server checks
+the SQLite destination for write access and room for the snapshot plus 64 MiB
+before publication and again at import. On `publication_started=true` check
+the files and `rollback_snapshot`; a late failure is still possible.
 
 #### Manual SQLite backup
 
@@ -767,6 +788,9 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
   `handrolled`/`peek`, padding, heartbeat, fragmentation, the automatic Reality/H2 carrier (no user switch), traffic-norm,
   anti-fingerprint, QUIC, **multipath**), performance (limits, rate-limit/
   new-session, TCP/TUN buffers).
+- **Full target probability (UDP):** entering a value manually, including 0.72,
+  pins the probability. Check the option below the field and save the profile
+  to restore adaptive sizing.
 - **Recordizer batching:** profile → Obfuscation → PACKET_MUX recordizer.
   `timed` retains timed accumulation; `opportunistic` sends ready batches without
   waiting for future packets. Delay inputs are disabled but preserved for rollback.
@@ -1186,7 +1210,7 @@ successful TUN recreation on a full reconnect to restore custom routes. Hooks re
 panel/API saves. Autostart is not a watchdog for an exited process; use Connect to
 start it again. [A → B recipe](../scenarios/CHAINED-SERVERS.md).
 
-**The status is honest, not "is the process alive".** The list refreshes every 5 s and reads
+**The status is honest, not "is the process alive".** The list refreshes at the header interval and reads
 the Rust client's structured status: **● Connected**, **◌ Connecting…**, **⚠ Error —
 retrying** (the process is alive but the tunnel is looping on reconnect — e.g.
 `reality-tls` with no short_id) or **○ Disconnected**. **Details** shows carrier/tunnel
@@ -1239,8 +1263,8 @@ Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
   (case-insensitive). A search with no level selected is sent to the server and applied to
   the window it read; the level and the search then filter the already-loaded lines in the
   browser — so filtering works within that recent tail, not across the whole log archive.
-- **Auto-refresh** (a toggle) re-reads every 5 s and scrolls to the bottom; **Refresh**
-  and **Bottom** do the same by hand. The stats bar shows the file path, "showing N / M
+- **Auto-refresh** uses the header interval and follows new entries if you were
+  at the bottom. The stats bar shows the file path, "showing N / M
   lines" and per-level counts; lines are colour-coded by level.
 
 ### Blocked IPs
@@ -1250,7 +1274,7 @@ to edit either policy.
 A dedicated sidebar tab. Lists source IPs **locked by brute-force protection** (repeated
 wrong passwords), split into **two independent journals**: **VPN authentication** and
 **Panel login**. Each entry shows the address, the failure count, and how long until it
-auto-unblocks. **The tab auto-refreshes every 5 s** (background polling, no spinner flicker)
+auto-unblocks. **The tab auto-refreshes at the header interval** (background polling, no spinner flicker)
 and the "until unblock" value **ticks down each second** — expired rows disappear on their
 own, so an active block is visible in real time (previously the list loaded once on open and
 a transient lock was easy to miss). The **Unblock** button releases one address, **Clear

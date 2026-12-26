@@ -1122,6 +1122,13 @@ fn restore_blocking(
     }
     drop(snapshot);
 
+    if let Some(stats) = statistics {
+        if let Err(error) = stats.preflight_restore(&history) {
+            discard_unused_restore_snapshot(&bak);
+            stage_cleanup();
+            return Err(format!("Statistics restore preflight failed: {error}").into());
+        }
+    }
     if let Err(error) = archive_budget(until) {
         discard_unused_restore_snapshot(&bak);
         stage_cleanup();
@@ -2111,6 +2118,40 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::OK);
                 let with_stats = axum::body::to_bytes(response.into_body(), PORTABLE_ARCHIVE_LIMIT).await.unwrap();
                 let live = rusqlite::Connection::open(&db).unwrap();
+                // Private mount namespace: the configuration has room but the
+                // statistics destination is below the 64 MiB reserve.
+                let small = root.join("small");
+                std::fs::create_dir(&small).unwrap();
+                assert!(crate::system_command::Command::new("mount")
+                    .args(["-t", "tmpfs", "-o", "size=16m", "tmpfs", small.to_str().unwrap()])
+                    .output().unwrap().status.success());
+                let limited = crate::server::test_api_state(
+                    crate::config::parse_server_config(raw).unwrap(), Path::new("/etc/qeli/server.conf"));
+                let limited_db = small.join("statistics.db");
+                limited.metrics.statistics.configure_backup_fixture(&limited_db).unwrap();
+                let limited_live = rusqlite::Connection::open(&limited_db).unwrap();
+                limited_live.execute("UPDATE host SET total=77", []).unwrap();
+                let changed = format!("{raw}\n# local settings\n");
+                std::fs::write("/etc/qeli/server.conf", &changed).unwrap();
+                std::fs::write("/etc/qeli/users.conf", "# local users\n").unwrap();
+                for exact in [false, true] {
+                    let response = restore_backup(axum::extract::State(limited.clone()), auth::AuthGuard,
+                        axum::extract::Query(RestoreQuery { exact:Some(exact), statistics:Some(true), ..Default::default() }),
+                        with_stats.clone()).await.unwrap();
+                    assert!(!response.status().is_success());
+                    let payload = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+                    let failure = serde_json::from_slice::<serde_json::Value>(&payload).unwrap();
+                    assert_eq!(failure["publication_started"], false);
+                    assert!(failure["error"].as_str().unwrap().contains("64 MiB"), "{failure}");
+                    assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), changed);
+                    assert_eq!(std::fs::read_to_string("/etc/qeli/users.conf").unwrap(), "# local users\n");
+                    assert_eq!(limited_live.query_row("SELECT total FROM host", [], |row| row.get::<_, f64>(0)).unwrap(), 77.0);
+                }
+                let response = restore_backup(axum::extract::State(limited), auth::AuthGuard,
+                    axum::extract::Query(RestoreQuery::default()), with_stats.clone()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(std::fs::read_to_string("/etc/qeli/server.conf").unwrap(), raw);
+                assert_eq!(limited_live.query_row("SELECT total FROM host", [], |row| row.get::<_, f64>(0)).unwrap(), 77.0);
                 live.execute("UPDATE host SET total=99", []).unwrap();
                 let read = || live.query_row("SELECT total FROM host", [], |row| row.get::<_, f64>(0)).unwrap();
                 for (archive, expected) in [(&bytes, false), (&with_stats, true)] {

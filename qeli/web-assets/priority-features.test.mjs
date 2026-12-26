@@ -238,11 +238,13 @@ test('Quick Start defaults to saved or preset port, validates preview and sends 
 
 test('personal history page filters the full pinned period and keeps traffic independent',async()=>{
   const calls=[],until=Date.UTC(2026,3,1)/1000,since=until-86400;
-  const rows=Array.from({length:151},(_,i)=>({session_id:String(i),profile:i===150?'last':'udp',started:until-30*i-(i===150?600:59),ended:until-30*i,down_bytes:i,up_bytes:1}));
+  const rows=Array.from({length:5100},(_,i)=>({session_id:String(i),profile:i===5099?'last':'udp',started:until-10*i-(i===5099?600:59),ended:until-10*i,down_bytes:i,up_bytes:1}));
   const {c}=fixture({apiFetch:async url=>{
     const q=new URL(url,'https://fixture.test').searchParams;calls.push(q);
     const offset=Number(q.get('offset')),limit=Number(q.get('limit'));
-    return {ok:true,since,until,server_time:until,utc_offset_minutes:180,has_more:offset+limit<rows.length,sessions:rows.slice(offset,offset+limit),traffic:{bucket:'day',points:[{t:since,down_bytes:50,up_bytes:2,discontinuities:0}]}};
+    const matches=rows.filter(s=>q.get('duration')!=='long'||s.ended-s.started>=600);
+    if(q.get('sort')==='traffic')matches.reverse();
+    return {ok:true,profiles:["last","udp"],matching_count:matches.length,duration_secs:matches.reduce((n,s)=>n+s.ended-s.started,0),since,until,server_time:until,utc_offset_minutes:180,has_more:offset+limit<matches.length,sessions:matches.slice(offset,offset+limit),traffic:{bucket:'day',points:[{t:since,down_bytes:50,up_bytes:2,discontinuities:0}]}};
   }});
   const m=reactive(model('statistics','statisticsPage',c));await m.openUserHistory('alice',{since,until,utcOffset:180,calendar:true});
   assert.equal(m.historyOpen,true);assert.equal(m.statsChart.bars.length,1);m.setHistoryTab('sessions');
@@ -251,11 +253,14 @@ test('personal history page filters the full pinned period and keeps traffic ind
   assert.equal(m.historyOffset,0);assert.equal(m.historySessions.length,25);
   assert.equal(calls.at(-1).get('limit'),'25');assert.equal(calls.at(-1).get('until'),String(until));
   await m.historyPage(1);assert.equal(m.historySessions[0].session_id,'25');
+  assert.deepEqual([...m.historyProfiles],['last','udp']);
+  const before=calls.length;
   m.historyDuration='long';await m.filterHistory();assert.equal(m.historySessions.length,1);assert.equal(m.historySessions[0].profile,'last');
+  assert.equal(calls.length,before+1);
+  assert.equal(calls.at(-1).get('duration'),'long');assert.equal(m.historyTotal,1);
   assert.ok(calls.slice(1).every(q=>q.get('until')===String(until)&&q.get('rollup')==='true'&&q.get('utc_offset_minutes')==='180'));
-  assert.equal(calls[2].get('traffic'),'true','changing size reloads the first page with its traffic data');
-  assert.ok(calls.slice(3).every(q=>q.get('traffic')==='false'),'paging and building the filter index reuse traffic data');
-  m.resetHistoryFilters();m.historySort='traffic';await m.filterHistory();assert.equal(m.historySessions[0].session_id,'150');
+  assert.ok(calls.slice(1).every(q=>q.get('traffic')==='false'),'paging and filtering reuse traffic data');
+  await m.resetHistoryFilters();m.historySort='traffic';await m.filterHistory();assert.equal(m.historySessions[0].session_id,'5099');
   m.setHistoryTab('traffic');assert.equal(m.historyTrafficTotals.down,50);
   m.historyData.traffic.points=Array.from({length:75},(_,i)=>({t:i,down_bytes:1,up_bytes:1}));
   m.historyTrafficPageSize=25;assert.equal(m.historyTrafficRows.length,25);
@@ -263,16 +268,16 @@ test('personal history page filters the full pinned period and keeps traffic ind
   assert.deepEqual([m.tablePager('history').page,m.tablePager('history').pages],[2,3]);
   m.historyPeriod='month';m.historyMonth='2024-02';assert.equal(m.historyDraftRange.until-m.historyDraftRange.since+1,29*86400);
   assert.equal(m.historyDraftRange.since,Date.UTC(2024,0,31,21)/1000);
-  m.closeUserHistory();assert.equal(m.historyIndex,null);
+  m.closeUserHistory();assert.equal(m.historyData,null);
 });
-test('personal history cancels a stale index and refuses partial filters',async()=>{
-  let pending;const result={ok:true,since:0,until:500,has_more:true,sessions:[{session_id:'s',started:1,ended:200,profile:'udp',down_bytes:1,up_bytes:2}]};
+test('personal history cancels a stale server request and refuses partial filters',async()=>{
+  let pending;const result={ok:true,since:0,until:500,has_more:false,profiles:['udp'],matching_count:1,duration_secs:199,sessions:[{session_id:'s',started:1,ended:200,profile:'udp',down_bytes:1,up_bytes:2}]};
   const {c}=fixture({apiFetch:async(url,opts)=>url.includes('traffic=false')?new Promise(resolve=>{pending={resolve,signal:opts.signal};}):result});
   const m=reactive(model('statistics','statisticsPage',c));m.users=[{username:'alice'},{username:'bob'}];await m.openUserHistory('alice');m.setHistoryTab('sessions');m.historySort='oldest';
   const loading=m.filterHistory();await m.changeHistoryUser('bob');assert.equal(pending.signal.aborted,true);
-  pending.resolve({...result,has_more:false});await loading;assert.equal(m.historyIndex,null);assert.equal(m.historyIndexLoading,false);
+  pending.resolve(result);await loading;assert.equal(m.historyUser,'bob');assert.equal(m.historyLoading,false);
   m.historySort='oldest';const failed=m.filterHistory();pending.resolve({...result,sessions:[]});await failed;
-  assert.equal(m.historyFiltered,false);assert.equal(m.historyIndex,null);assert.ok(m.historyIndexError);assert.equal(m.historySessions.length,1);
+  assert.equal(m.historyFiltered,false);assert.ok(m.historyError);assert.equal(m.historySessions.length,1);
   assert.doesNotMatch(read('statistics'),/id="qeli-user-history-dialog"/);
 });
 test('per-user history uses current selected account, fixed paging window and server observations',async()=>{
@@ -309,6 +314,62 @@ test('calendar statistics pins the month and pages, bounds chart data, and ignor
   const old=m.changeStatsTable();m.cancelUserStatistics();pending[4].resolve(result(4));await old;assert.equal(m.statsPage,1);
   const automatic=m.refreshLive();assert.equal(new URL(pending[5].url,'https://fixture.test').searchParams.get('until'),String(monthEnd));
   pending[5].resolve(result());assert.equal(await automatic,true);assert.equal(m.statsMonth,'2024-02');
+});
+
+test('statistics renews an expired page once and never exports a replacement silently',async()=>{
+  const requests=[],notices=[];
+  const now=1800000000;
+  let alwaysExpire=false;
+  const {c}=fixture({apiFetch:async url=>{
+    const {pathname,searchParams:q}=new URL(url,'https://fixture.test/');
+    requests.push({pathname,q});
+    if(alwaysExpire||q.has('snapshot'))return {ok:false,snapshot_expired:true,error:'expired'};
+    return {ok:true,snapshot:'slice'+requests.length,since:now-86400,until:now,server_time:now,utc_offset_minutes:180,configured_utc_offset_minutes:180,
+      summary:{accounts:70,recorded_users:70,down_bytes:50,up_bytes:5,completed_sessions:2,duration_secs:59},
+      chart:{bucket:'day',points:[]},rows:[],page:Number(q.get('page')),page_size:50,pages:2,matching_count:70};
+  }});
+  const m=reactive(model('statistics','statisticsPage',c));m.$dispatch=(_,e)=>notices.push(e.msg);
+  m.statsSearch='office';await m.refreshUserStatistics();await m.setStatsPage(1);
+  assert.equal(requests.length,3);assert.equal(requests[1].q.get('snapshot'),'slice1');
+  const retry=requests[2].q;
+  assert.equal(retry.has('snapshot'),false);assert.equal(retry.get('page'),'2');
+  assert.equal(retry.get('search'),'office');assert.equal(retry.get('until'),String(now));
+  assert.equal(retry.get('utc_offset_minutes'),'180');assert.equal(notices.length,1);
+  await m.exportUserStatistics();
+  assert.equal(requests.filter(r=>r.pathname.endsWith('/export')).length,1);
+  assert.equal(m.statsData.snapshot,'slice5');assert.equal(m.statsExportLoading,false);assert.equal(notices.length,2);
+  alwaysExpire=true;await m.setStatsPage(-1);
+  assert.equal(requests.length,7);assert.equal(m.statsData.snapshot,'slice5');assert.equal(m.statsError,'expired');
+});
+
+test('settings preserve the visited period and invalidate calendar data before changing zone',async()=>{
+  const {c}=fixture();const m=reactive(model('statistics','statisticsPage',c));
+  const since=Date.UTC(2026,1,1)/1000,until=since+30*86400-1;
+  m.statsData={utc_offset_minutes:0,snapshot:'old'};m.statsZoneKnown=true;m.statsServerTime=until+86400;
+  m.historyZoneOffset=0;m.historyOpen=true;m.historyPeriod='report';m.historyProfile='p';
+  m.historyOriginRange=m.historySelectedRange={since,until,calendar:true,utcOffset:0};
+  m.historyData={until,since};m.historyUser='alice';m.statsAppliedQuery='snapshot=old';
+  let reads=0;m.loadUserHistory=()=>{reads++;assert.equal(m.historyData,null);assert.equal(m.statsData,null);};
+  await m.statisticsSettingsChanged(0);assert.equal(reads,0);assert.equal(m.historyPeriod,'report');
+  await m.statisticsSettingsChanged(180);assert.equal(reads,1);
+  assert.equal(m.statsAppliedQuery,'');assert.equal(m.historyProfile,'p');
+  assert.equal(m.historySelectedRange.since,since-10800);assert.equal(m.historyUntil,until-10800);
+  assert.equal(m.historyOriginRange.utcOffset,180);
+  m.refreshUserStatistics=reload=>{assert.equal(reload,true);reads++;};
+  await m.backToStatistics();assert.equal(reads,2);
+});
+
+test('a transient directory failure retries the personal link without opening the overall report',async()=>{
+  let reads=0;
+  const {c}=fixture({qeliPoll:()=>null,apiFetch:async url=>{
+    assert.equal(url,'api/users');return ++reads===1?{ok:false}:{ok:true,users:[{username:'alice'}]};
+  }});
+  c.window.location.hash='#history?user=alice&days=30&tab=sessions';
+  const m=reactive(model('statistics','statisticsPage',c));
+  m.refreshUserStatistics=()=>assert.fail('wrong report');m.loadUserHistory=()=>{};
+  await m.init();assert.ok(m.readErrors.users);assert.equal(m.directoryPending,true);
+  await m.refreshLive();assert.equal(reads,2);assert.equal(m.readErrors.users,'');
+  assert.equal(m.historyUser,'alice');assert.equal(m.historyTab,'sessions');assert.equal(m.historyDays,30);
 });
 
 test('statistics shares header polling and preserves filters, pinned pages and exports',async()=>{
@@ -556,7 +617,7 @@ test('live personal history keeps the last snapshot visible until new sessions a
   const pending=[];
   const {c}=fixture({apiFetch:(url,opts)=>new Promise(resolve=>pending.push({url,signal:opts.signal,resolve}))});
   const m=reactive(model('statistics','statisticsPage',c));
-  const result=until=>({ok:true,since:0,until,has_more:false,
+  const result=until=>({ok:true,since:0,until,has_more:false,profiles:['fixture'],matching_count:1,duration_secs:100,
     sessions:[{session_id:String(until),profile:'fixture',started:100,ended:200,down_bytes:1,up_bytes:2}],
     traffic:{bucket:'day',points:[{t:0,down_bytes:until,up_bytes:2,discontinuities:0}]}});
   const initial=m.openUserHistory('alice');
@@ -576,13 +637,15 @@ test('live personal history keeps the last snapshot visible until new sessions a
   assert.equal(m.historyError,'');assert.equal(m.historyUntil,600);
   assert.equal(m.historySessions[0].session_id,'600');
   const stale=m.refreshLive();
-  m.historyProfile='fixture';await m.filterHistory();
+  m.historyProfile='fixture';const filtered=m.filterHistory();
+  assert.equal(new URL(pending[4].url,c.document.baseURI).searchParams.get('profile'),'fixture');
+  pending[4].resolve(result(600));await filtered;
   assert.ok(pending[3].signal.aborted);pending[3].resolve(result(700));await stale;
   assert.equal(m.historyUntil,600);assert.equal(m.historyProfile,'fixture');
   assert.equal(m.historyAutoLoading,false);
-  m.resetHistoryFilters();
+  const reset=m.resetHistoryFilters();pending[5].resolve(result(600));await reset;
   const paused=m.refreshLive();m.statisticsPollingChanged(true);
-  assert.ok(pending[4].signal.aborted);pending[4].resolve(result(800));await paused;
+  assert.ok(pending[6].signal.aborted);pending[6].resolve(result(800));await paused;
   assert.equal(m.historyUntil,600);
 });
 

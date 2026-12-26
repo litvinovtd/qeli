@@ -1,4 +1,4 @@
-<div x-data="logsPage">
+<div x-data="logsPage" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
   <div class="panel-toolbar mb-4">
     <div class="segmented dui-join qeli-page-segments" role="group" aria-label="Log contents">
       <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :aria-pressed="logView === 'logs'" @click="showLogs()">Server log</button>
@@ -349,6 +349,7 @@ function logsPage() {
       this.applyFilter();
     },
 
+    statusCadenceChanged(ms) { this.autoRefreshTimer?.setCadence(ms); },
     handleAutoRefresh() {
       qeliStopPoll(this.autoRefreshTimer);
       this.autoRefreshTimer = null;
@@ -358,7 +359,7 @@ function logsPage() {
           await this.load(true);
           if (following && this.autoRefresh && this.logView === 'logs' && !this.destroyed) this.scrollBottom();
           return !this.error;
-        }, 5000);
+        }, qeliStatusRefreshMs());
       }
     },
     isFollowingLog() {

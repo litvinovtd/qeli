@@ -477,6 +477,7 @@ async function main() {
       layout.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
       layout.window.dispatchEvent = event => { if (event.type === 'qeli-confirm') shell.onConfirmRequest(event.detail); };
       layout.qeliConfirm = layout.window.qeliConfirm;
+      shell.statisticsLoaded=true; // Legacy server, no archive inspection.
       return {shell, html, dashboard:shell, posts};
     };
     for (const [mode, url] of [[false, null], ['alternate', 'api/restore'], [true, 'api/restore?exact=1']]) {

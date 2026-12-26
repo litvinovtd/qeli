@@ -469,7 +469,7 @@ fn compare(a: &UserRow, b: &UserRow, field: &str, descending: bool) -> Ordering 
 
 /// Persistent reports use an independent read-only WAL connection. The
 /// potentially expensive grouping/export does not hold the sampler mutex.
-fn open_report_reader(path: &Path) -> Result<Connection> {
+pub(super) fn open_report_reader(path: &Path) -> Result<Connection> {
     anyhow::ensure!(
         std::fs::symlink_metadata(path)?.file_type().is_file(),
         "Invalid statistics path"

@@ -1,5 +1,5 @@
 use crate::server::statistics::user_overview::{HistoryWindow, OverviewQuery};
-use crate::server::statistics::{period_resolution, Settings};
+use crate::server::statistics::{period_resolution, SessionFilter, Settings};
 use crate::server::web::auth::{self, AuthError};
 use crate::server::ServerState;
 use axum::extract::{Path, Query, State};
@@ -129,6 +129,9 @@ pub struct SessionHistoryQuery {
     days: Option<u64>,
     limit: Option<u32>,
     offset: Option<u32>,
+    profile: Option<String>,
+    duration: Option<String>,
+    sort: Option<String>,
     traffic: Option<bool>,
     rollup: Option<bool>,
     calendar: Option<bool>,
@@ -171,7 +174,7 @@ pub async fn statistics_users(
         Ok(Err(error))
             if error.to_string() == crate::server::statistics::user_overview::snapshot::EXPIRED =>
         {
-            json!({"ok":false,"error":error.to_string()})
+            json!({"ok":false,"snapshot_expired":true,"error":error.to_string()})
         }
         Ok(Err(error)) if error.to_string() == "Invalid statistics period" => {
             json!({"ok":false,"error":"Invalid statistics period"})
@@ -214,7 +217,7 @@ pub async fn statistics_users_export(
         Ok(Err(error))
             if error.to_string() == crate::server::statistics::user_overview::snapshot::EXPIRED =>
         {
-            json!({"ok":false,"error":error.to_string()})
+            json!({"ok":false,"snapshot_expired":true,"error":error.to_string()})
         }
         Ok(Err(error)) if error.to_string() == "Invalid statistics period" => {
             json!({"ok":false,"error":"Invalid statistics period"})
@@ -370,6 +373,11 @@ pub async fn statistics_sessions(
             until,
             q.limit.unwrap_or(50),
             q.offset.unwrap_or(0),
+            SessionFilter {
+                profile: q.profile.as_deref(),
+                duration: q.duration.as_deref(),
+                sort: q.sort.as_deref(),
+            },
         )?;
         if q.traffic == Some(true) {
             value["traffic"] = if q.rollup == Some(true) {

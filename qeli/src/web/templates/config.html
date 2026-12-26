@@ -1533,7 +1533,11 @@
                   </div>
                   <div>
                     <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
-                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability_auto = false; markDirty()">
+                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="setFullProbability(false)">
+                    <label class="flex items-center gap-2 text-xs" x-show="cfg.profiles[activeTab].bind.transport === 'udp'">
+                      <input type="checkbox" class="dui-checkbox dui-checkbox-sm" :checked="automaticFullProbability()" @change="setFullProbability($event.target.checked)">
+                      <span>Adaptive probability (default 0.72)</span>
+                    </label>
                   </div>
                 </div>
               </div>
@@ -1996,6 +2000,16 @@ function configPage() {
       } finally { this.adminPwHashing = false; this.action = null; }
     },
 
+    automaticFullProbability() {
+      const record = this.cfg.profiles[this.activeTab].obfuscation.recordizer.record;
+      return record.full_probability_auto === true && record.full_probability === 0.72;
+    },
+    setFullProbability(automatic) {
+      const record = this.cfg.profiles[this.activeTab].obfuscation.recordizer.record;
+      record.full_probability_auto = automatic;
+      if (automatic) record.full_probability = 0.72;
+      this.markDirty();
+    },
     markDirty() {
       this.dirty = true;
     },

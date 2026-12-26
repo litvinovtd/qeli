@@ -1,12 +1,13 @@
 <div x-data="statisticsPage" @popstate.window="restoreHistoryRoute()" @qeli-polling-change.window="statisticsPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)" @qeli-statistics-change.window="statisticsSettingsChanged($event.detail.offset)">
-  <div x-show="!historyOpen" class="flex flex-wrap items-center gap-2 mb-4">
+  <p x-show="directoryPending" class="qeli-caption qeli-tone-warning" role="alert" x-text="qeliT(readErrors.users)"></p>
+  <div x-show="!historyOpen && !directoryPending" class="flex flex-wrap items-center gap-2 mb-4">
     <div class="segmented dui-join qeli-page-segments" role="group" aria-label="Statistics">
       <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="reportTab==='users'" @click="selectReport('users')">Users</button>
       <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="reportTab==='profiles'" @click="selectReport('profiles')">Profiles</button>
     </div>
   </div>
   <div class="user-stats-dashboard" x-cloak>
-  <section x-show="!historyOpen" x-cloak :aria-label="qeliT(reportTab==='profiles'?'Profile statistics':'User statistics')">
+  <section x-show="!historyOpen && !directoryPending" x-cloak :aria-label="qeliT(reportTab==='profiles'?'Profile statistics':'User statistics')">
     <div class="qeli-section-head user-stats-heading">
       <div class="qeli-section-title"><h2 x-text="statsScopeLabel" data-i18n-skip></h2><span class="qeli-section-meta" x-show="statsData" x-text="statsRangeLabel" data-i18n-skip></span></div>
       <div class="qeli-section-title user-stats-status">
@@ -131,8 +132,7 @@
     </div>
     <p x-show="historyLoading && !historyData" class="qeli-empty" role="status">Loading…</p>
     <p x-show="historyError" class="qeli-notice-inline qeli-tone-critical" role="alert" x-text="qeliT(historyError)"></p>
-    <p x-show="historyIndexLoading" class="qeli-caption" role="status" x-text="qeliTf('Loading sessions: {}',historyIndexCount)"></p>
-    <p x-show="historyIndexError" class="qeli-caption qeli-tone-warning" role="alert" x-text="qeliT(historyIndexError)"></p>
+    <p x-show="historyTab==='sessions' && historyData && !historyFilterSupport" class="qeli-caption qeli-tone-warning">Update the server to filter sessions.</p>
     <div class="user-stats-summary history-summary" x-show="historyData && historyTab==='traffic' && historyTraffic.length">
       <div><span>Total traffic</span><strong x-text="statsBytes(historyTrafficTotals.down+historyTrafficTotals.up)"></strong></div>
       <div><span><i class="user-stats-swatch user-stats-down" aria-hidden="true"></i>To client</span><strong x-text="statsBytes(historyTrafficTotals.down)"></strong></div>
@@ -289,22 +289,22 @@
     </div>
   </section>
   <section class="user-history-page" x-show="historyOpen && historyData" x-cloak aria-label="User statistics">
-    <div x-show="historyTab==='sessions'" :aria-busy="historyIndexLoading">
+    <div x-show="historyTab==='sessions'" :aria-busy="historyLoading">
       <div class="qeli-section-head user-stats-table-heading">
-        <div class="qeli-section-title"><h3>Completed sessions</h3><span class="qeli-section-meta" x-show="historyIndex" x-text="qeliTf('Records: {}',historyResults.length)"></span></div>
-        <span class="qeli-caption" x-show="historyIndex" x-text="historyDurationLabel"></span>
+        <div class="qeli-section-title"><h3>Completed sessions</h3><span class="qeli-section-meta" x-show="historyFilterSupport" x-text="qeliTf('Records: {}',historyTotal)"></span></div>
+        <span class="qeli-caption" x-show="historyFilterSupport" x-text="historyDurationLabel"></span>
         <div class="qeli-table-controls">
-          <select id="history-profile" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Profile" x-model="historyProfile" @change="filterHistory()" :disabled="historyIndexLoading||historyLoading">
+          <select id="history-profile" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Profile" x-model="historyProfile" @change="filterHistory()" :disabled="historyLoading || !historyFilterSupport">
             <option value="">All profiles</option><template x-for="name in historyProfiles" :key="name"><option :value="name" x-text="name" data-i18n-skip></option></template>
           </select>
-          <select id="history-duration" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Session duration" x-model="historyDuration" @change="filterHistory()" :disabled="historyIndexLoading||historyLoading">
+          <select id="history-duration" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Session duration" x-model="historyDuration" @change="filterHistory()" :disabled="historyLoading || !historyFilterSupport">
             <option value="">All durations</option><option value="short">Under 1 minute</option><option value="medium">1–10 minutes</option><option value="long">10 minutes or longer</option>
           </select>
-          <select id="history-sort" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Sort by" x-model="historySort" @change="filterHistory()" :disabled="historyIndexLoading||historyLoading">
+          <select id="history-sort" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Sort by" x-model="historySort" @change="filterHistory()" :disabled="historyLoading || !historyFilterSupport">
             <option value="newest">Newest sessions first</option><option value="oldest">Oldest sessions first</option><option value="duration">Longest sessions first</option><option value="traffic">Most traffic first</option>
           </select>
-          <button type="button" class="qeli-link" x-show="historyFiltered || historyIndexLoading" @click="resetHistoryFilters()">Reset filters</button>
-          <select x-show="historyTotal===null || historyTotal>25" class="qeli-page-size" x-model.number="historyPageSize" @change="changeHistoryPageSize()" :disabled="historyLoading || historyIndexLoading"></select>
+          <button type="button" class="qeli-link" x-show="historyFiltered" :disabled="historyLoading" @click="resetHistoryFilters()">Reset filters</button>
+          <select x-show="historyTotal===null || historyTotal>25" class="qeli-page-size" x-model.number="historyPageSize" @change="changeHistoryPageSize()" :disabled="historyLoading"></select>
         </div>
       </div>
       <p x-show="!historySessions.length" class="qeli-empty" x-text="qeliT(historyFiltered?'No matching sessions.':'No recorded completed sessions for this period.')"></p>
@@ -330,7 +330,7 @@
           <select id="history-traffic-sort" class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Sort by" x-model="historyTrafficSort" @change="historyTrafficOffset=0">
             <option value="newest">Newest period first</option><option value="oldest">Oldest period first</option><option value="traffic">Most traffic first</option>
           </select>
-          <select x-show="historyTraffic.length>25" class="qeli-page-size" x-model.number="historyTrafficPageSize" @change="historyTrafficOffset=0" :disabled="historyLoading || historyIndexLoading"></select>
+          <select x-show="historyTraffic.length>25" class="qeli-page-size" x-model.number="historyTrafficPageSize" @change="historyTrafficOffset=0" :disabled="historyLoading"></select>
         </div>
       </div>
       <div class="overflow-x-auto">
@@ -345,7 +345,7 @@
         </table>
       </div>
     </div>
-    <div class="qeli-pagination" x-show="!historyIndexLoading && (historyPageOffset>0 || historyHasMore)">
+    <div class="qeli-pagination" x-show="historyPageOffset>0 || historyHasMore">
       <nav class="qeli-page-nav" x-data="qeliPager" data-pager="history" aria-label="History pages"></nav>
     </div>
   </section>
@@ -403,7 +403,39 @@ function statisticsPage() {
     statsServerTime:null, statsUntil:null, statsData:null, statsLoading:false, statsAutoLoading:false, statsError:'', statsReader:null, statsSequence:0, statsHover:null,
     statsConfiguredOffset:0, statsLoadedOffset:0, statsZoneKnown:false, statsArchive:false,
     cancelUserStatistics(){this.statsSequence++;this.statsReader?.cancel();this.statsReader=null;this.statsLoading=false;this.statsAutoLoading=false;this.clearStatsHover();},
-    statisticsSettingsChanged(offset){if(qeliReportOffsetValid(offset)){this.statsConfiguredOffset=offset;this.statsLoadedOffset=offset;this.statsArchive=false;}if(this.historyOpen){this.historyZoneOffset=offset;if(this.historyPeriod==='month')return this.loadAvailableMonths();this.historyOriginRange=null;this.historyPeriod=String(this.historyDays);this.historySelectedRange=null;this.writeHistoryRoute();return this.refreshUserHistory();}return this.refreshUserStatistics(true);},
+    statisticsSettingsChanged(offset){
+      if(!qeliReportOffsetValid(offset))return;
+      const previous=this.historyZoneOffset??this.statsLoadedOffset;
+      if(offset===this.statsConfiguredOffset&&(this.statsZoneKnown||!this.historyOpen||previous===offset))return;
+      this.cancelMonthList();this.cancelUserStatistics();this.cancelStatsExport();
+      this.statsData=null;this.statsUntil=null;this.statsAppliedQuery='';this.monthValues=[];
+      this.statsConfiguredOffset=offset;this.statsLoadedOffset=offset;this.statsZoneKnown=true;this.statsArchive=false;
+      if(!this.historyOpen)return this.refreshUserStatistics(true);
+      this.cancelHistoryRead();this.historyData=null;this.historyZoneOffset=offset;
+      // Preserve calendar dates, not the old zone's midnight. Rolling
+      // ranges and drill-downs shorter than a calendar day keep their instants.
+      const rezone=range=>{
+        if(!range)return null;
+        if(!range.calendar)return {...range,utcOffset:offset};
+        if(range.days>1){
+          const midnight=Math.floor((range.until+offset*60)/86400)*86400-offset*60;
+          return {...range,since:Math.max(0,midnight-(range.days-1)*86400),utcOffset:offset};
+        }
+        const shift=((range.utcOffset??previous)-offset)*60;
+        const since=Math.max(0,range.since+shift);
+        const until=Math.min(this.historyNow,range.until===this.historyNow?this.historyNow:range.until+shift);
+        return {...range,since,until,utcOffset:offset};
+      };
+      this.historyOriginRange=rezone(this.historyOriginRange);
+      if(this.historyPeriod==='month')return this.loadAvailableMonths();
+      this.historySelectedRange=rezone(this.historySelectedRange);
+      if(this.historySelectedRange?.since>this.historySelectedRange?.until){
+        this.historyError='Invalid statistics period';return;
+      }
+      this.historyOffset=0;this.historyTrafficOffset=0;
+      this.historyUntil=this.historySelectedRange?.until??null;
+      this.writeHistoryRoute();return this.loadUserHistory(0);
+    },
     get statsZoneLabel(){return qeliTf('Report time zone: {}',qeliReportOffsetLabel(this.statsLoadedOffset));},
     toggleStatsArchive(){this.statsArchive=!this.statsArchive;this.statsLoadedOffset=this.statsArchive?0:this.statsConfiguredOffset;return this.refreshUserStatistics(true);},
     get statsScopeLabel(){if(this.reportTab==='profiles')return this.qeliT('Profile statistics');return this.statsSelectedUsers.length===0?this.qeliT('General statistics'):this.statsSelectedUsers.length===1?qeliTf('Statistics for {}',this.statsSelectedUsers[0]):qeliTf('Statistics for {} selected users',this.statsSelectedUsers.length);},
@@ -450,7 +482,7 @@ function statisticsPage() {
       const zone=personal?this.historyZoneOffset:this.statsArchive?0:this.statsZoneKnown?this.statsLoadedOffset:null;
       if(personal){
         this.cancelHistoryRead();
-        this.cancelHistoryIndex();this.historyIndex=null;this.historyData=null;this.historyError='';this.historySelectedRange=null;
+        this.historyData=null;this.historyError='';this.historySelectedRange=null;
       }else{
         this.statsData=null;this.statsError='';this.statsUntil=null;this.statsPage=1;this.profilePage=1;
       }
@@ -506,7 +538,7 @@ function statisticsPage() {
       if(name==='history'){
         const size=this.historyRowsPerPage, total=this.historyTotal;
         return {page:1+Math.floor(this.historyPageOffset/size),pages:total===null?null:Math.ceil(total/size),
-          more:this.historyHasMore,busy:this.historyLoading||this.historyIndexLoading,move:direction=>this.historyPage(direction)};
+          more:this.historyHasMore,busy:this.historyLoading,move:direction=>this.historyPage(direction)};
       }
       return {page:this.statsData?.page||1,pages:this.statsPages,busy:this.statsLoading,
         move:direction=>name==='profiles'?this.setProfilePage(direction):this.setStatsPage(direction)};
@@ -589,6 +621,10 @@ function statisticsPage() {
       try{
         const r=await apiFetch('api/statistics/'+this.reportTab+'/export?'+query,{cache:'no-store',signal:controller.signal});
         if(sequence!==this.statsExportSequence||this.destroyed)return;
+        if(query.has('snapshot')&&this.snapshotExpired(r)){
+          // Never download a different report without the operator reviewing it.
+          return this.loadUserStatistics({renew:true});
+        }
         if(!r?.ok||typeof r.csv!=='string'||!r.csv.length||r.csv.length>16*1024*1024||!Number.isInteger(r.rows)||r.rows<0||r.rows>100000||r.since!==range.since||r.until!==range.until||(this.statsZoneKnown&&r.utc_offset_minutes!==this.statsLoadedOffset))throw Error(r?.error||'User statistics export unavailable');
         const blob=new Blob([r.csv],{type:'text/csv;charset=utf-8'});
         if(blob.size>16*1024*1024)throw Error('User statistics export unavailable');
@@ -599,7 +635,11 @@ function statisticsPage() {
       }catch(e){if(sequence===this.statsExportSequence)this.statsExportError=e.message||'User statistics export unavailable';}
       finally{clearTimeout(timeout);if(sequence===this.statsExportSequence){this.statsExportController=null;this.statsExportLoading=false;}}
     },
-    async loadUserStatistics({automatic=false,advance=false}={}){
+    snapshotExpired(reply){
+      return reply?.ok===false&&(reply.snapshot_expired===true||
+        reply.error==='Statistics snapshot expired or filters changed. Refresh the report.');
+    },
+    async loadUserStatistics({automatic=false,advance=false,renew=false}={}){
       if(this.destroyed||this.historyOpen||this.monthsLoading)return;
       if(this.statsPeriod==='month'&&!this.statsMonth)return;
       if(!automatic&&this.statsPeriod==='custom'&&!this.statsValidDates(this.statsFrom,this.statsTo)){this.statsPeriod='30';}
@@ -611,7 +651,7 @@ function statisticsPage() {
       const sequence=++this.statsSequence, sort=profiles?this.profileSort:this.statsSort, size=profiles?this.profilePageSize:this.statsPageSize, pin=advance?null:this.statsUntil,mode=profiles?this.profileMode:this.statsMode;
       this.statsAutoLoading=automatic;this.statsLoading=!automatic;if(!automatic)this.statsError='';
       const query=this.statsParams(pin);
-      if(!profiles&&pin!==null&&this.statsData?.snapshot){
+      if(!renew&&!profiles&&pin!==null&&this.statsData?.snapshot){
         const previous=new URLSearchParams(this.statsAppliedQuery);
         const filters=q=>{const copy=new URLSearchParams(q);for(const field of ['page','limit','snapshot','until','utc_offset_minutes'])copy.delete(field);return copy.toString();};
         if(filters(query)===filters(previous))query.set('snapshot',this.statsData.snapshot);
@@ -625,8 +665,15 @@ function statisticsPage() {
       const current=()=>!this.destroyed&&this.statsSequence===sequence;
       const number=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0, nullable=v=>v===null||number(v), count=v=>Number.isSafeInteger(v)&&v>=0;
       try{
-        const reply=await reader.read('api/statistics/'+(profiles?'profiles':'users')+'?'+query,{cache:'no-store'});
-        if(!reply.current||!current())return;const r=reply.result;
+        const read=()=>reader.read('api/statistics/'+(profiles?'profiles':'users')+'?'+query,{cache:'no-store'});
+        let reply=await read();
+        if(!reply.current||!current())return;
+        if(query.has('snapshot')&&this.snapshotExpired(reply.result)){
+          query.delete('snapshot');renew=true;
+          reply=await read();
+          if(!reply.current||!current())return;
+        }
+        const r=reply.result;
         if(!r?.ok||!this.statsTimeValid(r.since)||!this.statsTimeValid(r.until)||!this.statsTimeValid(r.server_time)||r.since>r.until||r.until>r.server_time||(pin!==null&&r.until!==pin)||!count(r.page)||r.page<1||!count(r.pages)||r.page>r.pages||r.page_size!==size||!count(r.matching_count)||!r.summary||!count(r.summary.accounts)||(!profiles&&!count(r.summary.recorded_users))||!nullable(r.summary.down_bytes)||!nullable(r.summary.up_bytes)||!count(r.summary.completed_sessions)||!number(r.summary.duration_secs)||!Array.isArray(r.rows)||r.rows.length>size||r.rows.some(p=>!p||typeof p.username!=='string'||!nullable(p.down_bytes)||!nullable(p.up_bytes)||!count(p.completed_sessions)||!number(p.duration_secs))||!['hour','day','week','month'].includes(r.chart?.bucket)||!Array.isArray(r.chart.points)||r.chart.points.length>100||r.chart.points.some(p=>!p||!this.statsTimeValid(p.t)||!number(p.down_bytes)||!number(p.up_bytes)))throw Error(r?.error||'User statistics unavailable or invalid filters');
         if(!profiles&&mode!=='users'&&(r.report?.mode!==mode||!['hour','day','week','month'].includes(r.report.bucket)||r.rows.some(p=>!this.statsTimeValid(p.t)||!this.statsTimeValid(p.since)||!this.statsTimeValid(p.until)||p.since>p.until||p.since<r.since||p.until>r.until)))throw Error('User statistics unavailable or invalid filters');
         const zoneKnown=qeliReportOffsetValid(r.utc_offset_minutes)&&qeliReportOffsetValid(r.configured_utc_offset_minutes);
@@ -641,6 +688,7 @@ function statisticsPage() {
           this.profilePage=r.page;
         }
         this.statsError='';this.statsZoneKnown=zoneKnown;this.statsConfiguredOffset=zoneKnown?r.configured_utc_offset_minutes:0;this.statsLoadedOffset=zoneKnown?r.utc_offset_minutes:0;this.statsData=r;this.statsUntil=r.until;this.statsServerTime=r.server_time;this.statsPage=r.page;this.statsLoadedSort=sort;this.statsLoadedMode=mode;this.statsAppliedQuery=query.toString();
+        if(renew)this.$dispatch?.('notify',{msg:this.qeliT('Report snapshot refreshed. Review the data before exporting.'),type:'info'});
         return true;
       }catch(e){if(current()){this.statsError=e.message||'User statistics unavailable or invalid filters';return false;}}
       finally{if(current()){this.statsReader=null;this.statsLoading=false;this.statsAutoLoading=false;}}
@@ -705,17 +753,24 @@ function statisticsPage() {
     get statsHoverStyle(){return '--dash-inspect-x:'+(this.statsHover?.position||'0%');},
     get statsHoverSide(){return (this.statsHover?.mid||0)>50?'dash-tooltip-before':'dash-tooltip-after';},
     get statsHoverLabel(){return this.statsHover?.label||'';},get statsHoverDown(){return this.statsHover?.down||'—';},get statsHoverUp(){return this.statsHover?.up||'—';},
-    openStatsUser(row){if(!this.statsData||!row.username)return;const from=this.statsLoadedMode==='user_periods'?row.since:this.statsData.since,to=this.statsLoadedMode==='user_periods'?row.until:this.statsData.until;return this.openUserHistory(row.username,{since:from,until:to,calendar:new URLSearchParams(this.statsAppliedQuery).get('days')!=='1',utcOffset:this.statsZoneKnown?this.statsLoadedOffset:null});},
+    openStatsUser(row){
+      if(!this.statsData||!row.username)return;
+      const single=this.statsLoadedMode==='user_periods', range=single?row:this.statsData;
+      const days=Number(new URLSearchParams(this.statsAppliedQuery).get('days'));
+      return this.openUserHistory(row.username,{
+        since:range.since,until:range.until,calendar:days!==1,days:single?null:days,
+        utcOffset:this.statsZoneKnown?this.statsLoadedOffset:null,
+      });
+    },
     historyOpen:false, historyUser:'', historyTab:'traffic', historyDays:7, historyData:null, historySelectedRange:null, historyZoneOffset:null,
     historyLoading:false, historyAutoLoading:false, historyError:'', historyPageSize:50, historyTrafficPageSize:50, historyOffset:0, historyUntil:null, historyReader:null, historySequence:0,
     get historyRangeLocked(){return !!this.historySelectedRange;},
     historyOriginRange:null, historyPeriod:'7', historyFrom:'', historyTo:'', historyMonth:'', historyClock:null,
     historyProfile:'', historyDuration:'', historySort:'newest', historyTrafficSort:'newest', historyTrafficOffset:0,
-    historyIndexSequence:0, historyIndex:null, historyIndexReader:null, historyIndexLoading:false, historyIndexCount:0, historyIndexError:'',
+    get historyFilterSupport(){return Array.isArray(this.historyData?.profiles);},
     get historyUsers(){return [...new Set([this.historyUser,...this.users.map(u=>u.username)])].filter(Boolean).sort((a,b)=>a.localeCompare(b));},
     get historyProfiles(){
-      const rows=this.historyIndex||this.historyData?.sessions||[];
-      return [...new Set([...this.profiles.map(p=>p.name),...rows.map(s=>s.profile),this.historyProfile])].filter(Boolean).sort();
+      return [...new Set([...(this.historyData?.profiles||[]),this.historyProfile])].filter(Boolean).sort();
     },
     get historyNow(){return this.historyClock??this.statsServerTime??Math.floor(Date.now()/1000);},
     get historyToday(){return this.statsDate(this.historyNow,this.historyZoneOffset??0);},
@@ -732,18 +787,7 @@ function statisticsPage() {
       return {since:from-offset,until:Math.min(this.historyNow,to+86399-offset),calendar:true,utcOffset:this.historyZoneOffset};
     },
     get historyFiltered(){return !!(this.historyProfile||this.historyDuration||this.historySort!=='newest');},
-    get historyResults(){
-      const rows=(this.historyIndex||[]).filter(s=>{
-        if(this.historyProfile&&s.profile!==this.historyProfile)return false;
-        const seconds=s.ended-s.started;
-        return !this.historyDuration||this.historyDuration===(seconds<60?'short':seconds<600?'medium':'long');
-      });
-      if(this.historySort==='oldest')rows.reverse();
-      if(this.historySort==='duration')rows.sort((a,b)=>(b.ended-b.started)-(a.ended-a.started));
-      if(this.historySort==='traffic')rows.sort((a,b)=>(b.down_bytes+b.up_bytes)-(a.down_bytes+a.up_bytes));
-      return rows;
-    },
-    get historySessions(){return this.historyIndex?this.historyResults.slice(this.historyOffset,this.historyOffset+this.historyPageSize):this.historyData?.sessions||[];},
+    get historySessions(){return this.historyData?.sessions||[];},
     get historyTrafficAvailable(){return !!this.historyData?.traffic;},
     get historyTrafficRows(){
       const rows=[...this.historyTraffic];
@@ -752,10 +796,10 @@ function statisticsPage() {
     },
     get historyPageOffset(){return this.historyTab==='traffic'?this.historyTrafficOffset:this.historyOffset;},
     get historyRowsPerPage(){return this.historyTab==='traffic'?this.historyTrafficPageSize:this.historyPageSize;},
-    get historyTotal(){return this.historyTab==='traffic'&&this.historyTraffic.length?this.historyTraffic.length:this.historyIndex?this.historyResults.length:null;},
+    get historyTotal(){return this.historyTab==='traffic'?this.historyTraffic.length:(this.historyData?.matching_count??null);},
     get historyHasMore(){return this.historyTotal===null?this.historyData?.has_more===true:this.historyPageOffset+this.historyRowsPerPage<this.historyTotal;},
     get historyRecording(){return this.historyData?.recording===true;},
-    get historyDurationLabel(){return qeliTf('Session duration: {}',this.statsDuration(this.historyResults.reduce((n,s)=>n+s.ended-s.started,0)));},
+    get historyDurationLabel(){return qeliTf('Session duration: {}',this.statsDuration(this.historyData?.duration_secs));},
     get historyBucket(){const t=this.historyData?.traffic;return t?.bucket||({3600:'hour',86400:'day',604800:'week'}[t?.step_secs]||'day');},
     get historyTraffic(){return this.historyData?.traffic?.points || [];},
     get historyZoneLabel(){return qeliTf('Report time zone: {}',qeliReportOffsetLabel(this.historyZoneOffset??0));},
@@ -775,7 +819,11 @@ function statisticsPage() {
       if(!window.history?.pushState||!window.location?.href)return;
       const url=new URL(window.location.href),query=new URLSearchParams({user:this.historyUser,tab:this.historyTab,days:String(this.historyDays)});
       const range=this.historySelectedRange;
-      if(range){query.set('since',range.since);query.set('until',range.until);if(range.calendar)query.set('calendar','1');}
+      if(range){
+        query.set('since',range.since);query.set('until',range.until);
+        if(range.calendar)query.set('calendar','1');
+        if(range.days>1)query.set('report_days',range.days);
+      }
       if(qeliReportOffsetValid(this.historyZoneOffset))query.set('offset',this.historyZoneOffset);
       url.hash='history?'+query;
       window.history[push?'pushState':'replaceState']({qeliHistory:push||window.history.state?.qeliHistory===true},'',url);
@@ -783,6 +831,8 @@ function statisticsPage() {
     restoreHistoryRoute(){
       if(this.destroyed||this.restoringUserPage)return false;
       const hash=window.location?.hash||'';
+      this.directoryPending=!!this.readErrors.users&&hash.startsWith('#history?');
+      if(this.directoryPending)return true;
       if(hash.startsWith('#history?')){
         const query=new URLSearchParams(hash.slice(9)),name=query.get('user'),days=Number(query.get('days'));
         const since=Number(query.get('since')),until=Number(query.get('until')),offset=query.has('offset')?Number(query.get('offset')):null;
@@ -790,18 +840,20 @@ function statisticsPage() {
         if(this.users.some(u=>u.username===name)&&[1,7,30,90,365,730].includes(days)&&(offset===null||qeliReportOffsetValid(offset))&&
           (!hasRange||(query.has('since')&&query.has('until')&&this.statsTimeValid(since)&&this.statsTimeValid(until)&&until>=since&&until-since<=730*86400))){
           this.historyDays=days;this.historyTab=query.get('tab')==='sessions'?'sessions':'traffic';
-          this.openUserHistory(name,hasRange?{since,until,calendar:query.get('calendar')==='1',utcOffset:offset}:null,true,offset);
+          const span=Number(query.get('report_days'));
+          const rangeDays=Number.isInteger(span)&&span>1&&span<=730?span:null;
+          this.openUserHistory(name,hasRange?{since,until,calendar:query.get('calendar')==='1',utcOffset:offset,days:rangeDays}:null,true,offset);
           return true;
         }
       }
-      if(this.historyOpen){this.closeUserHistory();this.scrollHistoryTop();if(!this.statsData)this.refreshUserStatistics();}
+      if(this.historyOpen){this.closeUserHistory();this.scrollHistoryTop();if(!this.statsData)this.refreshUserStatistics(true);}
       return false;
     },
     scrollHistoryTop(){document.querySelector?.('.panel-main')?.scrollTo?.(0,0);},
     backToStatistics(){
       if(window.history?.state?.qeliHistory)return window.history.back();
       if(window.history?.replaceState){const url=new URL(window.location.href);url.hash='';window.history.replaceState(null,'',url);}
-      this.closeUserHistory();this.scrollHistoryTop();if(!this.statsData)return this.refreshUserStatistics();
+      this.closeUserHistory();this.scrollHistoryTop();if(!this.statsData)return this.refreshUserStatistics(true);
     },
     openUserHistory(username,range=null,fromRoute=false,zone=null){
       this.closeUserHistory();this.cancelUserStatistics();this.cancelStatsExport();
@@ -813,8 +865,8 @@ function statisticsPage() {
       this.scrollHistoryTop();return this.refreshUserHistory();
     },
     closeUserHistory(){
-      this.cancelMonthList();this.cancelHistoryRead();this.cancelHistoryIndex();
-      this.historyOpen=false;this.personalMonths=[];this.historyData=null;this.historyIndex=null;this.historyOriginRange=null;this.historyUser='';this.historySelectedRange=null;this.historyZoneOffset=null;this.historyError='';this.clearStatsHover();
+      this.cancelMonthList();this.cancelHistoryRead();
+      this.historyOpen=false;this.personalMonths=[];this.historyData=null;this.historyOriginRange=null;this.historyUser='';this.historySelectedRange=null;this.historyZoneOffset=null;this.historyError='';this.clearStatsHover();
     },
     cancelHistoryRead(){
       this.historySequence++;this.historyReader?.cancel();this.historyReader=null;
@@ -843,57 +895,31 @@ function statisticsPage() {
       this.historySelectedRange=this.historyDraftRange;this.writeHistoryRoute();return this.refreshUserHistory();
     },
     refreshUserHistory(){
-      this.resetHistoryFilters();this.historyIndex=null;this.clearStatsHover();this.historyTrafficOffset=0;
+      this.clearHistoryFilters();this.historyData=null;this.clearStatsHover();this.historyTrafficOffset=0;
       this.historyUntil=this.historySelectedRange?.until??null;this.historyOffset=0;
       return this.loadUserHistory(0);
     },
     changeHistoryPageSize(){
       if(this.historyAutoLoading)this.cancelHistoryRead();
-      if(this.historyIndex){this.historyOffset=0;return;}
       return this.loadUserHistory(0);
     },
     historyPage(direction){
-      if(this.historyLoading||this.historyIndexLoading||(direction<0&&this.historyPageOffset===0)||(direction>0&&!this.historyHasMore))return;
+      if(this.historyLoading||(direction<0&&this.historyPageOffset===0)||(direction>0&&!this.historyHasMore))return;
       const offset=Math.max(0,this.historyPageOffset+direction*this.historyRowsPerPage);
       if(this.historyAutoLoading)this.cancelHistoryRead();
-      if(this.historyTab==='traffic'&&this.historyTraffic.length){this.historyTrafficOffset=offset;return;}
-      if(this.historyIndex){this.historyOffset=offset;return;}
+      if(this.historyTab==='traffic'){this.historyTrafficOffset=offset;return;}
       return this.loadUserHistory(offset);
     },
-    cancelHistoryIndex(){
-      this.historyIndexSequence++;this.historyIndexReader?.cancel();this.historyIndexReader=null;
-      this.historyIndexLoading=false;this.historyIndexError='';this.historyIndexCount=0;
+    clearHistoryFilters(){
+      this.historyProfile='';this.historyDuration='';this.historySort='newest';
     },
     resetHistoryFilters(){
-      this.cancelHistoryIndex();this.historyProfile='';this.historyDuration='';this.historySort='newest';
-      if(this.historyIndex)this.historyOffset=0;
+      this.clearHistoryFilters();
+      return this.filterHistory();
     },
-    async filterHistory(){
-      if(!this.historyData||this.historyIndexLoading)return;
-      if(this.historyAutoLoading)this.cancelHistoryRead();
-      this.historyIndexError='';
-      if(this.historyIndex){this.historyOffset=0;return;}
-      if(!this.historyFiltered)return;
-      // Do not filter just the visible page. Keep the original result available on failure.
-      const sequence=++this.historyIndexSequence,reader=qeliLatestReader();this.historyIndexReader=reader;this.historyIndexLoading=true;
-      const snapshot=this.historyData,rows=this.historyOffset===0?[...snapshot.sessions]:[];
-      const current=()=>this.historyIndexSequence===sequence&&this.historyOpen&&!this.destroyed;
-      try{
-        let more=true;
-        while(more&&current()){
-          this.historyIndexCount=rows.length;
-          if(rows.length>=5000)throw Error('Too many sessions to filter. Choose a shorter period.');
-          const query=new URLSearchParams({since:snapshot.since,until:snapshot.until,limit:'100',offset:rows.length,traffic:'false',rollup:'true'});
-          if(this.historySelectedRange?.calendar)query.set('calendar','true');
-          if(qeliReportOffsetValid(this.historyZoneOffset))query.set('utc_offset_minutes',this.historyZoneOffset);
-          const r=await this.readHistoryPage(reader,query,current);
-          if(!r||!current())return;
-          if(r.since!==snapshot.since||r.until!==snapshot.until||!r.sessions.length&&r.has_more)throw Error('Session history unavailable');
-          rows.push(...r.sessions);more=r.has_more;
-        }
-        if(current()){this.historyIndex=rows;this.historyOffset=0;}
-      }catch(e){if(current()){this.resetHistoryFilters();this.historyIndexError=e.message||'Session history unavailable';}}
-      finally{if(current()){this.historyIndexLoading=false;this.historyIndexReader=null;}}
+    filterHistory(){
+      if(!this.historyFilterSupport||this.historyLoading)return;
+      return this.loadUserHistory(0);
     },
     async readHistoryPage(reader,query,current,username=this.historyUser){
       const reply=await reader.read('api/statistics/sessions/'+encodeURIComponent(username)+'?'+query,{cache:'no-store'});
@@ -904,6 +930,13 @@ function statisticsPage() {
         !Array.isArray(r.sessions)||r.sessions.length>Number(query.get('limit'))||typeof r.has_more!=='boolean'||
         r.sessions.some(p=>!p||typeof p.session_id!=='string'||typeof p.profile!=='string'||!time(p.started)||!time(p.ended)||p.ended<p.started||!bytes(p.down_bytes)||!bytes(p.up_bytes)))throw Error(r?.error||'Session history unavailable');
       if(r.utc_offset_minutes!==undefined&&!qeliReportOffsetValid(r.utc_offset_minutes)||query.has('utc_offset_minutes')&&r.utc_offset_minutes!==Number(query.get('utc_offset_minutes')))throw Error('Session history unavailable');
+      if(r.profiles!==undefined||r.matching_count!==undefined||r.duration_secs!==undefined){
+        const offset=Number(query.get('offset')),limit=Number(query.get('limit'));
+        if(!Array.isArray(r.profiles)||r.profiles.some(name=>typeof name!=='string')||
+          !Number.isSafeInteger(r.matching_count)||r.matching_count<0||!Number.isSafeInteger(r.duration_secs)||r.duration_secs<0||
+          r.sessions.length!==Math.min(limit,Math.max(0,r.matching_count-offset))||
+          r.has_more!==(offset+limit<r.matching_count))throw Error('Session history unavailable');
+      }else if(query.has('profile')||query.has('duration')||query.has('sort'))throw Error('Update the server to filter sessions.');
       return r;
     },
     async loadUserHistory(offset,automatic=false){
@@ -914,13 +947,17 @@ function statisticsPage() {
       const sequence=++this.historySequence;
       // Keep the displayed snapshot and its pagination anchor until a fresh page is validated.
       this.historyAutoLoading=automatic;this.historyLoading=!automatic;
-      if(!automatic){this.historyError='';if(!offset)this.historyData=null;}
+      if(!automatic)this.historyError='';
+      const keepTraffic=!!this.historyData&&!automatic&&until!==null;
+      const filters={historyProfile:this.historyProfile,historyDuration:this.historyDuration,historySort:this.historySort,historyPageSize:this.historyPageSize};
       const current=()=>this.historyOpen&&!this.destroyed&&this.historySequence===sequence&&this.historyUser===owner&&this.historyDays===days&&this.historyUntil===until;
-      const query=new URLSearchParams({limit:String(this.historyPageSize),offset:String(offset),traffic:offset?'false':'true',rollup:'true'});
+      const query=new URLSearchParams({limit:String(this.historyPageSize),offset:String(offset),traffic:String(!keepTraffic),rollup:'true'});
       if(this.historySelectedRange){query.set('since',String(this.historySelectedRange.since));if(this.historySelectedRange.calendar)query.set('calendar','true');}else query.set('days',String(days));
       if(!automatic&&until!==null)query.set('until',String(until));
       if(qeliReportOffsetValid(this.historyZoneOffset))query.set('utc_offset_minutes',String(this.historyZoneOffset));
-      const bytes=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0;
+      if(this.historyProfile)query.set('profile',this.historyProfile);
+      if(this.historyDuration)query.set('duration',this.historyDuration);
+      if(this.historySort!=='newest')query.set('sort',this.historySort);
       try{
         const r=await this.readHistoryPage(reader,query,current);
         if(!r||!current())return;
@@ -928,18 +965,31 @@ function statisticsPage() {
         this.historyZoneOffset=qeliReportOffsetValid(r.utc_offset_minutes)?r.utc_offset_minutes:null;
         let traffic=null;
         if(r.traffic&&Array.isArray(r.traffic.points)&&r.traffic.points.every(p=>p&&time(p.t)&&bytes(p.down_bytes)&&bytes(p.up_bytes)&&bytes(p.discontinuities)))traffic=r.traffic;
-        if(offset)traffic=this.historyData?.traffic||null;
+        if(keepTraffic)traffic=this.historyData?.traffic||null;
         this.historyClock=this.statsTimeValid(r.server_time)?r.server_time:this.historyClock??r.until;
         this.historyError='';
-        this.historyIndex=offset===0&&!r.has_more?r.sessions:null;
-        this.historyData={sessions:r.sessions,has_more:r.has_more,recording:r.recording,traffic,since:r.since,until:r.until};this.historyUntil=r.until;this.historyOffset=offset;
-      }catch(e){if(current())this.historyError=e.message||'Session history unavailable';}
+        this.historyData={...r,traffic,filters};this.historyUntil=r.until;this.historyOffset=offset;
+      }catch(e){
+        if(!current())return;
+        if(this.historyData?.filters)Object.assign(this,this.historyData.filters);
+        this.historyError=e.message||'Session history unavailable';
+      }
       finally{if(this.historySequence===sequence){this.historyReader=null;this.historyLoading=false;this.historyAutoLoading=false;}}
     },
     async refreshLive() {
       if(this.destroyed||this.restoringUserPage||this.monthsLoading||qeliPolling.paused||document.hidden)return true;
+      if(this.readErrors.users){
+        if(this.directoryReader)return true;
+        await this.loadDirectory();
+        if(this.destroyed||this.historyOpen)return true;
+        if(this.directoryPending){
+          if(this.readErrors.users)return false;
+          this.directoryPending=false;
+          if(this.restoreHistoryRoute())return true;
+        }
+      }
       if(this.historyOpen){
-        if(!this.historySelectedRange&&!this.historyLoading&&!this.historyAutoLoading&&!this.historyIndexLoading&&!this.historyFiltered&&!this.historyOffset&&!this.historyTrafficOffset&&!this.statsHover&&!this.historyIndexError&&!['custom','month'].includes(this.historyPeriod))return this.loadUserHistory(0,!!this.historyData);
+        if(!this.historySelectedRange&&!this.historyLoading&&!this.historyAutoLoading&&!this.historyOffset&&!this.historyTrafficOffset&&!this.statsHover&&!['custom','month'].includes(this.historyPeriod))return this.loadUserHistory(0,!!this.historyData);
         return true;
       }
       return this.refreshStatisticsLive();
@@ -953,17 +1003,22 @@ function statisticsPage() {
       this.refreshTimer=qeliPoll(()=>this.refreshLive(),qeliStatusRefreshMs());
       this.visibilityHandler=()=>{if(!this.destroyed&&!document.hidden&&!qeliPolling.paused)this.refreshLive();};
       document.addEventListener('visibilitychange',this.visibilityHandler);
+      await this.loadDirectory();
+      if(this.destroyed)return;
+      this.restoringUserPage=false;
+      if(!this.restoreHistoryRoute())return this.refreshUserStatistics(true);
+    },
+    directoryPending:false,
+    async loadDirectory(){
       const reader=qeliLatestReader();this.directoryReader=reader;
       try{
         const reply=await reader.read('api/users',{cache:'no-store'});
         if(!reply.current||this.destroyed)return;
         if(!reply.result?.ok||!Array.isArray(reply.result.users))throw Error('User list unavailable');
         this.users=reply.result.users.filter(u=>typeof u?.username==='string'&&u.username).map(u=>({username:u.username}));
+        this.readErrors.users='';
       }catch(e){if(!this.destroyed)this.readErrors.users=e.message||'User list unavailable';}
       finally{this.directoryReader=null;}
-      if(this.destroyed)return;
-      this.restoringUserPage=false;
-      if(!this.restoreHistoryRoute())return this.refreshUserStatistics(true);
     },
     destroy(){
       this.destroyed=true;this.directoryReader?.cancel();this.closeUserHistory();this.cancelUserStatistics();this.cancelStatsExport();
