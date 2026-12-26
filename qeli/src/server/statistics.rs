@@ -815,7 +815,7 @@ impl Statistics {
                 params![account_key, since, until, profile, limit, offset],
                 |r| {
                     Ok(json!({
-                        "session_id":r.get::<_,String>(0),"profile":r.get::<_,String>(1)?,
+                        "session_id":r.get::<_,String>(0)?,"profile":r.get::<_,String>(1)?,
                         "started":r.get::<_,u64>(2)?,"ended":r.get::<_,u64>(3)?,
                         "down_bytes":r.get::<_,u64>(4)?,"up_bytes":r.get::<_,u64>(5)?
                     }))

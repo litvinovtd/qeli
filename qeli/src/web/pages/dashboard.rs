@@ -21,7 +21,10 @@ pub async fn dashboard(State(state): State<Arc<ServerState>>, headers: HeaderMap
         .replace("{{page}}", "dashboard")
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
         .replace("{{content}}", &content)
-        .replace("{{kick_dialog}}", include_str!("../templates/kick_dialog.html"));
+        .replace(
+            "{{kick_dialog}}",
+            include_str!("../templates/kick_dialog.html"),
+        );
 
     Html(html).into_response()
 }
@@ -50,7 +53,7 @@ mod tests {
             "selectConnections('peers')",
             "api/usage/summary",
             "api/transport/health",
-            "api/transport/peers?",
+            "await qeliReadPeers(",
             "api/logs/operations",
             "api/client/profiles",
             "limitLabel(c)",
@@ -63,6 +66,8 @@ mod tests {
             assert!(DASHBOARD.contains(marker), "missing {marker}");
         }
         for marker in [
+            "async function qeliReadPeers(",
+            "api/transport/peers?",
             "qeli-settings-dialog",
             "panel-settings-link",
             "@click=\"downloadBackup()\"",
