@@ -15,8 +15,8 @@ Values are bytes, not packets. There is no additional `auto` key.
 | Receive | `recv_buffer_size` | `perf.udp.recv_buffer_size` |
 | Send | `send_buffer_size` | `perf.udp.send_buffer_size` |
 
-- Receive key **absent**: auto, initial request 4194304 (4 MiB), then bounded
-  8/16 MiB rungs. Server startup/cap may be lower under the shared UDP-worker RAM budget.
+- With the receive key **absent**, auto starts at 2 MiB on the server and 4 MiB
+  on clients. The server's shared UDP worker budget can lower the start and cap.
 - Explicit number, including `4194304`: fixed request, no automatic growth.
 - Explicit `0`: preserve the OS value; neither auto nor a zero-length buffer.
 - Maximum manual request: 67108864 (64 MiB) per socket. The server also checks
@@ -47,12 +47,15 @@ not complete runnable configurations.
 
 ## Automatic behavior and limits
 
-About once per second the controller considers received wire traffic, local
-socket drops and its own tick delay. Measured rate and a stall budget of at
-least 50 ms determine demand; local overflow also permits the next rung.
-On Linux and Android, when socket statistics are available, 75% receive queue
-occupancy also permits growth. The controller compares raw kernel queue bytes
-with the actual `SO_RCVBUF`, including queue accounting overhead.
+Once per second the controller estimates demand from incoming traffic and a
+stall allowance of at least 50 ms. It measures lateness against the timer
+deadline. Local drops or a queue at 75% of the raw socket capacity can also
+trigger growth. The first step from 2 to 4 MiB remains available under load.
+On servers with queue telemetry and at least 4 MiB granted,
+the controller defers growth if this or the previous sample reached 12.5%
+of raw capacity and the socket received traffic. At one local drop per 200
+received datagrams or more, it permits growth even with a persistent backlog.
+Queue and capacity measurements include kernel accounting overhead.
 Growth is capped and live buffers never shrink. Network sequence gaps alone
 do not trigger memory growth.
 
@@ -91,8 +94,17 @@ and does not shrink a live queue. The 16 MiB per-auto-socket cap remains; actual
 requests can be lower. A network candidate retains its controller after COMMIT;
 the previous controller retains its reservation until the old receiver drains.
 
-Explicit fixed/`0`, sending, TCP and server socket policy keep their meaning.
-FORCE is enabled for Linux auto clients, not Android/iOS/macOS/Windows builds.
+## Linux server automatic receive buffers
+
+With `recv_buffer_size` omitted, each Linux UDP listener can also use
+`SO_RCVBUFFORCE` if the ordinary request is clipped. Growth follows the
+2 → 4 → 8 → 16 MiB steps within the server's aggregate allocation for all profiles,
+addresses and workers. A single flow uses one socket's queue. The controller
+verifies the grant and keeps the working queue if permission is denied.
+It does not change sysctls. Larger queues may increase latency under load.
+
+Explicit fixed/`0` receive settings, sending and TCP keep their meaning.
+FORCE is disabled on Android/iOS/macOS/Windows.
 
 ## Android and other clients
 

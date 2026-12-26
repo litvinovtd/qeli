@@ -892,7 +892,7 @@ impl Default for UdpPerfConfig {
 }
 
 fn default_udp_recv_buffer() -> u32 {
-    crate::transport_core::udp_buffer::AUTO_INITIAL_RECV_BYTES
+    crate::transport_core::udp_buffer::SERVER_INITIAL_RECV_BYTES
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, Clone)]

@@ -13591,8 +13591,7 @@ pub(crate) async fn run_udp_tunnel(
     });
     let mut idle_check = tokio::time::interval(Duration::from_secs(5));
     idle_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut udp_buffer_tick = tokio::time::interval(Duration::from_secs(1));
-    udp_buffer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut udp_buffer_tick = UdpBufferController::timer();
     let mut last_activity = tokio::time::Instant::now();
     #[cfg(all(
         any(
@@ -14044,7 +14043,7 @@ pub(crate) async fn run_udp_tunnel(
                 }
             }
 
-            _ = udp_buffer_tick.tick() => {
+            due = udp_buffer_tick.tick() => {
                 #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                 direct_paths.refresh().await;
                 if last_path_diagnostic.elapsed() >= Duration::from_secs(10) {
@@ -14055,7 +14054,7 @@ pub(crate) async fn run_udp_tunnel(
                     }
                     last_path_diagnostic = std::time::Instant::now();
                 }
-                udp_buffer.tick(socket.raw_socket());
+                udp_buffer.tick(socket.raw_socket(), due, None);
             }
 
             _ = candidate_tick.tick(), if observe_udp_path_updates => {

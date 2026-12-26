@@ -2384,8 +2384,7 @@ pub(crate) async fn run_udp_server(
 
     let mut cleanup_tick = tokio::time::interval(std::time::Duration::from_secs(30));
     cleanup_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut udp_buffer_tick = tokio::time::interval(std::time::Duration::from_secs(1));
-    udp_buffer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut udp_buffer_tick = UdpBufferController::timer();
 
     // Partial ClientHello reassembly, keyed by source address: the UDP handshake is
     // fragmented to dodge IP fragmentation on mobile / CGNAT paths (which drop IP
@@ -2578,8 +2577,8 @@ pub(crate) async fn run_udp_server(
                 }
             }
 
-            _ = udp_buffer_tick.tick() => {
-                udp_buffer.tick(socket.raw_socket());
+            due = udp_buffer_tick.tick() => {
+                udp_buffer.tick(socket.raw_socket(), due, Some(ingress.dispatched_datagrams));
                 if log::log_enabled!(target: "qeli_udp_rx", log::Level::Debug) {
                     use portable_atomic::Ordering::Relaxed;
                     let datagrams = receive_counters.datagrams.load(Relaxed);

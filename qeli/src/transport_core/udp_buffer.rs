@@ -1,9 +1,9 @@
 //! Observable, bounded UDP socket-buffer policy shared by every client and the server.
 //!
 //! UDP has no receive-window autotuner.  A small kernel queue therefore drops datagrams
-//! whenever the userspace receive task is descheduled briefly.  This controller keeps the
-//! proven 4 MiB value as the initial request, measures the actual value granted by the OS and,
-//! only for an implicit/default setting, grows in two bounded rungs (8/16 MiB).  It never
+//! whenever the userspace receive task is descheduled briefly. Automatic requests start
+//! at 2 MiB on the server and 4 MiB on clients. The controller measures the actual grant
+//! and can grow it to 16 MiB within the socket budget. It never
 //! shrinks a live socket and never reacts to wire sequence gaps: those may be real network
 //! loss, which allocating local memory cannot repair.
 
@@ -17,6 +17,7 @@ use tokio::net::UdpSocket;
 mod receive;
 use receive::ReceiveBufferRequest;
 
+pub(crate) const SERVER_INITIAL_RECV_BYTES: u32 = 2 * 1024 * 1024;
 pub(crate) const AUTO_INITIAL_RECV_BYTES: u32 = 4 * 1024 * 1024;
 pub(crate) const AUTO_MAX_RECV_BYTES: u32 = 16 * 1024 * 1024;
 /// Upper bound for an explicit per-socket override. Automatic mode deliberately has the
@@ -252,8 +253,8 @@ pub(crate) struct UdpBufferPolicy {
     /// True only when `recv_buffer_size` was absent.  An explicit number is a fixed manual
     /// override and `0` keeps the OS default exactly as before.
     pub automatic_receive: bool,
-    /// Linux clients may use a bounded per-socket FORCE fallback in auto mode.
-    /// Server limits and explicit fixed/zero overrides keep their existing policy.
+    /// Linux auto clients reserve dynamically. Server sockets already have a
+    /// per-socket share of the aggregate plan in `max_receive_bytes`.
     pub client: bool,
     pub max_receive_bytes: u32,
 }
@@ -311,7 +312,7 @@ pub(crate) fn plan_aggregate_udp_budget(
         .min(u64::from(AUTO_MAX_RECV_BYTES))
         .min(u64::from(u32::MAX)) as u32;
     Ok(AggregateUdpBudgetPlan {
-        auto_initial_recv_bytes: AUTO_INITIAL_RECV_BYTES.min(maximum),
+        auto_initial_recv_bytes: SERVER_INITIAL_RECV_BYTES.min(maximum),
         auto_max_recv_bytes: maximum,
         budget_bytes: budget,
         socket_count,
@@ -327,6 +328,7 @@ pub(crate) struct UdpBufferController {
     granted_recv_bytes: u32,
     bytes_in_window: u64,
     smoothed_bytes_per_second: u64,
+    pressure: ReceivePressure,
     last_tick: Instant,
     socket_inode: Option<u64>,
     last_kernel_drops: Option<u64>,
@@ -358,8 +360,7 @@ impl UdpBufferController {
                 );
             }
         }
-        let mut receive_request =
-            ReceiveBufferRequest::new(&socket_ref, policy.client, policy.automatic_receive);
+        let mut receive_request = ReceiveBufferRequest::new(&socket_ref, policy);
         let requested_recv_bytes = receive_request
             .request(&socket_ref, policy.receive_bytes, &label)
             .unwrap_or_else(|| {
@@ -420,6 +421,7 @@ impl UdpBufferController {
             granted_recv_bytes: granted.min(u32::MAX as usize) as u32,
             bytes_in_window: 0,
             smoothed_bytes_per_second: 0,
+            pressure: ReceivePressure::default(),
             last_tick: Instant::now(),
             socket_inode,
             last_kernel_drops,
@@ -533,15 +535,26 @@ impl UdpBufferController {
         self.counters.note_internal_drop(reason);
     }
 
+    /// The interval owns the cadence. Adjacent wakes can straddle the deadline
+    /// (e.g. 1001 ms then 999 ms) without missing a sampling window.
+    pub(crate) fn timer() -> tokio::time::Interval {
+        let start = tokio::time::Instant::now() + TUNE_INTERVAL;
+        let mut timer = tokio::time::interval_at(start, TUNE_INTERVAL);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        timer
+    }
+
     /// Poll local evidence and, if the implicit policy needs it, grow one rung.  This method
     /// is intentionally synchronous and cheap: two getsockopt calls plus `/proc` reads
     /// per second on Linux/Android, and no filesystem work on other platforms.
-    pub(crate) fn tick(&mut self, socket: &UdpSocket) {
+    pub(crate) fn tick(
+        &mut self,
+        socket: &UdpSocket,
+        due: tokio::time::Instant,
+        received_total: Option<u64>,
+    ) {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.last_tick);
-        if elapsed < TUNE_INTERVAL {
-            return;
-        }
         self.last_tick = now;
         #[cfg(all(target_os = "linux", any(test, feature = "client", feature = "server")))]
         if self.receive_request.registration_pending() {
@@ -568,10 +581,16 @@ impl UdpBufferController {
 
         let (kernel_drop_delta, rx_queue) = self.poll_kernel_queue();
         let high_occupancy = receive_queue_near_capacity(rx_queue, receive_os_bytes);
-        let scheduler_delay = elapsed.saturating_sub(TUNE_INTERVAL);
-        let stall_budget = MIN_STALL_BUDGET.max(scheduler_delay.saturating_mul(2));
-        let required =
-            (u128::from(self.smoothed_bytes_per_second) * stall_budget.as_millis()) / 1000;
+        let stall_budget = stall_budget(now, due.into_std());
+        // After idle, protect the first active server window from a stale low average.
+        let rate = if sample_rate == 0 {
+            0
+        } else if self.policy.client {
+            self.smoothed_bytes_per_second
+        } else {
+            self.smoothed_bytes_per_second.max(sample_rate)
+        };
+        let required = (u128::from(rate) * stall_budget.as_millis()) / 1000;
         let required = required.min(u128::from(u32::MAX)) as u32;
 
         let granted = self.granted_recv_bytes;
@@ -580,7 +599,13 @@ impl UdpBufferController {
         }
         let retry = self.retry_growth_until.is_some_and(|until| now < until);
         let rung = self.requested_recv_bytes.min(granted);
-        if !growth_needed(
+        if self.pressure.defer_growth(
+            received_total,
+            rx_queue,
+            receive_os_bytes,
+            kernel_drop_delta,
+            granted,
+        ) || !growth_needed(
             self.policy.automatic_receive,
             rung,
             self.policy.max_receive_bytes,
@@ -626,7 +651,7 @@ impl UdpBufferController {
             } else {
                 "measured rate/stall budget"
             },
-            self.smoothed_bytes_per_second.saturating_mul(8) / 1_000_000,
+            rate.saturating_mul(8) / 1_000_000,
             kernel_drop_delta
         );
     }
@@ -723,8 +748,50 @@ impl Drop for UdpBufferController {
     }
 }
 
+fn stall_budget(now: Instant, due: Instant) -> Duration {
+    MIN_STALL_BUDGET.max(now.saturating_duration_since(due).saturating_mul(2))
+}
+
+#[derive(Default)]
+struct ReceivePressure {
+    last_received: u64,
+    busy_last: bool,
+}
+
+impl ReceivePressure {
+    /// A busy server queue can absorb extra memory as latency. Wait for two
+    /// clear samples before growing on rate alone. Use the existing per-socket
+    /// dispatch counter so that this costs nothing in the datagram loop.
+    fn defer_growth(
+        &mut self,
+        received_total: Option<u64>,
+        queued: Option<usize>,
+        raw_capacity: usize,
+        drops: u64,
+        granted: u32,
+    ) -> bool {
+        let Some(total) = received_total else {
+            return false;
+        };
+        let received = total.saturating_sub(self.last_received);
+        self.last_received = total;
+        let Some(bytes) = queued.filter(|_| raw_capacity > 0) else {
+            self.busy_last = false;
+            return false;
+        };
+        let busy = bytes >= raw_capacity.div_ceil(8);
+        let recently_busy = busy || self.busy_last;
+        self.busy_last = busy;
+        // Allow the first step to 4 MiB for throughput. At least one local
+        // drop per 200 received datagrams also overrides a persistent backlog.
+        recently_busy && granted >= AUTO_INITIAL_RECV_BYTES && drops.saturating_mul(200) < received
+    }
+}
+
 fn next_rung(current: u32, maximum: u32) -> u32 {
-    let candidate = if current < AUTO_MIDDLE_RECV_BYTES {
+    let candidate = if current < AUTO_INITIAL_RECV_BYTES {
+        AUTO_INITIAL_RECV_BYTES
+    } else if current < AUTO_MIDDLE_RECV_BYTES {
         AUTO_MIDDLE_RECV_BYTES
     } else {
         AUTO_MAX_RECV_BYTES
@@ -1038,8 +1105,56 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn timer_jitter_does_not_skip_samples_or_inflate_demand() {
+        let start = tokio::time::Instant::now();
+        let mut timer = UdpBufferController::timer();
+        for (i, ms) in [1001, 999].into_iter().enumerate() {
+            tokio::time::advance(Duration::from_millis(ms)).await;
+            let due = timer.tick().await;
+            assert_eq!(due, start + TUNE_INTERVAL * (i as u32 + 1));
+            let now = tokio::time::Instant::now();
+            assert_eq!(
+                stall_budget(now.into_std(), due.into_std()),
+                MIN_STALL_BUDGET
+            );
+        }
+        let due = Instant::now();
+        assert_eq!(
+            stall_budget(due + Duration::from_millis(1), due),
+            MIN_STALL_BUDGET
+        );
+        assert_eq!(
+            stall_budget(due + Duration::from_millis(80), due),
+            Duration::from_millis(160)
+        );
+    }
+
     #[test]
-    fn auto_growth_is_bounded_to_two_rungs() {
+    fn standing_queue_defers_growth_until_drained_or_loss_is_material() {
+        let mut pressure = ReceivePressure::default();
+        let size = AUTO_INITIAL_RECV_BYTES;
+        assert!(pressure.defer_growth(Some(1000), Some(100), 800, 4, size));
+        assert!(pressure.defer_growth(Some(2000), Some(799), 800, 0, size));
+        assert!(pressure.defer_growth(Some(3000), Some(0), 800, 0, size));
+        assert!(!pressure.defer_growth(Some(4000), Some(0), 800, 0, size));
+        assert!(!pressure.defer_growth(Some(5000), Some(799), 800, 5, size));
+        assert!(!pressure.defer_growth(Some(5000), Some(799), 800, 1, size));
+        assert!(!pressure.defer_growth(Some(6000), None, 800, 0, size));
+        assert!(!pressure.defer_growth(Some(7000), Some(799), 800, 0, SERVER_INITIAL_RECV_BYTES));
+        assert!(!pressure.defer_growth(None, Some(799), 800, 0, size));
+    }
+
+    #[test]
+    fn auto_growth_is_bounded_by_socket_budget() {
+        assert_eq!(
+            next_rung(SERVER_INITIAL_RECV_BYTES, AUTO_MAX_RECV_BYTES),
+            AUTO_INITIAL_RECV_BYTES
+        );
+        assert_eq!(
+            next_rung(SERVER_INITIAL_RECV_BYTES, 3 * 1024 * 1024),
+            3 * 1024 * 1024
+        );
         assert_eq!(
             next_rung(AUTO_INITIAL_RECV_BYTES, AUTO_MAX_RECV_BYTES),
             8 * 1024 * 1024
@@ -1105,8 +1220,9 @@ mod tests {
             }
         }
         assert!(high_occupancy);
-        controller.last_tick -= TUNE_INTERVAL;
-        controller.tick(&receiver);
+        // A punctual wake after a slightly late tick must still sample the socket.
+        controller.last_tick = Instant::now() - Duration::from_millis(999);
+        controller.tick(&receiver, tokio::time::Instant::now(), Some(0));
         assert_eq!(controller.requested_recv_bytes, 32 * 1024);
         assert_eq!(counters.grow_events.load(Ordering::Relaxed), 1);
         assert_eq!(counters.kernel_drops.load(Ordering::Relaxed), 0);
@@ -1118,7 +1234,7 @@ mod tests {
         let plan = plan_aggregate_udp_budget(8 * gib, 128, 128, 0).unwrap();
         assert_eq!(plan.budget_bytes, gib);
         assert_eq!(plan.auto_max_recv_bytes, 4 * 1024 * 1024);
-        assert_eq!(plan.auto_initial_recv_bytes, 4 * 1024 * 1024);
+        assert_eq!(plan.auto_initial_recv_bytes, SERVER_INITIAL_RECV_BYTES);
 
         let plan = plan_aggregate_udp_budget(8 * gib, 32, 32, 0).unwrap();
         assert_eq!(plan.auto_max_recv_bytes, AUTO_MAX_RECV_BYTES);
