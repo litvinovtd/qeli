@@ -263,36 +263,34 @@ impl TunIngress {
     /// Skipping self-delivery is essential for an exit client: its own internet-bound
     /// packet also matches its `0.0.0.0/0`/`::/0` iroute and must reach the physical WAN,
     /// not bounce back into the same tunnel.
-    pub(crate) async fn send_client_packet(
+    async fn send_client_packet(
         &self,
         profile: &ProfileRuntime,
         source_session_id: u64,
         exit_access: ExitAccess,
-        packet: ServerTunPacket,
+        packet: acl::CheckedPacket,
     ) -> Result<TunIngressDelivery, mpsc::error::SendError<ServerTunPacket>> {
-        let Ok(meta) = crate::protocol::ip::parse_ip_packet(&packet) else {
-            return Ok(TunIngressDelivery::PolicyDrop);
-        };
+        let (packet, packet_source, packet_destination) = packet.into_parts();
         if self
             .profile_policy
-            .owns_foreign_pool_address(&profile.name, meta.source)
+            .owns_foreign_pool_address(&profile.name, packet_source)
         {
             return Ok(TunIngressDelivery::PolicyDrop);
         }
         if let Some(foreign) = self
             .profile_policy
-            .foreign(&profile.name, meta.destination)
+            .foreign(&profile.name, packet_destination)
             .await
         {
             // Never make the kernel decide inter-profile authorization. The only
             // exception path carries the exact lease owners into the target queue.
             if let inter_profile::Foreign::Peer(target, recipient) = foreign {
-                if inter_profile::allows_family(profile, meta.destination)
-                    && inter_profile::allows_family(&target, meta.destination)
+                if inter_profile::allows_family(profile, packet_destination)
+                    && inter_profile::allows_family(&target, packet_destination)
                 {
                     let source = {
                         let sessions = profile.sessions.read().await;
-                        inter_profile::peer_at(&sessions, meta.source)
+                        inter_profile::peer_at(&sessions, packet_source)
                             .filter(|s| s.session_id == source_session_id)
                             .cloned()
                     };
@@ -335,18 +333,18 @@ impl TunIngress {
             // conflicting iroute can be skipped during admission, and a broader prefix
             // or exit default must not impersonate an exact lease or narrower iroute.
             // Recheck here after pacing/queueing, on every TCP/UDP ingress path.
-            if profile.tun_addresses.contains(&meta.source) {
+            if profile.tun_addresses.contains(&packet_source) {
                 return Ok(TunIngressDelivery::PolicyDrop);
             }
-            let Some(owner) = sessions.source_owner(source_session_id, meta.source) else {
+            let Some(owner) = sessions.source_owner(source_session_id, packet_source) else {
                 return Ok(TunIngressDelivery::PolicyDrop);
             };
             let destination = if profile.config.routing.client_to_client {
                 let destination = sessions.client_relay_destination(
                     source_session_id,
-                    meta.source,
+                    packet_source,
                     exit_access,
-                    meta.destination,
+                    packet_destination,
                     &profile.tun_addresses,
                 );
                 #[cfg(feature = "experimental-peer-control")]
@@ -359,8 +357,8 @@ impl TunIngress {
                         profile,
                         &sessions,
                         source_session_id,
-                        meta.source,
-                        meta.destination,
+                        packet_source,
+                        packet_destination,
                     );
                 }
                 destination
@@ -370,10 +368,10 @@ impl TunIngress {
             // The managed IPv6 off policy normally uses a FORWARD drop. External
             // ownership cannot add that rule, so only profile-local IPv6 is admitted.
             if self.external_ipv6_off
-                && meta.destination.is_ipv6()
+                && packet_destination.is_ipv6()
                 && destination.is_none()
-                && !profile.tun_addresses.contains(&meta.destination)
-                && inter_profile::peer_at(&sessions, meta.destination).is_none()
+                && !profile.tun_addresses.contains(&packet_destination)
+                && inter_profile::peer_at(&sessions, packet_destination).is_none()
             {
                 return Ok(TunIngressDelivery::PolicyDrop);
             }
@@ -5512,6 +5510,27 @@ mod usage_policy_tests {
         let second = add_writer(1);
         assert!(session.pick_stream(|| 2).unwrap().same_channel(&first));
         assert!(session.pick_stream(|| 3).unwrap().same_channel(&second));
+        #[cfg(feature = "experimental-roaming")]
+        {
+            let mut writers = session.streams.lock().unwrap();
+            writers[0].ready = false;
+            assert!(SessionShared::pick_ready_stream(&writers, 4, unused_hash)
+                .unwrap()
+                .writer
+                .same_channel(&second));
+            writers[1].ready = false;
+            assert!(SessionShared::pick_ready_stream(&writers, 4, unused_hash).is_none());
+            writers[0].ready = true;
+            writers[1].ready = true;
+            assert!(SessionShared::pick_ready_stream(&writers, 4, || 3)
+                .unwrap()
+                .writer
+                .same_channel(&first));
+            assert!(SessionShared::pick_ready_stream(&writers, 4, || 1)
+                .unwrap()
+                .writer
+                .same_channel(&second));
+        }
     }
 
     #[test]

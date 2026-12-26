@@ -25,23 +25,34 @@ pub(crate) struct BufferPool {
     inner: Arc<PoolInner>,
 }
 
+struct AvailableBuffers {
+    slots: Vec<Vec<u8>>,
+    extra_bytes: usize,
+}
 struct PoolInner {
-    available: Mutex<Vec<Vec<u8>>>,
+    available: Mutex<AvailableBuffers>,
+    idle_growth_limit: Option<usize>,
     permits: Semaphore,
     buffer_count: usize,
     buffer_capacity: usize,
 }
 
 impl PoolInner {
-    fn available(&self) -> MutexGuard<'_, Vec<Vec<u8>>> {
+    fn available(&self) -> MutexGuard<'_, AvailableBuffers> {
         self.available
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn take_buffer(&self) -> io::Result<Vec<u8>> {
-        if let Some(buffer) = self.available().pop() {
-            return Ok(buffer);
+        {
+            let mut available = self.available();
+            if let Some(buffer) = available.slots.pop() {
+                if self.idle_growth_limit.is_some() {
+                    available.extra_bytes -= buffer.capacity().saturating_sub(self.buffer_capacity);
+                }
+                return Ok(buffer);
+            }
         }
         // A held permit reserves a slot even when its buffer has not been allocated yet.
         // Allocation failure returns the permit through its guard; it cannot lose capacity.
@@ -60,21 +71,31 @@ impl PoolInner {
 
 impl BufferPool {
     pub(crate) fn new(buffer_count: usize, buffer_capacity: usize) -> io::Result<Self> {
-        Self::with_initial_buffers(buffer_count, buffer_capacity, buffer_count)
+        Self::with_initial_buffers(buffer_count, buffer_capacity, buffer_count, None)
     }
 
+    /// MUX reads may temporarily grow MTU-sized slots to a full record. Keep
+    /// hot allocations within 25% extra idle capacity, with room for at least
+    /// one large record even in a small pool. A burst never changes the number
+    /// of available permits or forces a shrink on each packet.
+    #[cfg(any(test, feature = "client"))]
+    pub(crate) fn new_downlink(buffer_count: usize, buffer_capacity: usize) -> io::Result<Self> {
+        let extra = (buffer_count.saturating_mul(buffer_capacity) / 4).max(64 * 1024);
+        Self::with_initial_buffers(buffer_count, buffer_capacity, buffer_count, Some(extra))
+    }
     /// Reserve queue slots now, but allocate packet storage only when traffic uses a slot.
     /// Idle authenticated server sessions keep the same maximum queue budget without
     /// reserving several MiB of packet allocations that they may never use.
     #[cfg(any(test, feature = "server"))]
     pub(crate) fn new_lazy(buffer_count: usize, buffer_capacity: usize) -> io::Result<Self> {
-        Self::with_initial_buffers(buffer_count, buffer_capacity, 0)
+        Self::with_initial_buffers(buffer_count, buffer_capacity, 0, None)
     }
 
     fn with_initial_buffers(
         buffer_count: usize,
         buffer_capacity: usize,
         initial_buffers: usize,
+        idle_growth_limit: Option<usize>,
     ) -> io::Result<Self> {
         if buffer_count == 0 || buffer_count > Semaphore::MAX_PERMITS {
             return Err(io::Error::new(
@@ -105,7 +126,11 @@ impl BufferPool {
 
         Ok(Self {
             inner: Arc::new(PoolInner {
-                available: Mutex::new(available),
+                available: Mutex::new(AvailableBuffers {
+                    slots: available,
+                    extra_bytes: 0,
+                }),
+                idle_growth_limit,
                 permits: Semaphore::new(buffer_count),
                 buffer_count,
                 buffer_capacity,
@@ -145,20 +170,23 @@ impl BufferPool {
         if count == 0 {
             return;
         }
-        if buffers[..count]
-            .iter()
-            .any(|buffer| !Arc::ptr_eq(&self.inner, &buffer.pool))
+        if self.inner.idle_growth_limit.is_some()
+            || buffers[..count]
+                .iter()
+                .any(|buffer| !Arc::ptr_eq(&self.inner, &buffer.pool))
         {
             drop(buffers.drain(..count));
             return;
         }
         let mut available = self.inner.available();
-        debug_assert!(available.len() + count <= self.inner.buffer_count);
-        available.extend(buffers.drain(..count).map(|mut packet| {
-            let mut buffer = packet.buffer.take().expect("batch owns this allocation");
-            buffer.clear();
-            buffer
-        }));
+        debug_assert!(available.slots.len() + count <= self.inner.buffer_count);
+        available
+            .slots
+            .extend(buffers.drain(..count).map(|mut packet| {
+                let mut buffer = packet.buffer.take().expect("batch owns this allocation");
+                buffer.clear();
+                buffer
+            }));
         drop(available);
         self.inner.permits.add_permits(count);
     }
@@ -240,8 +268,18 @@ impl Drop for PooledBuffer {
             buffer.clear();
             {
                 let mut available = self.pool.available();
-                debug_assert!(available.len() < self.pool.buffer_count);
-                available.push(buffer);
+                debug_assert!(available.slots.len() < self.pool.buffer_count);
+                if let Some(limit) = self.pool.idle_growth_limit {
+                    let extra = buffer.capacity().saturating_sub(self.pool.buffer_capacity);
+                    if extra <= limit - available.extra_bytes {
+                        available.extra_bytes += extra;
+                        available.slots.push(buffer);
+                    }
+                    // Excess storage is freed outside the mutex. The next borrower
+                    // of this slot will allocate its normal size under a permit.
+                } else {
+                    available.slots.push(buffer);
+                }
             }
             self.pool.permits.add_permits(1);
         }
@@ -253,6 +291,31 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn downlink_burst_bounds_idle_bytes_and_preserves_permits_and_reuse() {
+        let pool = BufferPool::new_downlink(64, 2048).unwrap();
+        let mut packets: Vec<_> = (0..64).map(|_| pool.try_acquire().unwrap()).collect();
+        for packet in &mut packets {
+            packet.as_vec_mut().resize(16 * 1024, 1);
+        }
+        pool.recycle_batch(&mut packets, 64);
+        {
+            let available = pool.inner.available();
+            assert!(!available.slots.is_empty());
+            assert!(available.slots.len() < 64);
+            let bytes: usize = available.slots.iter().map(Vec::capacity).sum();
+            assert_eq!(available.extra_bytes, bytes - 2048 * available.slots.len());
+            assert!(available.extra_bytes <= 64 * 1024);
+        }
+        let warm = pool.try_acquire().unwrap();
+        assert!(warm.is_empty() && warm.capacity() >= 16 * 1024);
+        packets.extend((1..64).map(|_| pool.try_acquire().unwrap()));
+        assert!(pool.try_acquire().is_none());
+        assert_eq!(pool.inner.available().extra_bytes, 0);
+        drop(warm);
+        drop(packets);
+        assert_eq!(pool.inner.permits.available_permits(), 64);
+    }
     #[tokio::test]
     async fn stalled_bonded_queue_cannot_exhaust_the_shared_packet_pool() {
         let pool = BufferPool::new(64, 128).unwrap();
@@ -324,18 +387,18 @@ mod tests {
     #[test]
     fn lazy_pool_allocates_only_borrowed_slots_and_reuses_them() {
         let pool = BufferPool::new_lazy(4096, 2048).unwrap();
-        assert!(pool.inner.available().is_empty());
+        assert!(pool.inner.available().slots.is_empty());
         assert_eq!(pool.inner.permits.available_permits(), 4096);
         let mut packet = pool.try_acquire().unwrap();
         packet.as_vec_mut().extend_from_slice(b"packet");
         let allocation = packet.as_ptr();
         drop(packet);
-        assert_eq!(pool.inner.available().len(), 1);
+        assert_eq!(pool.inner.available().slots.len(), 1);
         let packet = pool.try_acquire().unwrap();
         assert_eq!(packet.as_ptr(), allocation);
         assert!(packet.is_empty());
         drop(packet);
-        assert_eq!(pool.inner.available().len(), 1);
+        assert_eq!(pool.inner.available().slots.len(), 1);
     }
 
     #[test]
@@ -345,7 +408,7 @@ mod tests {
             .try_acquire_with(|| Err(io::Error::other("injected allocation failure")))
             .is_none());
         assert_eq!(pool.inner.permits.available_permits(), 1);
-        assert!(pool.inner.available().is_empty());
+        assert!(pool.inner.available().slots.is_empty());
         let packet = pool.try_acquire().unwrap();
         assert!(pool.try_acquire().is_none());
         drop(packet);
@@ -372,7 +435,7 @@ mod tests {
             task.await.unwrap();
         }
         assert_eq!(pool.inner.permits.available_permits(), 3);
-        assert!(pool.inner.available().len() <= 3);
+        assert!(pool.inner.available().slots.len() <= 3);
     }
 
     #[tokio::test]

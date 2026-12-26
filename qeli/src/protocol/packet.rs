@@ -276,6 +276,22 @@ impl ReplayWindow {
     }
 }
 
+/// Fixed framing overhead for one codec. Path and wrapper limits stay dynamic.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordPayloadLimits {
+    base_len: usize,
+    format_ceiling: usize,
+}
+
+impl RecordPayloadLimits {
+    pub(crate) fn max_data(self, max_record_len: usize) -> Result<usize, PacketError> {
+        max_record_len
+            .min(self.format_ceiling)
+            .checked_sub(self.base_len)
+            .map(|size| size.min(MAX_TUNNEL_MTU))
+            .ok_or(PacketError::PacketTooLarge)
+    }
+}
 impl PacketCodec {
     fn record_sizes(
         &self,
@@ -346,18 +362,19 @@ impl PacketCodec {
         &self,
         max_record_len: usize,
     ) -> Result<usize, PacketError> {
+        self.record_payload_limits()?.max_data(max_record_len)
+    }
+
+    pub(crate) fn record_payload_limits(&self) -> Result<RecordPayloadLimits, PacketError> {
         let base_len = self.encrypted_record_len(0, 0)?;
-        if base_len > max_record_len {
-            return Err(PacketError::PacketTooLarge);
-        }
         let (_, _, header_len) = self.record_sizes(0, 0)?;
         let format_ceiling = header_len
             .checked_add(MAX_RECORD_SIZE)
             .ok_or(PacketError::PacketTooLarge)?;
-        Ok(max_record_len
-            .min(format_ceiling)
-            .saturating_sub(base_len)
-            .min(MAX_TUNNEL_MTU))
+        Ok(RecordPayloadLimits {
+            base_len,
+            format_ceiling,
+        })
     }
 
     pub fn new(key: [u8; 32]) -> Self {
@@ -1143,8 +1160,13 @@ mod tests {
             PacketCodec::new([0x31; 32]),
             PacketCodec::new_raw([0x32; 32]),
         ] {
-            for budget in [512usize, 1232, TLS_RECORD_HEADER + MAX_RECORD_SIZE] {
+            let limits = codec.record_payload_limits().unwrap();
+            let overhead = codec.encrypted_record_len(0, 0).unwrap();
+            assert!(limits.max_data(overhead - 1).is_err());
+            assert_eq!(limits.max_data(overhead).unwrap(), 0);
+            for budget in [1400usize, 512, 1232, TLS_RECORD_HEADER + MAX_RECORD_SIZE] {
                 let cap = codec.max_data_for_record_budget(budget).unwrap();
+                assert_eq!(limits.max_data(budget).unwrap(), cap);
                 let mut record = Vec::new();
                 codec
                     .encrypt_packet_into(&vec![0xA5; cap], &[], &mut record)

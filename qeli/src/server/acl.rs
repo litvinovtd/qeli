@@ -21,6 +21,50 @@ pub fn packet_source(pkt: &[u8]) -> Option<std::net::IpAddr> {
         .map(|meta| meta.source)
 }
 
+/// Only static address checks travel with a packet. Keep its bytes private so
+/// pacing cannot invalidate the parse. Live ownership is checked at delivery.
+pub(super) struct CheckedPacket {
+    packet: super::ServerTunPacket,
+    source: std::net::IpAddr,
+    destination: std::net::IpAddr,
+}
+
+#[derive(Debug)]
+pub(super) enum Rejection {
+    Malformed,
+    Source(std::net::IpAddr),
+    Destination,
+}
+
+impl CheckedPacket {
+    pub(super) fn check(
+        packet: super::ServerTunPacket,
+        guard: Option<&SrcGuard>,
+        acl: &DstAcl,
+    ) -> Result<Self, Rejection> {
+        let meta =
+            crate::protocol::ip::parse_ip_packet(&packet).map_err(|_| Rejection::Malformed)?;
+        if guard.is_some_and(|guard| !guard.allows_source(meta.source)) {
+            return Err(Rejection::Source(meta.source));
+        }
+        if !acl.allows_destination(meta.destination) {
+            return Err(Rejection::Destination);
+        }
+        Ok(Self {
+            packet,
+            source: meta.source,
+            destination: meta.destination,
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.packet.len()
+    }
+
+    pub(super) fn into_parts(self) -> (super::ServerTunPacket, std::net::IpAddr, std::net::IpAddr) {
+        (self.packet, self.source, self.destination)
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Network {
     V4 { network: u32, mask: u32 },
@@ -160,9 +204,15 @@ impl DstAcl {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(pkt) else {
             return false;
         };
-        self.nets
-            .iter()
-            .any(|network| network.contains(meta.destination))
+        self.allows_destination(meta.destination)
+    }
+
+    fn allows_destination(&self, destination: std::net::IpAddr) -> bool {
+        !self.restricted
+            || self
+                .nets
+                .iter()
+                .any(|network| network.contains(destination))
     }
 }
 
@@ -257,12 +307,11 @@ impl SrcGuard {
         let Ok(meta) = crate::protocol::ip::parse_ip_packet(pkt) else {
             return false;
         };
-        if self.assigned.contains(&meta.source) {
-            return true;
-        }
-        self.nets
-            .iter()
-            .any(|network| network.contains(meta.source))
+        self.allows_source(meta.source)
+    }
+
+    fn allows_source(&self, source: std::net::IpAddr) -> bool {
+        self.assigned.contains(&source) || self.nets.iter().any(|network| network.contains(source))
     }
 }
 
@@ -274,6 +323,41 @@ mod tests {
         DstAcl::compile(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "test")
     }
 
+    #[test]
+    fn checked_ingress_binds_both_addresses_to_the_strictly_parsed_packet() {
+        use super::super::ServerTunPacket::Fragment;
+        let v4 = "10.0.0.7".parse().unwrap();
+        let v6 = "fd42::7".parse().unwrap();
+        let guard = SrcGuard::new_dual(&[v4, v6], &[], "test");
+        let filter = acl(&["192.0.2.0/24", "2001:db8::/32"]);
+        let mut packet = pkt([192, 0, 2, 1]);
+        packet[12..16].copy_from_slice(&[10, 0, 0, 7]);
+        for (bytes, source, destination) in [
+            (packet.clone(), v4, "192.0.2.1"),
+            (pkt6("fd42::7", "2001:db8::1"), v6, "2001:db8::1"),
+        ] {
+            let accepted =
+                CheckedPacket::check(Fragment(bytes.clone()), Some(&guard), &filter).unwrap();
+            let (original, src, dst) = accepted.into_parts();
+            assert_eq!(&*original, bytes.as_slice());
+            assert_eq!(src, source);
+            assert_eq!(dst.to_string(), destination);
+        }
+        packet[16] = 8;
+        assert!(matches!(
+            CheckedPacket::check(Fragment(packet.clone()), Some(&guard), &filter),
+            Err(Rejection::Destination)
+        ));
+        packet[15] = 8;
+        assert!(matches!(
+            CheckedPacket::check(Fragment(packet), Some(&guard), &filter),
+            Err(Rejection::Source(_))
+        ));
+        assert!(matches!(
+            CheckedPacket::check(Fragment(vec![0x45]), Some(&guard), &acl(&[])),
+            Err(Rejection::Malformed)
+        ));
+    }
     #[test]
     fn reload_policy_comparison_ignores_order_duplicates_and_address_spelling() {
         assert_eq!(

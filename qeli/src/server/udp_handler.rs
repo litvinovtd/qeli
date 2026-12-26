@@ -4,6 +4,7 @@ use crate::crypto::{derive_data_frag_key, Keypair};
 use crate::crypto::{derive_keys_hybrid, derive_keys_hybrid_bound};
 #[cfg(feature = "experimental-roaming")]
 use crate::crypto::{derive_session_material_hybrid, derive_session_material_hybrid_bound};
+use crate::protocol::recordizer::UdpWriterPressure;
 use crate::protocol::{
     generate_connection_id, looks_like_quic_initial, unwrap_quic_payload, wrap_quic_long,
     wrap_quic_short, wrap_quic_short_into, Obfuscator, PacketCodec,
@@ -11,6 +12,7 @@ use crate::protocol::{
 use crate::server::handler::{self, DEFAULT_HEARTBEAT_INTERVAL_MS};
 use crate::server::{lock_or_recover, ProfileRuntime, ServerState, ServerTunPacket, TunIngress};
 use crate::transport_core::buffer_pool::{BufferPool, PooledBuffer};
+use crate::transport_core::udp_batch::udp_datagram_views;
 use crate::transport_core::udp_buffer::{
     AggregateUdpBudgetPlan, InternalDrop, UdpBufferController, UdpBufferCounters, UdpBufferPolicy,
     AUTO_MAX_RECV_BYTES,
@@ -195,19 +197,6 @@ impl UdpEgressFraming {
             }
         }
     }
-}
-
-/// Restrict the borrowed views to the current send. Offsets count datagrams,
-/// including when a partial send ends inside a much larger recordizer batch.
-fn udp_datagram_views<'a, 'b>(
-    records: &'a [Vec<u8>],
-    views: &'b mut [&'a [u8]; crate::transport_core::udp_batch::MAX_BATCH],
-) -> &'b [&'a [u8]] {
-    let count = records.len().min(views.len());
-    for (view, record) in views.iter_mut().zip(records) {
-        *view = record;
-    }
-    &views[..count]
 }
 
 /// Recompute the same limits used at admission, including the minimum needed
@@ -1440,7 +1429,7 @@ async fn forward_udp_uplink_packet(
     src_guard: Option<&crate::server::acl::SrcGuard>,
     dst_acl: &crate::server::acl::DstAcl,
     bandwidth_limit: &Option<Arc<std::sync::atomic::AtomicU32>>,
-    upload_tx: &Option<mpsc::Sender<ServerTunPacket>>,
+    upload_tx: &Option<mpsc::Sender<super::acl::CheckedPacket>>,
     recv_ctr: &Arc<std::sync::atomic::AtomicU64>,
     client_dropped: &super::session_drops::SessionDropCounter,
     ingress: &mut UdpIngressCounters,
@@ -1540,19 +1529,14 @@ async fn forward_udp_uplink_packet(
     if packet.is_empty() {
         return;
     }
-    if src_guard.is_some_and(|guard| !guard.allows_packet(&packet)) {
-        ingress.uplink_policy_drops += 1;
-        log::debug!("dropped UDP packet from {} - forged source address", addr);
-        return;
-    }
-    if !dst_acl.is_unrestricted() && !dst_acl.allows_packet(&packet) {
-        ingress.uplink_policy_drops += 1;
-        log::debug!(
-            "ACL: dropped UDP packet from {} - destination not in allowed_networks",
-            addr
-        );
-        return;
-    }
+    let packet = match super::acl::CheckedPacket::check(packet, src_guard, dst_acl) {
+        Ok(packet) => packet,
+        Err(reason) => {
+            ingress.uplink_policy_drops += 1;
+            log::debug!("UDP ingress rejected packet from {addr} ({reason:?})");
+            return;
+        }
+    };
     let limit = bandwidth_limit
         .as_ref()
         .map(|value| value.load(std::sync::atomic::Ordering::Relaxed))
@@ -1866,7 +1850,7 @@ struct UdpClient {
     bandwidth_limit_mbps: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
     /// Bounded path to this client's upload pacing task. Limited UDP traffic must
     /// never sleep in the shared socket receive loop, which would stall every peer.
-    upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
+    upload_tx: Option<mpsc::Sender<super::acl::CheckedPacket>>,
     /// Shared with `SessionShared::dropped`, so local ingress-pool pressure is visible in
     /// `list-clients` instead of becoming an unexplained wire loss.
     dropped: Arc<super::session_drops::SessionDropCounter>,
@@ -3185,7 +3169,7 @@ struct UdpPreparedUplink {
     src_guard: Option<Arc<crate::server::acl::SrcGuard>>,
     dst_acl: crate::server::acl::DstAcl,
     bandwidth_limit: Option<Arc<std::sync::atomic::AtomicU32>>,
-    upload_tx: Option<mpsc::Sender<ServerTunPacket>>,
+    upload_tx: Option<mpsc::Sender<super::acl::CheckedPacket>>,
     recv_ctr: Arc<std::sync::atomic::AtomicU64>,
     client_dropped: Arc<super::session_drops::SessionDropCounter>,
 }
@@ -4519,25 +4503,17 @@ async fn handle_udp_datagram(
                 }
                 return;
             } else if !plaintext.is_empty() {
-                // Destination ACL — after AEAD/replay (authenticated traffic only),
-                // before the TUN. Unrestricted sessions short-circuit.
-                // Source guard first — a forged source is a lie about identity,
-                // so judge it before anything that reasons about this session's
-                // rights. `None` only for a session that has not authenticated yet,
-                // which cannot reach here.
-                if let Some(ref g) = src_guard {
-                    if !g.allows_packet(&plaintext) {
-                        log::debug!("dropped UDP packet from {} — forged source address", addr);
+                let packet = match super::acl::CheckedPacket::check(
+                    ServerTunPacket::Pooled(plaintext),
+                    src_guard.as_deref(),
+                    &dst_acl,
+                ) {
+                    Ok(packet) => packet,
+                    Err(reason) => {
+                        log::debug!("UDP ingress rejected packet from {addr} ({reason:?})");
                         return;
                     }
-                }
-                if !dst_acl.is_unrestricted() && !dst_acl.allows_packet(&plaintext) {
-                    log::debug!(
-                        "ACL: dropped UDP packet from {} — destination not in allowed_networks",
-                        addr
-                    );
-                    return;
-                }
+                };
                 // Apply the user cap to UDP upload too. Limited packets go through the
                 // client's own pacing task; unlimited packets retain the direct hot path.
                 let limit = bandwidth_limit
@@ -4546,8 +4522,7 @@ async fn handle_udp_datagram(
                     .unwrap_or(0);
                 if limit == 0 {
                     // Preserve the direct fast path for unlimited users.
-                    recv_ctr
-                        .fetch_add(plaintext.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    recv_ctr.fetch_add(packet.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     // Keep exit-node/default iroutes out of the host routing table. The
                     // direct branch still enters the common TUN downlink forwarder, so UDP
                     // receives the same MTU, fragmentation, rate and encryption treatment.
@@ -4557,13 +4532,13 @@ async fn handle_udp_datagram(
                                 profile,
                                 source_session_id.expect("authenticated UDP session has an id"),
                                 exit_access,
-                                ServerTunPacket::Pooled(plaintext),
+                                packet,
                             )
                             .await,
                     );
                 } else if upload_tx
                     .as_ref()
-                    .is_none_or(|tx| tx.try_send(ServerTunPacket::Pooled(plaintext)).is_err())
+                    .is_none_or(|tx| tx.try_send(packet).is_err())
                 {
                     ingress.pacing_drops += 1;
                     // Never await a full per-client pacing queue in this shared receive loop:
@@ -5500,7 +5475,8 @@ async fn handle_udp_auth(
     // UDP has one shared socket receive loop for all peers. Sleeping there would let one
     // capped client stall the entire profile, so limited uploads are handed to a bounded
     // per-client pacing task. Unlimited clients retain the direct fast path above.
-    let (upload_tx, mut upload_rx) = mpsc::channel::<ServerTunPacket>(UDP_UPLOAD_QUEUE_PACKETS);
+    let (upload_tx, mut upload_rx) =
+        mpsc::channel::<super::acl::CheckedPacket>(UDP_UPLOAD_QUEUE_PACKETS);
     let upload_limit = bandwidth_limit_mbps.clone();
     let upload_rate = rates.upload.clone();
     let upload_bytes = bytes_recv.clone();
@@ -5640,10 +5616,16 @@ async fn handle_udp_auth(
         .expect("conservative UDP budget always fits the data-fragment header");
     let writer_task_codec = writer_codec.clone();
     let writer_profile_config = profile.config.clone();
-    let writer_mux_payload_budget = lock_or_recover(&writer_task_codec, "udp::recordizer_budget")
-        .max_data_for_record_budget(initial_record_budget)
+    let writer_limits = lock_or_recover(&writer_task_codec, "udp::recordizer_budget")
+        .record_payload_limits()
+        .expect("valid UDP record format");
+    let writer_mux_payload_budget = writer_limits
+        .max_data(initial_record_budget)
         .expect("conservative UDP budget fits encrypted record overhead");
     let writer_recordizer_config = negotiated_recordizer.clone();
+    let adaptive_udp = writer_recordizer_config
+        .as_ref()
+        .is_some_and(crate::config::RecordizerConfig::adaptive_udp);
     if let Some(mux) = writer_recordizer_config.as_ref() {
         log::info!("Recordizer batching: {} on server UDP", mux.batch.mode);
     }
@@ -5991,8 +5973,10 @@ async fn handle_udp_auth(
                 crate::transport_core::udp_batch::MAX_BATCH,
             );
         let mut active_mux_payload_budget = writer_mux_payload_budget;
+        let mut pressure = UdpWriterPressure::default();
         let udp_downlink = &writer_tun_metrics.udp_downlink;
         let mut encrypted_batch = Vec::<Vec<u8>>::new();
+        let mut fragments = Vec::new();
         let mut queued_packets = Vec::new();
         let mut payloads = Vec::new();
         #[cfg(target_os = "linux")]
@@ -6100,11 +6084,7 @@ async fn handle_udp_auth(
             let current_mux_payload_budget =
                 current_egress
                     .record_budget(current_udp_payload_budget)
-                .and_then(|record_budget| {
-                    lock_or_recover(&writer_task_codec, "udp::recordizer_budget_update")
-                        .max_data_for_record_budget(record_budget)
-                        .ok()
-                });
+                .and_then(|record_budget| writer_limits.max_data(record_budget).ok());
             if let Some(new_budget) = current_mux_payload_budget
                 .filter(|budget| *budget != active_mux_payload_budget)
             {
@@ -6132,6 +6112,7 @@ async fn handle_udp_auth(
                         new_budget
                     );
                 }
+                pressure = UdpWriterPressure::default();
                 active_mux_payload_budget = new_budget;
             }
             // Send a finished timed envelope on its own, with normal pacing.
@@ -6139,6 +6120,17 @@ async fn handle_udp_auth(
             // so a following control packet keeps both its order and priority.
             let priority_control = if payloads.is_empty() {
                 udp_downlink.dequeued.add(count);
+                // In opportunistic mode there is no per-packet deadline. Sample
+                // the clock once per batch, including any ready channel suffix.
+                let batch_now = adaptive_udp.then(std::time::Instant::now);
+                let backlogged = !priority_control && batch_now.is_some_and(|now| {
+                    let ready = if count == crate::transport_core::udp_batch::MAX_BATCH {
+                        count
+                    } else {
+                        count + writer_rx.len()
+                    };
+                    pressure.observe(ready, now)
+                });
                 for packet in &queued_packets[..count] {
                     if !packet.is_empty()
                         && !crate::protocol::ctrl::is_ctrl(packet.as_ref())
@@ -6148,7 +6140,12 @@ async fn handle_udp_auth(
                             std::sync::atomic::Ordering::Relaxed);
                     }
                     if let Some(mux) = recordizer.as_mut() {
-                        if let Err(error) = mux.push_into(packet.as_ref(), std::time::Instant::now(), &mut payloads) {
+                        if let Err(error) = mux.push_into_with_backlog(
+                            packet.as_ref(),
+                            batch_now.unwrap_or_else(std::time::Instant::now),
+                            &mut payloads,
+                            backlogged,
+                        ) {
                             log::debug!(
                                 "server UDP recordizer dropped a packet: {error}"
                             );
@@ -6308,22 +6305,20 @@ async fn handle_udp_auth(
                         if data_frag_enabled && data.len() > writer_record_budget {
                             let this_record_id = record_id;
                             record_id = record_id.wrapping_add(1);
-                            let mut fragments = match crate::protocol::data_frag::fragment_record(
+                            if let Err(error) = crate::protocol::data_frag::fragment_record_into(
                                 data,
                                 &writer_data_frag_key,
                                 this_record_id,
                                 writer_record_budget - crate::protocol::data_frag::HEADER_LEN,
+                                &mut fragments,
                             ) {
-                                Ok(fragments) => fragments,
-                                Err(error) => {
-                                    log::warn!(
-                                        "UDP writer for {} could not fragment a data record: {}",
-                                        egress.peer, error
-                                    );
-                                    writer_session.dropped.record(1);
-                                    break 'budget_attempt;
-                                }
-                            };
+                                log::warn!(
+                                    "UDP writer for {} could not fragment a data record: {}",
+                                    egress.peer, error
+                                );
+                                writer_session.dropped.record(1);
+                                break 'budget_attempt;
+                            }
                             writer_fragment_counters.path.note_fragmentation(fragments.len());
                             let wrappers = egress.wire_wrapper_len();
                             let attempted_wire_len: u64 = fragments
@@ -6708,6 +6703,24 @@ mod manual_payload_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn udp_writer_backlog_expires_without_another_full_batch() {
+        use crate::transport_core::udp_batch::MAX_BATCH;
+        use std::time::{Duration, Instant};
+
+        let mut pressure = super::UdpWriterPressure::default();
+        let t = Instant::now();
+        let hold = super::UdpWriterPressure::HOLD;
+        assert!(!pressure.observe(MAX_BATCH - 1, t));
+        assert!(pressure.observe(MAX_BATCH, t));
+        assert!(pressure.observe(1, t + hold - Duration::from_micros(1)));
+        assert!(!pressure.observe(MAX_BATCH - 1, t + hold));
+        assert!(pressure.observe(MAX_BATCH + 1, t + hold));
+        assert!(pressure.observe(MAX_BATCH, t + hold + hold / 2));
+        assert!(pressure.observe(1, t + hold * 2));
+        assert!(!pressure.observe(1, t + hold * 3));
+    }
+
     #[test]
     fn udp_downlink_mux_tracks_shrink_and_recovery_without_reordering() {
         use crate::protocol::recordizer::{Reassembler, Recordizer, RuntimeConfig};

@@ -35,6 +35,19 @@ use std::net::SocketAddr;
 /// wakeup arbitrarily long: 32 x 1400 B is ~45 KiB, about 0.7 ms of traffic at 500 Mbit/s.
 pub(crate) const MAX_BATCH: usize = 32;
 
+#[cfg(any(feature = "server", target_os = "linux", target_os = "android"))]
+/// Restrict the borrowed views to the current send. Offsets count datagrams,
+/// including when a partial send ends inside a much larger recordizer batch.
+pub(crate) fn udp_datagram_views<'a, 'b>(
+    records: &'a [Vec<u8>],
+    views: &'b mut [&'a [u8]; MAX_BATCH],
+) -> &'b [&'a [u8]] {
+    let count = records.len().min(views.len());
+    for (view, record) in views.iter_mut().zip(records) {
+        *view = record;
+    }
+    &views[..count]
+}
 /// The portable fallback may return a useful partial batch only when the next non-blocking
 /// operation says that the socket is drained. A permanent carrier error must not be hidden merely
 /// because an earlier datagram in the same loop succeeded: on some platforms that error is

@@ -44,9 +44,7 @@ async fn manual_udp_payload_bounds_actual_data_and_control_datagrams() {
                 let mut wire = Vec::new();
                 let mut carrier = Vec::new();
                 let mut padding = Vec::new();
-                let mut scratch = crate::transport_core::udp_batch::BatchScratch::new(
-                    crate::transport_core::udp_batch::MAX_BATCH,
-                );
+                let mut scratch = ClientUdpSendScratch::new();
                 let counters = crate::transport_core::udp_buffer::UdpPathCounters::default();
                 let config = ClientConfig::from_ini(&crate::config::format::IniDoc::parse(
                     "[qeli]\nserver=localhost:443\nproto=udp\nbind_static=false\npadding=true\npadding_min=0\npadding_max=400\n"
@@ -163,9 +161,7 @@ async fn manual_udp_emsgsize_retries_without_carrier_replacement() {
         let mut wire = Vec::new();
         let mut carrier = Vec::new();
         let mut padding = Vec::new();
-        let mut scratch = crate::transport_core::udp_batch::BatchScratch::new(
-            crate::transport_core::udp_batch::MAX_BATCH,
-        );
+        let mut scratch = ClientUdpSendScratch::new();
         let counters = crate::transport_core::udp_buffer::UdpPathCounters::default();
         assert_eq!(
             send_client_udp_payloads(
@@ -281,7 +277,7 @@ async fn whole_mux_packet_uses_outer_fragments_at_a_548_byte_limit() {
         let original_budget = budget;
         let (mut id, mut pn) = (0, 0);
         let (mut wire, mut carrier, mut padding) = (Vec::new(), Vec::new(), Vec::new());
-        let mut scratch = crate::transport_core::udp_batch::BatchScratch::new(32);
+        let mut scratch = ClientUdpSendScratch::new();
         let counters = crate::transport_core::udp_buffer::UdpPathCounters::default();
         assert_eq!(
             send_client_udp_payloads(

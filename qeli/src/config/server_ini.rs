@@ -781,11 +781,13 @@ fn profile_to(p: &ProfileConfig) -> Section {
         "obf.recordizer.record.small_max_ratio",
         o.recordizer.record.small_max_ratio,
     );
-    put(
-        &mut s,
-        "obf.recordizer.record.full_probability",
-        o.recordizer.record.full_probability,
-    );
+    if !o.recordizer.record.adaptive_udp() {
+        put(
+            &mut s,
+            "obf.recordizer.record.full_probability",
+            o.recordizer.record.full_probability,
+        );
+    }
     put(
         &mut s,
         "obf.recordizer.fragment.enabled",
@@ -1208,6 +1210,8 @@ fn profile_from(s: &Section) -> ProfileConfig {
         "obf.recordizer.record.full_probability",
         bo.recordizer.record.full_probability,
     );
+    o.recordizer.record.full_probability_auto =
+        !s.contains_key("obf.recordizer.record.full_probability");
     o.recordizer.fragment.enabled = s.bool_or(
         "obf.recordizer.fragment.enabled",
         bo.recordizer.fragment.enabled,
@@ -2445,6 +2449,27 @@ max_sessions = 5
             out2.contains("users_file = /etc/qeli/custom-users.conf"),
             "mixed config must preserve the authoritative users file"
         );
+    }
+
+    #[test]
+    fn udp_record_probability_round_trip_preserves_explicit_defaults() {
+        let key = "obf.recordizer.record.full_probability";
+        for value in [None, Some("0.72"), Some("0.9"), Some("1")] {
+            let line = value.map_or_else(String::new, |v| format!("{key} = {v}\n"));
+            let ini = format!("[profile:p]\nbind.port = 443\nbind.transport = udp\n{line}");
+            let parsed = crate::config::parse_server_config(&ini).unwrap();
+            let json = serde_json::to_value(&parsed).unwrap();
+            let decoded: ServerConfig = serde_json::from_value(json).unwrap();
+            let saved = decoded.to_ini_string();
+            assert_eq!(saved.contains(key), value.is_some());
+            let back = crate::config::parse_server_config(&saved).unwrap();
+            let record = &back.profiles[0].obfuscation.recordizer.record;
+            assert_eq!(record.adaptive_udp(), value.is_none());
+            assert_eq!(
+                record.full_probability,
+                value.unwrap_or("0.72").parse::<f64>().unwrap()
+            );
+        }
     }
 
     #[test]

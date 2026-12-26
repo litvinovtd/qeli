@@ -5002,8 +5002,10 @@ fn select_tcp_stream_index(
     flow_hash: u64,
     stable_width: Option<u32>,
 ) -> Option<usize> {
-    if streams.is_empty() {
-        return None;
+    match streams.len() {
+        0 => return None,
+        1 => return Some(0),
+        _ => {}
     }
     let Some(width) = stable_width.map(|width| width.max(1)) else {
         return Some((flow_hash % streams.len() as u64) as usize);
@@ -5039,10 +5041,17 @@ fn prepare_bonded_uplink(
 fn queue_tcp_uplink(
     streams: &mut Vec<ClientStreamSender>,
     mut packet: ClientUplink,
-    flow: u64,
+    flow_hash: impl FnOnce(&[u8]) -> u64,
     stable_width: Option<u32>,
     counters: &UplinkCounters,
 ) {
+    // The caller holds the output lock. A retry can only remove senders,
+    // so a sole carrier never needs a hash, regardless of negotiated width.
+    let flow = if streams.len() > 1 {
+        flow_hash(packet.as_ref())
+    } else {
+        0
+    };
     while let Some(index) = select_tcp_stream_index(streams, flow, stable_width) {
         match streams[index].try_send(packet) {
             Ok(()) => return,
@@ -5192,7 +5201,7 @@ mod tcp_uplink_tests {
             queue_tcp_uplink(
                 &mut streams,
                 ClientUplink::Bonded(packet),
-                0,
+                |_| 0,
                 Some(2),
                 &counters,
             );
@@ -5251,7 +5260,7 @@ mod tcp_uplink_tests {
         queue_tcp_uplink(
             &mut streams,
             ClientUplink::Bonded(packet),
-            0,
+            |_| 0,
             Some(2),
             &counters,
         );
@@ -5269,6 +5278,31 @@ mod tcp_uplink_tests {
     }
 
     #[test]
+    fn one_bonded_survivor_never_hashes_even_when_full_or_closed() {
+        for width in [None, Some(4)] {
+            let (live, mut rx) = stream(3);
+            let mut streams = vec![live];
+            let counters = UplinkCounters::default();
+            let send = |outputs: &mut Vec<_>| {
+                queue_tcp_uplink(
+                    outputs,
+                    ClientUplink::Owned(vec![42]),
+                    |_| panic!("no choice of carrier"),
+                    width,
+                    &counters,
+                );
+            };
+            send(&mut streams);
+            send(&mut streams);
+            assert!(rx.try_recv().is_ok());
+            assert_eq!(counters.snapshot().queue_full, 1);
+            drop(rx);
+            send(&mut streams);
+            assert!(streams.is_empty());
+            assert_eq!(counters.snapshot().no_carrier, 1);
+        }
+    }
+    #[test]
     fn closed_carrier_retries_a_live_slot_without_counting_a_packet_drop() {
         for stable_width in [None, Some(2)] {
             let (closed, closed_rx) = stream(0);
@@ -5279,7 +5313,7 @@ mod tcp_uplink_tests {
             queue_tcp_uplink(
                 &mut streams,
                 ClientUplink::Owned(b"delivered".to_vec()),
-                0,
+                |_| 0,
                 stable_width,
                 &counters,
             );
@@ -5298,7 +5332,7 @@ mod tcp_uplink_tests {
         queue_tcp_uplink(
             &mut vec![],
             ClientUplink::Owned(vec![1]),
-            0,
+            |_| panic!("empty output set"),
             None,
             &counters,
         );
@@ -5310,7 +5344,7 @@ mod tcp_uplink_tests {
         queue_tcp_uplink(
             &mut streams,
             ClientUplink::Owned(vec![2]),
-            0,
+            |_| 0,
             Some(2),
             &counters,
         );
@@ -8738,7 +8772,6 @@ where
                 // negotiated stable slot namespace, so losing/restoring another carrier does
                 // not reorder healthy flows. Legacy sessions retain modulo-live-width.
                 let mut g = crate::util::lock_or_recover(&outs, "client::outs");
-                let h = crate::protocol::flow_hash(ip_packet.as_ref());
                 let pkt = if let Some(pool) = &bonded_uplink_pool {
                     let Some(packet) = prepare_bonded_uplink(ip_packet.as_ref(), pool, &runtime_counters.tcp_uplink) else {
                         continue;
@@ -8748,7 +8781,7 @@ where
                 } else {
                     ip_packet
                 };
-                queue_tcp_uplink(&mut g, pkt, h, stable_stream_width, &runtime_counters.tcp_uplink);
+                queue_tcp_uplink(&mut g, pkt, crate::protocol::flow_hash, stable_stream_width, &runtime_counters.tcp_uplink);
             }
 
             else => break,
@@ -11181,14 +11214,14 @@ async fn flush_client_udp_datagrams_with_progress(
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
+        let mut views = [&[] as &[u8]; crate::transport_core::udp_batch::MAX_BATCH];
         let mut offset = 0;
         while offset < datagrams.len() {
-            let chunk: Vec<&[u8]> = datagrams[offset..]
-                .iter()
-                .take(crate::transport_core::udp_batch::MAX_BATCH)
-                .map(Vec::as_slice)
-                .collect();
-            let error = match socket.send_batch(&chunk, scratch).await {
+            let chunk = crate::transport_core::udp_batch::udp_datagram_views(
+                &datagrams[offset..],
+                &mut views,
+            );
+            let error = match socket.send_batch(chunk, scratch).await {
                 Ok(0) => std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
                     "UDP socket accepted no datagram from a writable batch",
@@ -11479,6 +11512,24 @@ async fn flush_client_udp_records(
     }
 }
 
+// Reuse the two descriptor arrays across sends. A flush starts at MAX_BATCH
+// datagrams, so at most one record's fragments can extend that bound.
+struct ClientUdpSendScratch {
+    batch: crate::transport_core::udp_batch::BatchScratch,
+    datagrams: Vec<Vec<u8>>,
+    records: Vec<(usize, Option<Vec<u8>>)>,
+}
+
+impl ClientUdpSendScratch {
+    fn new() -> Self {
+        use crate::transport_core::udp_batch::MAX_BATCH;
+        Self {
+            batch: crate::transport_core::udp_batch::BatchScratch::new(MAX_BATCH),
+            datagrams: Vec::with_capacity(MAX_BATCH),
+            records: Vec::with_capacity(MAX_BATCH),
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 async fn send_client_udp_payloads(
     payloads: &[Vec<u8>],
@@ -11496,16 +11547,22 @@ async fn send_client_udp_payloads(
     wire_record: &mut Vec<u8>,
     quic_record: &mut Vec<u8>,
     padding: &mut Vec<u8>,
-    send_scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    send_scratch: &mut ClientUdpSendScratch,
     path_counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> ClientUdpPayloadSendOutcome {
-    let mut datagrams = Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
-    let mut records = Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
+    let ClientUdpSendScratch {
+        batch: send_scratch,
+        datagrams,
+        records,
+    } = send_scratch;
+    // An earlier send may have failed or been cancelled partway through a batch.
+    datagrams.clear();
+    records.clear();
     macro_rules! flush {
         () => {
             flush_client_udp_records(
-                &mut datagrams,
-                &mut records,
+                datagrams,
+                records,
                 data_record_budget,
                 data_frag_enabled,
                 tx_data_frag_key,
@@ -11593,6 +11650,15 @@ async fn send_client_udp_payloads(
             // The datagram owns the original record needed for an EMSGSIZE retry.
             datagrams.push(wire_record.clone());
             None
+        } else if !data_frag_enabled || wire_record.len() <= *data_record_budget {
+            let wrapped = crate::transport_core::udp_client_framing::wrap_next_udp_record(
+                framing,
+                wire_record,
+                quic_pn,
+                quic_record,
+            );
+            datagrams.push(wrapped.to_vec());
+            Some(wire_record.clone())
         } else {
             let wire = match client_udp_record_datagrams(
                 wire_record,
@@ -11698,7 +11764,7 @@ async fn send_client_udp_control_frame(
     wire_record: &mut Vec<u8>,
     quic_record: &mut Vec<u8>,
     padding: &mut Vec<u8>,
-    send_scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    send_scratch: &mut ClientUdpSendScratch,
     path_counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> Result<bool, crate::protocol::recordizer::RecordizerError> {
     let payloads = prepare_client_udp_control_payloads(frame, recordizer)?;
@@ -13595,6 +13661,10 @@ pub(crate) async fn run_udp_tunnel(
     let mut quic_record = Vec::with_capacity(wire_capacity + udp_framing.wrapper_len());
     let mut padding = Vec::with_capacity(crate::protocol::packet::MAX_RECORD_SIZE);
     let mut oversize_tun_drops: u64 = 0;
+    let adaptive_udp_records = udp_recordizer_config
+        .as_ref()
+        .is_some_and(crate::config::RecordizerConfig::adaptive_udp);
+    let mut udp_pressure = crate::protocol::recordizer::UdpUplinkPressure::default();
     let mut udp_tx_recordizer = udp_recordizer_runtime
         .clone()
         .map(crate::protocol::recordizer::Recordizer::new_udp);
@@ -13648,9 +13718,7 @@ pub(crate) async fn run_udp_tunnel(
             })
         };
     let client_info_frame = crate::protocol::ctrl::this_build();
-    let mut udp_send_scratch = crate::transport_core::udp_batch::BatchScratch::new(
-        crate::transport_core::udp_batch::MAX_BATCH,
-    );
+    let mut udp_send_scratch = ClientUdpSendScratch::new();
     let mut udp_ready_records = Vec::new();
     macro_rules! send_udp_control {
         ($frame:expr) => {
@@ -13824,6 +13892,7 @@ pub(crate) async fn run_udp_tunnel(
         };
         let send_budget_changed = effective_payload_budget != uplink_udp_payload_budget;
         if send_budget_changed || next_mux_budget < mux_payload_budget {
+            udp_pressure = Default::default();
             let previous = uplink_udp_payload_budget;
             if send_budget_changed {
                 uplink_udp_payload_budget = effective_payload_budget;
@@ -14310,11 +14379,12 @@ pub(crate) async fn run_udp_tunnel(
                         Duration::from_millis(hb_config.jitter_ms),
                     );
                 if let Some(mux) = udp_tx_recordizer.as_mut() {
-                    if let Err(error) = mux.push_into(
-                        ip_packet.as_ref(),
-                        std::time::Instant::now(),
+                    let mut batch = udp_pressure.batch(
+                        mux,
                         &mut udp_ready_records,
-                    ) {
+                        adaptive_udp_records.then_some(last_activity.into_std()),
+                    );
+                    if let Err(error) = batch.push(ip_packet.as_ref()) {
                         log::debug!("client UDP recordizer dropped a packet: {error}");
                         continue;
                     }
@@ -14325,6 +14395,7 @@ pub(crate) async fn run_udp_tunnel(
                     // giving sendmmsg real work instead of one record at a time.
                     let mut drained_packets = 1usize;
                     let mut tun_disconnected = false;
+                    let mut more_server_data = false;
                     while drained_packets < crate::transport_core::udp_batch::MAX_BATCH {
                         let next_packet = match tun_pump.try_recv_from_tun() {
                             Ok(packet) => packet,
@@ -14367,23 +14438,22 @@ pub(crate) async fn run_udp_tunnel(
                             .fetch_add(next_packet.len() as u64, Ordering::Relaxed);
                         #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                         if direct_paths.try_send(next_packet.as_ref(), true) { continue; }
+                        more_server_data = true;
+                        if let Err(error) = batch.push(next_packet.as_ref()) {
+                            log::debug!("client UDP recordizer dropped a packet: {error}");
+                        }
+                    }
+                    batch.finish();
+                    // The TUN drain has no await. Only the last server-bound send
+                    // can affect heartbeat or cover scheduling on the next poll.
+                    if more_server_data {
                         last_activity = tokio::time::Instant::now();
                         last_tx_inst = last_activity;
-                        heartbeat_deadline = tokio::time::Instant::now()
+                        heartbeat_deadline = last_activity
                             + crate::protocol::randomized_heartbeat_delay(
                                 heartbeat_interval,
                                 Duration::from_millis(hb_config.jitter_ms),
                             );
-                        if let Err(error) = mux.push_into(
-                            next_packet.as_ref(),
-                            std::time::Instant::now(),
-                            &mut udp_ready_records,
-                        ) {
-                            log::debug!("client UDP recordizer dropped a packet: {error}");
-                        }
-                    }
-                    if let Some(payload) = mux.finish_ready_batch() {
-                        udp_ready_records.push(payload);
                     }
                     let send_outcome = send_client_udp_payloads(
                         &udp_ready_records,
@@ -14492,7 +14562,7 @@ pub(crate) async fn run_udp_tunnel(
                         send_client_udp_record(&wire_record, &mut data_record_budget,
                             manual_udp_payload_size, &tx_data_frag_key, &mut tx_record_id,
                             &socket, udp_framing, &mut quic_pn, &mut quic_record,
-                            &mut udp_send_scratch, &runtime_counters.udp.path).await
+                            &mut udp_send_scratch.batch, &runtime_counters.udp.path).await
                     } else {
                         let send_data = crate::transport_core::udp_client_framing::wrap_next_udp_record(
                             udp_framing, &wire_record, &mut quic_pn, &mut quic_record);
@@ -14816,6 +14886,7 @@ pub(crate) async fn run_udp_tunnel(
                                 break 'udp;
                             };
                             committed_early_data.append(&mut buffered);
+                            udp_pressure = Default::default();
                             udp_budget_revision = udp_budget_revision.wrapping_add(1);
                             next_mtu_growth = tokio::time::Instant::now();
                             uplink_udp_payload_budget = next_payload_budget;
@@ -14974,6 +15045,7 @@ pub(crate) async fn run_udp_tunnel(
                                     let decreased = new_payload_budget < uplink_udp_payload_budget;
                                     let changed = new_payload_budget != uplink_udp_payload_budget;
                                     if changed {
+                                        udp_pressure = Default::default();
                                         udp_budget_revision = udp_budget_revision.wrapping_add(1);
                                     }
                                     if decreased {
@@ -15324,7 +15396,7 @@ pub(crate) async fn run_udp_tunnel(
                         if let Err(error) = send_client_udp_record(&cover_record,
                             &mut data_record_budget, manual_udp_payload_size, &tx_data_frag_key,
                             &mut tx_record_id, &socket, udp_framing, &mut quic_pn,
-                            &mut quic_record, &mut udp_send_scratch, &runtime_counters.udp.path).await {
+                            &mut quic_record, &mut udp_send_scratch.batch, &runtime_counters.udp.path).await {
                             log::debug!("UDP cover/heartbeat send failed: {error}");
                         }
                     } else {
@@ -15366,7 +15438,7 @@ pub(crate) async fn run_udp_tunnel(
                                 if let Err(error) = send_client_udp_record(&cover_record,
                                     &mut data_record_budget, manual_udp_payload_size, &tx_data_frag_key,
                                     &mut tx_record_id, &socket, udp_framing, &mut quic_pn,
-                                    &mut quic_record, &mut udp_send_scratch, &runtime_counters.udp.path).await {
+                                    &mut quic_record, &mut udp_send_scratch.batch, &runtime_counters.udp.path).await {
                                     log::debug!("UDP cover/heartbeat send failed: {error}");
                                 }
                             } else {

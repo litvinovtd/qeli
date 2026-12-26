@@ -459,6 +459,10 @@ pub struct RecordizerRecordConfig {
     pub small_max_ratio: f64,
     #[serde(default = "default_recordizer_full_probability")]
     pub full_probability: f64,
+    /// Preserve automatic UDP sizing across panel saves. An explicit probability,
+    /// even the default value, pins the policy. Older JSON has no automatic flag.
+    #[serde(default)]
+    pub full_probability_auto: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -498,6 +502,12 @@ impl Default for RecordizerBatchConfig {
     }
 }
 
+impl RecordizerRecordConfig {
+    pub(crate) fn adaptive_udp(&self) -> bool {
+        self.full_probability_auto && self.full_probability == default_recordizer_full_probability()
+    }
+}
+
 impl Default for RecordizerRecordConfig {
     fn default() -> Self {
         Self {
@@ -505,6 +515,7 @@ impl Default for RecordizerRecordConfig {
             small_min_ratio: default_recordizer_small_min_ratio(),
             small_max_ratio: default_recordizer_small_max_ratio(),
             full_probability: default_recordizer_full_probability(),
+            full_probability_auto: true,
         }
     }
 }
@@ -522,6 +533,10 @@ impl Default for RecordizerFragmentConfig {
 }
 
 impl RecordizerConfig {
+    pub(crate) fn adaptive_udp(&self) -> bool {
+        self.record.adaptive_udp() && self.fragment.enabled && self.batch.mode == "opportunistic"
+    }
+
     pub fn is_off(&self) -> bool {
         self.policy.eq_ignore_ascii_case("off")
     }

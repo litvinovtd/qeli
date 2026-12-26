@@ -233,9 +233,7 @@ async fn auto_udp_emsgsize_preserves_socket_records_and_batch_prefix() {
             let mut wire = vec![];
             let mut carrier = vec![];
             let mut padding = vec![];
-            let mut scratch = crate::transport_core::udp_batch::BatchScratch::new(
-                crate::transport_core::udp_batch::MAX_BATCH,
-            );
+            let mut scratch = ClientUdpSendScratch::new();
             let counters = crate::transport_core::udp_buffer::UdpPathCounters::default();
             assert_eq!(
                 send_client_udp_payloads(
@@ -311,7 +309,7 @@ async fn auto_udp_emsgsize_preserves_socket_records_and_batch_prefix() {
                 framing,
                 &mut pn,
                 &mut carrier,
-                &mut scratch,
+                &mut scratch.batch,
                 &counters,
             )
             .await

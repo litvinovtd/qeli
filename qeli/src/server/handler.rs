@@ -680,6 +680,31 @@ impl SessionShared {
         lock_or_recover(&self.client_info, "reported_client").clone()
     }
 
+    #[cfg(feature = "experimental-roaming")]
+    pub(super) fn pick_ready_stream(
+        streams: &[StreamHandle],
+        max_streams: u32,
+        flow_hash: impl FnOnce() -> u64,
+    ) -> Option<&StreamHandle> {
+        let ready = streams.iter().filter(|stream| stream.ready);
+        let mut candidates = ready.clone();
+        let first = candidates.next()?;
+        if candidates.next().is_none() {
+            return Some(first);
+        }
+        let width = max_streams.max(1);
+        let desired = (flow_hash() % u64::from(width)) as u32;
+        // Keep exact slot priority, then walk clockwise over the ready slots.
+        ready
+            .clone()
+            .find(|stream| stream.logical_slot_id == desired)
+            .or_else(|| {
+                ready.min_by_key(|stream| {
+                    let slot = stream.logical_slot_id % width;
+                    (slot + width - desired) % width
+                })
+            })
+    }
     /// Pick the available writer for an outgoing flow. Evaluate its hash only
     /// when the stream selection needs it.
     pub(super) fn pick_stream(
@@ -689,29 +714,8 @@ impl SessionShared {
         let streams = lock_or_recover(&self.streams, "pick_stream");
         #[cfg(feature = "experimental-roaming")]
         if self.tcp_roaming.is_some() {
-            let ready = streams.iter().filter(|stream| stream.ready);
-            let ready_count = ready.clone().count();
-            if ready_count == 0 {
-                return None;
-            }
-            let width = self.max_streams.max(1);
-            let desired = (flow_hash() % u64::from(width)) as u32;
-            let selected = streams
-                .iter()
-                .filter(|stream| stream.ready)
-                .find(|stream| stream.logical_slot_id == desired)
-                .or_else(|| {
-                    // Walk clockwise through stable slot ids. Adding/removing another slot does
-                    // not renumber the survivors, so only flows owned by an unavailable slot move.
-                    streams
-                        .iter()
-                        .filter(|stream| stream.ready)
-                        .min_by_key(|stream| {
-                            let slot = stream.logical_slot_id % width;
-                            (slot + width - desired) % width
-                        })
-                })?;
-            return Some(selected.writer.clone());
+            return Self::pick_ready_stream(&streams, self.max_streams, flow_hash)
+                .map(|selected| selected.writer.clone());
         }
 
         // Preserve the exact legacy scheduler for normal and feature-disabled sessions. Merely
@@ -3020,24 +3024,36 @@ async fn forward_server_uplink_packet(
     if packet.is_empty() {
         return true;
     }
-    if !session.src_guard.allows_packet(&packet) {
-        log::debug!(
-            "dropped packet from '{}' - disallowed inner source {} (expected {} or a routed subnet)",
-            crate::util::log_identity(&session.username),
-            crate::server::acl::packet_source(&packet)
-                .map(|source| source.to_string())
-                .unwrap_or_else(|| "<malformed>".to_string()),
-            session.client_ip
-        );
-        return true;
-    }
-    if !session.dst_acl.is_unrestricted() && !session.dst_acl.allows_packet(&packet) {
-        log::debug!(
-            "ACL: dropped packet from '{}' - destination not in allowed_networks",
-            crate::util::log_identity(&session.username)
-        );
-        return true;
-    }
+    forward_server_ip(packet, profile, session, tun_tx, bytes_recv, stream_id).await
+}
+
+async fn forward_server_ip(
+    packet: ServerTunPacket,
+    profile: &ProfileRuntime,
+    session: &SessionShared,
+    tun_tx: &TunIngress,
+    bytes_recv: &AtomicU64,
+    stream_id: u64,
+) -> bool {
+    let packet = match super::acl::CheckedPacket::check(
+        packet,
+        Some(&session.src_guard),
+        &session.dst_acl,
+    ) {
+        Ok(packet) => packet,
+        Err(super::acl::Rejection::Source(source)) => {
+            log::debug!("dropped packet from '{}' - disallowed inner source {} (expected {} or a routed subnet)",
+                    crate::util::log_identity(&session.username), source, session.client_ip);
+            return true;
+        }
+        Err(reason) => {
+            log::debug!(
+                "TCP ingress rejected packet from '{}' ({reason:?})",
+                crate::util::log_identity(&session.username)
+            );
+            return true;
+        }
+    };
     let limit = session.bandwidth_limit_mbps.load(Ordering::Relaxed);
     let delay = session.rates.upload.consume(packet.len() as u64 * 8, limit);
     if !delay.is_zero() {
@@ -3564,8 +3580,7 @@ async fn run_stream<R, W>(
                 .expect("validated TCP recordizer configuration")
             });
             let mut mux_packets = Vec::new();
-            let mut mux_rx =
-                recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
+            let mut mux_rx = recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
             'reader: loop {
                 // Idle streams must not reserve the shared TUN pool. Read one prefix byte
                 // before acquiring a slot; the rest of the record retains the same bounded
@@ -3593,7 +3608,14 @@ async fn run_stream<R, W>(
                                 // (and its pool IP) alive past the rx-dead reaper.
                                 last_rx.store(now, Ordering::Relaxed);
                                 #[cfg(feature = "experimental-peer-control")]
-                                if super::peer_control::handle_frame(&profile_r, session_r.session_id, addr_r.ip(), &plaintext).await {
+                                if super::peer_control::handle_frame(
+                                    &profile_r,
+                                    session_r.session_id,
+                                    addr_r.ip(),
+                                    &plaintext,
+                                )
+                                .await
+                                {
                                     continue;
                                 }
                                 // Priority terminal controls bypass PACKET_MUX_V1. Recognize a
@@ -3614,20 +3636,37 @@ async fn run_stream<R, W>(
                                     }
                                     // A complete single packet keeps its original pool permit. Multi-packet
                                     // records must release the input before any asynchronous forwarding.
-                                    match reassembler.decode_single_whole_in_place(plaintext.as_vec_mut()) {
-                                        Ok(true) => mux_packets.push(ServerTunPacket::Pooled(plaintext)),
+                                    match reassembler
+                                        .decode_single_whole_in_place(plaintext.as_vec_mut())
+                                    {
+                                        Ok(true) => {
+                                            mux_packets.push(ServerTunPacket::Pooled(plaintext))
+                                        }
                                         Ok(false) => {
-                                            let result = reassembler.decode_owned_with(&plaintext, |packet| {
-                                                mux_packets.push(ServerTunPacket::Fragment(packet.into_owned()));
-                                            });
+                                            let result = reassembler.decode_owned_with(
+                                                &plaintext,
+                                                |packet| {
+                                                    mux_packets.push(ServerTunPacket::Fragment(
+                                                        packet.into_owned(),
+                                                    ));
+                                                },
+                                            );
                                             drop(plaintext);
                                             if let Err(error) = result {
-                                                log::debug!("recordizer decode error from {}: {}", addr_r, error);
+                                                log::debug!(
+                                                    "recordizer decode error from {}: {}",
+                                                    addr_r,
+                                                    error
+                                                );
                                                 continue;
                                             }
                                         }
                                         Err(error) => {
-                                            log::debug!("recordizer decode error from {}: {}", addr_r, error);
+                                            log::debug!(
+                                                "recordizer decode error from {}: {}",
+                                                addr_r,
+                                                error
+                                            );
                                             continue;
                                         }
                                     }
@@ -3653,65 +3692,18 @@ async fn run_stream<R, W>(
                                     }
                                     continue;
                                 }
-                                if !plaintext.is_empty() {
-                                    // Destination ACL (`allowed_networks`). Checked AFTER
-                                    // AEAD/replay (so only authenticated traffic is judged)
-                                    // and BEFORE the TUN. Unrestricted sessions — the
-                                    // default — short-circuit and pay nothing.
-                                    // Source guard first: a forged source is a lie
-                                    // about identity, so judge it before anything that
-                                    // reasons about this session's rights.
-                                    if !session_r.src_guard.allows_packet(&plaintext) {
-                                        log::debug!(
-                                            "dropped packet from '{}' — disallowed inner source {} (expected {} or a routed subnet)",
-                                            crate::util::log_identity(&session_r.username),
-                                            crate::server::acl::packet_source(&plaintext)
-                                                .map(|source| source.to_string())
-                                                .unwrap_or_else(|| "<malformed>".to_string()),
-                                            session_r.client_ip
-                                        );
-                                        continue;
-                                    }
-                                    if !session_r.dst_acl.is_unrestricted()
-                                        && !session_r.dst_acl.allows_packet(&plaintext)
-                                    {
-                                        log::debug!(
-                                            "ACL: dropped packet from '{}' — destination not in allowed_networks",
-                                            crate::util::log_identity(&session_r.username)
-                                        );
-                                        continue;
-                                    }
-                                    // Throttle client->server upload against the aggregate
-                                    // per-session upload bucket. It is shared by all bonded
-                                    // readers but independent from the download allowance.
-                                    let limit =
-                                        session_r.bandwidth_limit_mbps.load(Ordering::Relaxed);
-                                    let delay = session_r
-                                        .rates
-                                        .upload
-                                        .consume(plaintext.len() as u64 * 8, limit);
-                                    if !delay.is_zero() {
-                                        tokio::time::sleep(delay).await;
-                                    }
-                                    bytes_recv.fetch_add(plaintext.len() as u64, Ordering::Relaxed);
-                                    crate::trace::record(
-                                        crate::trace::Dir::Rx,
-                                        "server.stream",
-                                        plaintext.len(),
+                                if !plaintext.is_empty()
+                                    && !forward_server_ip(
+                                        ServerTunPacket::Pooled(plaintext),
+                                        &profile_r,
+                                        &session_r,
+                                        &tun_tx,
+                                        &bytes_recv,
                                         stream_id,
-                                    );
-                                    if tun_tx
-                                        .send_client_packet(
-                                            &profile_r,
-                                            session_r.session_id,
-                                            session_r.exit_access,
-                                            ServerTunPacket::Pooled(plaintext),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
+                                    )
+                                    .await
+                                {
+                                    break 'reader;
                                 }
                             }
                             Err(e) => log::debug!("Decrypt error from {}: {}", addr_r, e),

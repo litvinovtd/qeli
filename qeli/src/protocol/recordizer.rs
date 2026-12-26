@@ -7,13 +7,128 @@
 
 use portable_atomic::{AtomicU64, Ordering};
 use rand::RngExt;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MAGIC: &[u8; 4] = b"QRM1";
 const FRAME_HEADER_LEN: usize = 10;
 const MIN_RECORD_PAYLOAD: usize = MAGIC.len() + FRAME_HEADER_LEN + 1;
+
+/// A full queue or a burst of large uplink packets can outlive one send.
+/// Only a fresh burst renews the hint. No timer holds up transmission.
+#[cfg(any(feature = "client", feature = "server", test))]
+#[derive(Default)]
+pub(crate) struct UdpWriterPressure {
+    last_full: Option<Instant>,
+}
+
+#[cfg(any(feature = "client", feature = "server", test))]
+impl UdpWriterPressure {
+    pub(crate) const HOLD: Duration = Duration::from_millis(2);
+
+    fn active(&self, now: Instant) -> bool {
+        self.last_full
+            .is_some_and(|last| now.duration_since(last) < Self::HOLD)
+    }
+
+    pub(crate) fn observe(&mut self, ready: usize, now: Instant) -> bool {
+        if ready >= crate::transport_core::udp_batch::MAX_BATCH {
+            self.last_full = Some(now);
+            return true;
+        }
+        self.active(now)
+    }
+}
+
+/// All TUN backends can deliver a busy stream as several short batches.
+/// Count only accepted, fragmentable packets on the current server path.
+#[cfg(any(feature = "client", test))]
+#[derive(Default)]
+pub(crate) struct UdpUplinkPressure {
+    pressure: UdpWriterPressure,
+    window_start: Option<Instant>,
+    large_packets: usize,
+}
+
+#[cfg(any(feature = "client", test))]
+impl UdpUplinkPressure {
+    const WINDOW: Duration = Duration::from_millis(1);
+
+    pub(crate) fn batch<'a>(
+        &'a mut self,
+        mux: &'a mut Recordizer,
+        ready: &'a mut Vec<Vec<u8>>,
+        now: Option<Instant>,
+    ) -> UdpUplinkBatch<'a> {
+        let backlogged = now.is_some_and(|t| self.pressure.active(t));
+        let capacity = mux.config.whole_packet_capacity();
+        UdpUplinkBatch {
+            uplink: self,
+            mux,
+            ready,
+            now,
+            backlogged,
+            capacity,
+            large: 0,
+        }
+    }
+
+    fn observe_batch(&mut self, large: usize, now: Instant) {
+        if large == 0 {
+            return;
+        }
+        if self
+            .window_start
+            .is_none_or(|start| now.duration_since(start) >= Self::WINDOW)
+        {
+            self.window_start = Some(now);
+            self.large_packets = 0;
+        }
+        self.large_packets += large;
+        if self.large_packets >= crate::transport_core::udp_batch::MAX_BATCH {
+            self.pressure.observe(self.large_packets, now);
+            self.window_start = None;
+            self.large_packets = 0;
+        }
+    }
+}
+
+/// Snapshot the hint before draining the TUN. The current batch can only
+/// change the next one. Timed and explicitly configured modes pass None.
+#[cfg(any(feature = "client", test))]
+pub(crate) struct UdpUplinkBatch<'a> {
+    uplink: &'a mut UdpUplinkPressure,
+    mux: &'a mut Recordizer,
+    ready: &'a mut Vec<Vec<u8>>,
+    now: Option<Instant>,
+    backlogged: bool,
+    capacity: usize,
+    large: usize,
+}
+
+#[cfg(any(feature = "client", test))]
+impl UdpUplinkBatch<'_> {
+    pub(crate) fn push(&mut self, packet: &[u8]) -> Result<(), RecordizerError> {
+        self.mux.push_into_with_backlog(
+            packet,
+            self.now.unwrap_or_else(Instant::now),
+            self.ready,
+            self.backlogged,
+        )?;
+        self.large += usize::from(packet.len() > self.capacity);
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) {
+        if let Some(now) = self.now {
+            self.uplink.observe_batch(self.large, now);
+        }
+        if let Some(payload) = self.mux.finish_ready_batch() {
+            self.ready.push(payload);
+        }
+    }
+}
 
 /// Upper bound for input-packet tickets retained by an ordered TCP writer:
 /// one current envelope plus the input currently being pushed into it.
@@ -289,8 +404,20 @@ impl Recordizer {
         now: Instant,
         ready: &mut Vec<Vec<u8>>,
     ) -> Result<(), RecordizerError> {
+        self.push_into_with_backlog(packet, now, ready, false)
+    }
+
+    /// The backlog hint applies to this push only. It never resizes an
+    /// existing record or changes the target for a whole UDP packet.
+    pub(crate) fn push_into_with_backlog(
+        &mut self,
+        packet: &[u8],
+        now: Instant,
+        ready: &mut Vec<Vec<u8>>,
+        backlogged: bool,
+    ) -> Result<(), RecordizerError> {
         let preceding_records = ready.len();
-        let result = self.append_packet(packet, now, ready);
+        let result = self.append_packet(packet, now, ready, backlogged);
         if result.is_err() {
             ready.truncate(preceding_records);
         }
@@ -302,6 +429,7 @@ impl Recordizer {
         packet: &[u8],
         now: Instant,
         ready: &mut Vec<Vec<u8>>,
+        backlogged: bool,
     ) -> Result<(), RecordizerError> {
         if packet.is_empty()
             || packet.len() > self.config.max_packet_bytes
@@ -332,7 +460,7 @@ impl Recordizer {
                 if required > self.config.max_payload_bytes {
                     return Err(RecordizerError::PacketSize);
                 }
-                self.ensure_record(now);
+                self.ensure_record(now, false);
                 let does_not_fit =
                     self.current.len() + FRAME_HEADER_LEN + packet.len() > self.current_target;
                 if self.current_packets == 0 && does_not_fit {
@@ -343,7 +471,7 @@ impl Recordizer {
                     if let Some(record) = self.flush() {
                         ready.push(record);
                     }
-                    self.ensure_record(now);
+                    self.ensure_record(now, false);
                     self.current_target = self.config.max_payload_bytes;
                 }
                 self.current.extend_from_slice(&packet_id.to_be_bytes());
@@ -371,7 +499,12 @@ impl Recordizer {
                     ready.push(record);
                 }
             }
-            self.ensure_record(now);
+            // Fitting UDP packets took the whole-packet path above. For fragments
+            // prefer equal-sized datagrams that can be sent together with UDP GSO.
+            self.ensure_record(
+                now,
+                backlogged && self.datagram_carrier && self.config.opportunistic,
+            );
             if minimum_remaining_fragments == fragments_left {
                 self.current_target = self.config.max_payload_bytes;
             }
@@ -443,12 +576,16 @@ impl Recordizer {
         Some(std::mem::replace(&mut self.current, next))
     }
 
-    fn ensure_record(&mut self, now: Instant) {
+    fn ensure_record(&mut self, now: Instant, full: bool) {
         if !self.current.is_empty() {
             return;
         }
         self.current.extend_from_slice(MAGIC);
-        self.current_target = choose_target(&self.config);
+        self.current_target = if full {
+            self.config.max_payload_bytes
+        } else {
+            choose_target(&self.config)
+        };
         self.deadline = if self.config.opportunistic {
             None
         } else {
@@ -532,6 +669,9 @@ impl ReassemblyCounters {
 struct UdpReassembly {
     counters: Arc<ReassemblyCounters>,
     discarded: VecDeque<(u32, Instant)>,
+    // Empty until the first eviction or after the table drains. While active
+    // this is an exact index, with no stale entries for completed packets.
+    by_age: BTreeSet<(Instant, u32)>,
     discarded_ids: HashSet<u32>,
 }
 
@@ -590,6 +730,7 @@ impl Reassembler {
             udp: Some(UdpReassembly {
                 counters,
                 discarded: VecDeque::new(),
+                by_age: BTreeSet::new(),
                 discarded_ids: HashSet::new(),
             }),
             ..Self::new(config)
@@ -779,7 +920,7 @@ impl Reassembler {
                 defer(std::borrow::Cow::Borrowed(payload));
                 continue;
             }
-            if let Some(packet) = self.pending.get(&packet_id) {
+            let packet = if let Some(packet) = self.pending.get_mut(&packet_id) {
                 if packet.total_len != total_len {
                     self.remove(packet_id);
                     return Err(RecordizerError::Conflict);
@@ -804,6 +945,7 @@ impl Reassembler {
                     self.remove(packet_id);
                     return Err(RecordizerError::Conflict);
                 }
+                packet
             } else {
                 if let Some(udp) = &self.udp {
                     if udp.discarded_ids.contains(&packet_id) {
@@ -818,27 +960,27 @@ impl Reassembler {
                 if !self.make_room(packet_id, total_len, now)? {
                     continue;
                 }
-                self.pending.insert(
-                    packet_id,
-                    PendingPacket {
-                        created_at: now,
-                        total_len,
-                        bytes: vec![0; total_len],
-                        chunks: Vec::new(),
-                        received_bytes: 0,
-                    },
-                );
+                if let Some(udp) = &mut self.udp {
+                    if !udp.by_age.is_empty() {
+                        udp.by_age.insert((now, packet_id));
+                    }
+                }
                 self.buffered_bytes += total_len;
                 self.oldest_pending_since = Some(
                     self.oldest_pending_since
                         .map_or(now, |oldest| oldest.min(now)),
                 );
-            }
-            if self
-                .pending
-                .get(&packet_id)
-                .is_some_and(|packet| packet.chunks.len() >= self.config.max_fragments_per_packet)
-            {
+                self.pending
+                    .entry(packet_id)
+                    .or_insert_with(|| PendingPacket {
+                        created_at: now,
+                        total_len,
+                        bytes: vec![0; total_len],
+                        chunks: Vec::new(),
+                        received_bytes: 0,
+                    })
+            };
+            if packet.chunks.len() >= self.config.max_fragments_per_packet {
                 self.remove(packet_id);
                 if let Some(udp) = &mut self.udp {
                     udp.remember(packet_id, now, self.config.max_inflight_packets);
@@ -849,7 +991,6 @@ impl Reassembler {
                 }
                 return Err(RecordizerError::ResourceLimit);
             }
-            let packet = self.pending.get_mut(&packet_id).expect("packet exists");
             packet.bytes[offset..offset + payload_len].copy_from_slice(payload);
             packet.chunks.push(Chunk {
                 offset,
@@ -859,10 +1000,8 @@ impl Reassembler {
 
             if packet.received_bytes == packet.total_len {
                 let packet = self
-                    .pending
-                    .remove(&packet_id)
+                    .take_pending(packet_id)
                     .expect("complete packet exists");
-                self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.total_len);
                 defer(std::borrow::Cow::Owned(packet.bytes));
             }
         }
@@ -896,28 +1035,16 @@ impl Reassembler {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         }
+        if udp.by_age.is_empty() {
+            udp.by_age
+                .extend(self.pending.iter().map(|(&id, p)| (p.created_at, id)));
+        }
         while self.pending.len() >= limit || self.buffered_bytes.saturating_add(total_len) > bytes {
-            // Track the next timestamp in the same scan. Only the victim
-            // needs the ID tie-break. If the byte cap requires another
-            // eviction, the next scan sees the remaining entries only.
-            let mut candidates = self
-                .pending
-                .iter()
-                .map(|(&id, packet)| (packet.created_at, id));
-            let mut oldest = candidates
-                .next()
+            let (_, oldest_id) = udp
+                .by_age
+                .pop_first()
                 .expect("nonempty pending packets exceed limits");
-            let mut next = None;
-            for candidate in candidates {
-                if candidate < oldest {
-                    next = Some(oldest.0);
-                    oldest = candidate;
-                } else if next.is_none_or(|time| candidate.0 < time) {
-                    next = Some(candidate.0);
-                }
-            }
-            self.oldest_pending_since = next;
-            let oldest_id = oldest.1;
+            self.oldest_pending_since = udp.by_age.first().map(|&(time, _)| time);
             let packet = self
                 .pending
                 .remove(&oldest_id)
@@ -947,6 +1074,7 @@ impl Reassembler {
             if now.saturating_duration_since(packet.created_at) > timeout {
                 self.buffered_bytes -= packet.total_len;
                 if let Some(udp) = udp {
+                    udp.by_age.remove(&(packet.created_at, *id));
                     udp.remember(*id, now, limit);
                     udp.counters.expired_packets.fetch_add(1, Ordering::Relaxed);
                 }
@@ -961,10 +1089,19 @@ impl Reassembler {
         self.oldest_pending_since = oldest_pending_since;
     }
 
-    fn remove(&mut self, packet_id: u32) {
-        if let Some(packet) = self.pending.remove(&packet_id) {
-            self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.total_len);
+    fn take_pending(&mut self, packet_id: u32) -> Option<PendingPacket> {
+        let packet = self.pending.remove(&packet_id)?;
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.total_len);
+        if let Some(udp) = &mut self.udp {
+            if !udp.by_age.is_empty() && udp.by_age.remove(&(packet.created_at, packet_id)) {
+                self.oldest_pending_since = udp.by_age.first().map(|&(time, _)| time);
+            }
         }
+        Some(packet)
+    }
+
+    fn remove(&mut self, packet_id: u32) {
+        self.take_pending(packet_id);
     }
 }
 
@@ -1189,6 +1326,38 @@ mod tests {
         assert_eq!(counters.snapshot().expired_packets, 1);
     }
 
+    #[test]
+    fn udp_age_index_is_lazy_bounded_and_forgets_all_removed_ids() {
+        for limit in [512usize, 2048] {
+            let mut cfg = config(256);
+            cfg.max_inflight_packets = limit;
+            cfg.max_reassembly_bytes = limit * 6;
+            let timeout = cfg.reassembly_timeout;
+            let mut rx = Reassembler::new_udp(cfg, Arc::default());
+            let start = Instant::now();
+            for id in 0..=limit as u32 {
+                assert!(rx.udp.as_ref().unwrap().by_age.is_empty());
+                let mut record = MAGIC.to_vec();
+                record.extend(frame(id, 6, 0, b"aa"));
+                rx.decode_with_at(&record, start, |_| unreachable!())
+                    .unwrap();
+            }
+            let index = &rx.udp.as_ref().unwrap().by_age;
+            assert_eq!(index.len(), limit);
+            assert_eq!(index.first(), Some(&(start, 1)));
+            let mut last = MAGIC.to_vec();
+            last.extend(frame(1, 6, 2, b"bbbb"));
+            rx.decode_with_at(&last, start, |p| assert_eq!(p, b"aabbbb"))
+                .unwrap();
+            rx.remove(2);
+            let index = &rx.udp.as_ref().unwrap().by_age;
+            assert_eq!(index.first(), Some(&(start, 3)));
+            assert_eq!(index.len(), limit - 2);
+            rx.expire(start + timeout + Duration::from_millis(1));
+            assert!(rx.udp.as_ref().unwrap().by_age.is_empty());
+            assert_eq!(rx.buffered_bytes, 0);
+        }
+    }
     #[test]
     fn udp_pressure_keeps_history_and_payload_bounded_over_many_lost_packets() {
         let mut cfg = config(256);
@@ -1433,6 +1602,144 @@ mod tests {
         );
         assert!(!tx.is_pending());
         assert!(tx.finish_ready_batch().is_none());
+    }
+
+    #[test]
+    fn udp_uplink_backlog_accumulates_only_inside_one_window() {
+        let t = Instant::now();
+        let mut state = UdpUplinkPressure::default();
+        let window = UdpUplinkPressure::WINDOW;
+        let hold = UdpWriterPressure::HOLD;
+        state.observe_batch(31, t);
+        state.observe_batch(1, t + window);
+        assert!(!state.pressure.active(t + window));
+        let burst = t + window * 2 - Duration::from_micros(1);
+        state.observe_batch(31, burst);
+        assert!(state.pressure.active(burst));
+        state.observe_batch(31, burst + window);
+        assert!(state
+            .pressure
+            .active(burst + hold - Duration::from_micros(1)));
+        assert!(!state.pressure.active(burst + hold));
+        state.observe_batch(32, burst + hold);
+        assert!(state.pressure.active(burst + hold));
+    }
+
+    #[test]
+    fn udp_uplink_backlog_counts_accepted_fragments_and_applies_to_next_batch() {
+        let t = Instant::now();
+        let mut cfg = config(1150);
+        cfg.opportunistic = true;
+        cfg.full_probability = 0.0;
+        cfg.small_min_ratio = 0.5;
+        cfg.small_max_ratio = 0.5;
+        cfg.max_packet_bytes = 1400;
+        let mut tx = Recordizer::new_udp(cfg);
+        let mut ready = Vec::new();
+        let mut state = UdpUplinkPressure::default();
+        let mut batch = state.batch(&mut tx, &mut ready, Some(t));
+        for _ in 0..31 {
+            batch.push(&[1; 1400]).unwrap();
+        }
+        batch.push(&[2; 1136]).unwrap();
+        batch.finish();
+        assert_eq!(state.large_packets, 31);
+        ready.clear();
+        let mut batch = state.batch(&mut tx, &mut ready, Some(t));
+        assert_eq!(batch.push(&[3; 1401]), Err(RecordizerError::PacketSize));
+        batch.finish();
+        assert_eq!(state.large_packets, 31);
+        for (time, expected) in [
+            (Some(t), 575),
+            (Some(t), 1150),
+            (None, 575),
+            (Some(t + UdpWriterPressure::HOLD), 575),
+        ] {
+            ready.clear();
+            let mut batch = state.batch(&mut tx, &mut ready, time);
+            batch.push(&[4; 1400]).unwrap();
+            batch.finish();
+            assert_eq!(ready[0].len(), expected);
+        }
+    }
+
+    #[test]
+    fn udp_uplink_backlog_respects_pinned_and_legacy_profiles() {
+        let mut config = crate::config::RecordizerConfig::default();
+        config.batch.mode = "opportunistic".into();
+        assert!(config.adaptive_udp());
+        let mut legacy = serde_json::to_value(&config).unwrap();
+        legacy["record"]
+            .as_object_mut()
+            .unwrap()
+            .remove("full_probability_auto");
+        let legacy: crate::config::RecordizerConfig = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.adaptive_udp());
+        config.record.full_probability_auto = false;
+        assert!(!config.adaptive_udp());
+        config.record.full_probability_auto = true;
+        config.fragment.enabled = false;
+        assert!(!config.adaptive_udp());
+        config.fragment.enabled = true;
+        config.batch.mode = "timed".into();
+        assert!(!config.adaptive_udp());
+    }
+
+    #[test]
+    fn udp_backlog_uses_full_targets_only_for_new_fragment_records() {
+        let mut cfg = config(1150);
+        cfg.opportunistic = true;
+        cfg.full_probability = 0.0;
+        cfg.small_min_ratio = 0.5;
+        cfg.small_max_ratio = 0.5;
+        let now = Instant::now();
+        let mut tx = Recordizer::new_udp(cfg.clone());
+        let mut rx = Reassembler::new(cfg.clone());
+        let mut records = Vec::new();
+        for (busy, target) in [(false, 575), (true, 1150), (false, 575)] {
+            let packet = vec![3; 1400];
+            tx.push_into_with_backlog(&packet, now, &mut records, busy)
+                .unwrap();
+            records.extend(tx.finish_ready_batch());
+            assert_eq!(records[0].len(), target);
+            let mut decoded = Vec::new();
+            for record in records.drain(..) {
+                decoded.extend(rx.decode(&record).unwrap());
+            }
+            assert_eq!(decoded, vec![packet]);
+        }
+
+        tx.push_into_with_backlog(&[1; 100], now, &mut records, true)
+            .unwrap();
+        assert_eq!(tx.current_target, 575);
+        tx.push_into_with_backlog(&[2; 1400], now, &mut records, true)
+            .unwrap();
+        assert_eq!(records[0].len(), 575);
+        assert_eq!(tx.current_target, 1150);
+        drop(tx.finish_ready_batch());
+        cfg.max_payload_bytes = 900;
+        assert!(tx.lower_runtime(cfg).unwrap().is_none());
+        records.clear();
+        tx.push_into_with_backlog(&[3; 1400], now, &mut records, true)
+            .unwrap();
+        assert_eq!(records[0].len(), 900);
+        assert!(records.iter().all(|r| r.len() <= 900));
+    }
+
+    #[test]
+    fn backlog_hint_does_not_change_timed_udp_or_tcp() {
+        let mut cfg = config(1150);
+        cfg.full_probability = 0.0;
+        cfg.small_min_ratio = 0.5;
+        cfg.small_max_ratio = 0.5;
+        let timed = Recordizer::new_udp(cfg.clone());
+        cfg.opportunistic = true;
+        for mut tx in [timed, Recordizer::new(cfg)] {
+            let mut ready = Vec::new();
+            tx.push_into_with_backlog(&[1; 1400], Instant::now(), &mut ready, true)
+                .unwrap();
+            assert_eq!(ready[0].len(), 575);
+        }
     }
 
     #[test]

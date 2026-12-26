@@ -1533,7 +1533,7 @@
                   </div>
                   <div>
                     <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
-                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="markDirty()">
+                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability_auto = false; markDirty()">
                   </div>
                 </div>
               </div>
@@ -2171,7 +2171,7 @@ function configPage() {
           recordizer: {
             policy: 'prefer',
             batch: { mode: 'opportunistic', delay_min_ms: 2, delay_max_ms: 8, max_packets: 16, max_queue_bytes: 262144 },
-            record: { max_payload_bytes: 0, small_min_ratio: 0.25, small_max_ratio: 0.875, full_probability: 0.72 },
+            record: { max_payload_bytes: 0, small_min_ratio: 0.25, small_max_ratio: 0.875, full_probability: 0.72, full_probability_auto: true },
             fragment: { enabled: true, reassembly_timeout_ms: 3000, max_inflight_packets: 64, max_reassembly_bytes: 4194304, max_fragments_per_packet: 64 },
           },
           anti_fingerprinting: {}, quic: {}, multipath: {},
