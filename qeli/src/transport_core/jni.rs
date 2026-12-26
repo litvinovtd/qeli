@@ -168,13 +168,7 @@ fn udp_reachability_jni<'local>(
         _ => return -1,
     };
     let host = match std::str::from_utf8(&host_bytes) {
-        Ok(value)
-            if !value.is_empty()
-                && !value.chars().any(char::is_control)
-                && !value.contains(':') =>
-        {
-            value
-        }
+        Ok(value) if super::diagnostic::valid_probe_host(value) => value,
         _ => return -1,
     };
     let timeout = Duration::from_millis(timeout_ms as u64);

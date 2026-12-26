@@ -48,8 +48,8 @@ public partial class SettingsWindow : Window
             AutoProfileBox.Items.Add(new ComboBoxItem { Content = p.DisplayName, Tag = p.Id });
             ServiceProfileBox.Items.Add(new ComboBoxItem { Content = p.DisplayName, Tag = p.Id });
         }
-        SelectProfile(AutoProfileBox, s.AutoConnectProfile);
-        SelectProfile(ServiceProfileBox, s.ServiceProfile);
+        AutoProfileBox.SelectedIndex = ProfileIndex(profiles, s.AutoConnectProfile);
+        ServiceProfileBox.SelectedIndex = ProfileIndex(profiles, s.ServiceProfile);
 
         UpdateAutoProfileEnabled();
         UpdateServiceProfileEnabled();
@@ -64,15 +64,13 @@ public partial class SettingsWindow : Window
         return w._saved;
     }
 
-    // Select the item whose Tag matches the saved profile Id. Fall back to matching the
-    // saved string against the visible label — old settings stored a DisplayName, not an
-    // Id; re-saving migrates the value to the Id.
-    private static void SelectProfile(ComboBox box, string? saved)
+    private static int ProfileIndex(IReadOnlyList<VpnConfig> profiles, string? saved)
     {
-        foreach (var o in box.Items)
-            if (o is ComboBoxItem i && ((i.Tag as string) == saved || (i.Content as string) == saved))
-            { box.SelectedItem = i; return; }
-        if (box.ItemCount > 0) box.SelectedIndex = 0;
+        if (string.IsNullOrEmpty(saved)) return profiles.Count == 0 ? -1 : 0;
+        var match = DesktopProfileEditor.Resolve(profiles, saved);
+        for (int i = 0; i < profiles.Count; i++)
+            if (ReferenceEquals(profiles[i], match)) return i;
+        return -1;
     }
 
     private static void SelectByTag(ComboBox box, string? tag)
@@ -126,6 +124,12 @@ public partial class SettingsWindow : Window
 
     private async void OnSave(object? sender, RoutedEventArgs e)
     {
+        if ((ServiceBox.IsChecked == true && ServiceProfileBox.SelectedIndex < 0)
+            || (AutoConnectBox.IsChecked == true && AutoProfileBox.SelectedIndex < 0))
+        {
+            await Dialogs.InfoAsync(this, Loc.T("MissingProfileReference"), Loc.T("Settings"));
+            return;
+        }
         var s = AppSettings.Snapshot(AppSettings.Current);
         s.Language = TagOf(LanguageBox);
         s.Theme = TagOf(ThemeBox);

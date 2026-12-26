@@ -32,4 +32,24 @@ class ProfileStoreActiveIndexTest {
             ProfileStore.readActiveProfileIndex(JSONObject("{}"), ProfileStore.MAX_PROFILES + 1)
         }
     }
+
+    @Test fun iosUuidSurvivesRestoreEditAndExportWithoutAliasingOtherRows() {
+        val id = java.util.UUID.randomUUID()
+        val entry = JSONObject().put("id", id.toString().uppercase())
+        val seen = mutableSetOf<java.util.UUID>()
+        val restored = ProfileStore.portableId(entry, seen)
+        assertEquals(id, restored)
+        val edited = ProfileStore.portableEntry("edited", "updated", restored)
+        assertEquals(id, ProfileStore.portableId(edited, mutableSetOf()))
+        assertEquals("updated", edited.getString("cfg"))
+        assertEquals(null, ProfileStore.portableId(edited, seen))
+    }
+
+    @Test fun legacyAndInvalidIdsDoNotChangePortableSelection() {
+        for (row in listOf(JSONObject(), JSONObject().put("id", "1-2-3-4-5"), JSONObject().put("id", 1))) {
+            val id = ProfileStore.portableId(row, mutableSetOf())
+            assertEquals(null, id)
+            assertEquals(false, ProfileStore.portableEntry("legacy", "config", id).has("id"))
+        }
+    }
 }

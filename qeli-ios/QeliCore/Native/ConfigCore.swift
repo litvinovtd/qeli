@@ -52,8 +52,8 @@ enum ConfigCore {
         try call(["version": 1, "op": "import", "source": text])["values"] as? [String: Any] ?? [:]
     }
 
-    static func patchProfileFlag(_ text: String, key: String, enabled: Bool) throws -> String {
-        let reply = try call(["version": 1, "op": "export", "source": text, "patch": [key: enabled]])
+    static func patchProfileValue(_ text: String, key: String, value: Any) throws -> String {
+        let reply = try call(["version": 1, "op": "export", "source": text, "patch": [key: value]])
         guard let updated = reply["text"] as? String else {
             throw VPNConfigError.invalid("Invalid configuration response.")
         }

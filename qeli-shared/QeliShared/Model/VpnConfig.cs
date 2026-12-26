@@ -379,8 +379,12 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
         // ignored, with the UI showing it as if it applied. The mode is kept when the field is
         // left empty, so a `dns = off` profile saved without touching DNS stays `off`.
         DnsMode = dnsMode ?? (dnsServers.Count > 0 ? "tunnel" : DnsMode),
-        PaddingEnabled = paddingEnabled, PaddingMin = paddingMin, PaddingMax = paddingMax,
-        HeartbeatEnabled = heartbeatEnabled, HeartbeatIntervalMs = heartbeatIntervalMs, HeartbeatJitterMs = heartbeatJitterMs,
+        PaddingEnabled = paddingEnabled,
+        PaddingMin = paddingEnabled ? paddingMin : PaddingMin,
+        PaddingMax = paddingEnabled ? paddingMax : PaddingMax,
+        HeartbeatEnabled = heartbeatEnabled,
+        HeartbeatIntervalMs = heartbeatEnabled ? heartbeatIntervalMs : HeartbeatIntervalMs,
+        HeartbeatJitterMs = heartbeatEnabled ? heartbeatJitterMs : HeartbeatJitterMs,
         Name = name,
         AppsMode = appsMode ?? AppsMode,
         Apps = apps ?? Apps,
@@ -396,7 +400,7 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
         UdpPayloadSize = udpPayloadSize ?? UdpPayloadSize,
         KillSwitch = killSwitch ?? KillSwitch,
         // ── preserved from `this` (no form control) ──
-        Id = Id, NativeSource = NativeSource,
+        Id = Id, NativeSource = NativeSource, LoggingLevel = LoggingLevel,
         LocalAddress = LocalAddress, LocalPort = LocalPort,
         RouteFile = RouteFile, AdditionalRouteFiles = AdditionalRouteFiles,
         InterfaceMetric = InterfaceMetric, DevNode = devNode ?? DevNode,
@@ -490,7 +494,7 @@ public sealed partial class VpnConfig : INotifyPropertyChanged
     public string ToQeliUri() => NativeOperation("uri").GetProperty("text").GetString()!;
     public string ToIni() => NativeOperation("export").GetProperty("text").GetString()!;
     public string ToTransportCoreIni() => NativeOperation("runtime").GetProperty("text").GetString()!;
-    public void Validate(bool platformCapabilities = true) => _ = NativeOperation("validate");
+    public void Validate() => _ = NativeOperation("validate");
     public static VpnConfig Parse(string text) { var config=NativeImport(text); config.Validate(); return config; }
     /// <summary>Read a config/link file within the native 256 KiB budget without lossy UTF-8 decoding.</summary>
     public static VpnConfig ParseFile(string path)

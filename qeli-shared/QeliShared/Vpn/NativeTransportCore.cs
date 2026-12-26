@@ -26,9 +26,7 @@ internal static unsafe class NativeTransportCore
     internal const uint PayloadJson = 1;
     internal const uint PayloadUtf8 = 2;
 
-    internal const uint StateConnecting = 1;
     internal const uint StateRunning = 3;
-    internal const uint StateStopped = 5;
     internal const uint StateFailed = 6;
 
     internal const uint EventStateChanged = 1;
@@ -69,7 +67,6 @@ internal static unsafe class NativeTransportCore
     internal const ulong CoreWintunIo = 1UL << 11;
     internal const ulong CorePathTransactions = 1UL << 13;
     internal const ulong CorePathRefreshEvents = 1UL << 14;
-    internal const ulong CoreManagementEvents = 1UL << 15;
     private const ulong CoreWindowsPeerFirewall = 1UL << 17;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

@@ -282,17 +282,26 @@ fn inspect(mut doc: IniDoc) -> anyhow::Result<Document> {
             return inspect(d.doc.clone());
         }
     }
-    match d.values["mode"].as_str().unwrap_or("") {
-        "udp-quic" => {
-            d.values.insert("mode".into(), json!("fake-tls"));
-            d.values.insert("proto".into(), json!("udp"));
-            d.values.insert("quic".into(), json!(true));
+    // Migrate the whole transport tuple before comparing a form overlay with it.
+    // Leaving the alias in the document would undo an explicit TCP/QUIC edit.
+    let mode = d.values["mode"].as_str().unwrap_or("");
+    if matches!(mode, "udp-quic" | "udp-obfs")
+        && !d
+            .diagnostics
+            .iter()
+            .any(|issue| matches!(issue["key"].as_str(), Some("mode" | "proto" | "quic")))
+    {
+        let quic = mode == "udp-quic";
+        set(&mut d.doc, "proto", &json!("udp"))?;
+        set(
+            &mut d.doc,
+            "mode",
+            &json!(if quic { "fake-tls" } else { "obfs" }),
+        )?;
+        if quic {
+            set(&mut d.doc, "quic", &json!(true))?;
         }
-        "udp-obfs" => {
-            d.values.insert("mode".into(), json!("obfs"));
-            d.values.insert("proto".into(), json!("udp"));
-        }
-        _ => {}
+        return inspect(d.doc.clone());
     }
     if d.values["padding_min"].as_i64().unwrap() > d.values["padding_max"].as_i64().unwrap() {
         d.diagnostics
@@ -371,7 +380,7 @@ fn materialize(d: &Document) -> anyhow::Result<IniDoc> {
     }
     Ok(doc)
 }
-fn validate(d: &Document) -> anyhow::Result<()> {
+fn validate(d: &Document) -> anyhow::Result<IniDoc> {
     if !d.diagnostics.is_empty() {
         anyhow::bail!(
             "{}",
@@ -426,7 +435,11 @@ fn validate(d: &Document) -> anyhow::Result<()> {
         doc.bad_values().join("; ")
     );
     cfg.validate()?;
-    Ok(())
+    anyhow::ensure!(
+        doc.to_string().len() <= MAX_DOCUMENT,
+        "configuration exceeds 256 KiB after applying defaults"
+    );
+    Ok(doc)
 }
 fn response(d: &Document) -> Value {
     json!({"values":d.values,"source":d.doc.to_string(),"diagnostics":d.diagnostics,"raw":d.raw})
@@ -578,8 +591,7 @@ fn execute(req: &Value) -> anyhow::Result<Value> {
         }
         "export" => Ok(json!({"text":d.doc.to_string()})),
         "runtime" => {
-            validate(&d)?;
-            let mut doc = materialize(&d)?;
+            let mut doc = validate(&d)?;
             // iOS carries desktop policy in the portable document. NetworkExtension
             // has no desktop firewall capability; its On Demand protection is OS-owned.
             if req["platform"] == "ios" {
@@ -601,8 +613,7 @@ fn execute(req: &Value) -> anyhow::Result<Value> {
             Ok(json!({"text":doc.to_string()}))
         }
         "uri" => {
-            validate(&d)?;
-            let cfg = ClientConfig::from_ini(&materialize(&d)?)?;
+            let cfg = ClientConfig::from_ini(&validate(&d)?)?;
             // A share link cannot carry password_file/password_command. Without an
             // inline password it would import successfully but fail at connect time.
             anyhow::ensure!(
@@ -722,8 +733,7 @@ pub fn explicit_device(source: &str) -> anyhow::Result<Option<String>> {
 
 pub fn parse_runtime(source: &str) -> anyhow::Result<ClientConfig> {
     let d = parse(source)?;
-    validate(&d)?;
-    ClientConfig::from_ini(&materialize(&d)?)
+    ClientConfig::from_ini(&validate(&d)?)
 }
 
 #[cfg(test)]
@@ -738,6 +748,8 @@ fn uri_export_checks_the_encoded_document_size() {
     assert!(error.to_string().contains("exceeds 256 KiB"));
 }
 
+#[cfg(test)]
+mod profile_edit_tests;
 #[cfg(test)]
 mod tun_queue_tests;
 #[cfg(test)]

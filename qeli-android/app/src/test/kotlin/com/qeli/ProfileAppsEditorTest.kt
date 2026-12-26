@@ -53,4 +53,35 @@ level = info
             ProfileAppsEditor.replace("[logging]\nlevel = debug", "include", listOf("com.example"))
         }
     }
+
+    @Test fun emptyFiltersDoNotBecomeAllApps() {
+        for (mode in listOf("include", "exclude")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ProfileAppsEditor.replace(profile, mode, emptyList())
+            }
+        }
+        assertFalse(ProfileAppsEditor.replace(profile, "all", emptyList()).contains("apps_mode ="))
+    }
+
+    @Test fun nativeProfileEditsKeepPeerAliasesAndRoaming() {
+        val base = "[qeli]\nserver = [2001:db8::1]:443\nproto = udp\nuser = demo\npass = demo-pass\nbind_static = false\n"
+        for (spelling in listOf("true", "TRUE", "yes", "on", "1")) {
+            val text = base + "peer_direct = $spelling\nroaming = required\n"
+            val cfg = VpnConfig.parse(text)
+            assertTrue(cfg.peerDirectEnabled)
+            assertEquals("required", cfg.roaming)
+            assertFalse(cfg.toTransportProbeIni().contains("demo-pass"))
+            val updated = ConfigCore.patchProfileValue(text, "roaming", "off")
+            assertEquals("off", VpnConfig.parse(updated).roaming)
+        }
+    }
+
+    @Test fun invalidatedProbeCannotPublishToReplacementProfile() {
+        val ledger = PingRequests()
+        val first = ledger.begin(0)
+        val second = ledger.begin(1)
+        ledger.invalidate(0)
+        assertFalse(ledger.current(0, first))
+        assertTrue(ledger.current(1, second))
+    }
 }

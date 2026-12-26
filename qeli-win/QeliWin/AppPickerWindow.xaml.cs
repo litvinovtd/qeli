@@ -115,6 +115,12 @@ public partial class AppPickerWindow : Window
 
     private void OnOk(object sender, RoutedEventArgs e)
     {
+        if (_selected.Any(path => path.Contains(',')))
+        {
+            MessageBox.Show(this, Loc.T("InvalidAppPath"), Loc.T("Profile"),
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         _result = _selected.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
         DialogResult = true;
     }

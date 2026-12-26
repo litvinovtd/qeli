@@ -97,9 +97,39 @@ internal static class Tests
             "manual disconnect cancels an offline retry without a false restoration log");
     }
 
-    public static int Main()
+    private static void RunConfigChecks()
+    {
+        var ini = Path.Combine(Path.GetTempPath(), $"qeli-validate-{Guid.NewGuid():N}.ini");
+        try
+        {
+            File.WriteAllText(ini, "[qeli]\nserver = example.com:443\nuser = demo\npass = demo\nbind_static = false\n");
+            Check(Program.ReadConfig(ini).ServerAddress == "example.com", "valid CLI file");
+            foreach (string invalid in new[] {
+                "", "   ", "not-an-ini", new string('x', 256 * 1024 + 1),
+                "[qeli]\nserver = example.com:443\nuser = demo\npass = demo\nbind_static = false\n" +
+                "windows_persistent_adapter = true\napps_mode = include\napps = C:\\Tools\\app.exe\n"
+            }) {
+                File.WriteAllText(ini, invalid);
+                try {
+                    Program.ReadConfig(ini);
+                    throw new Exception("Invalid CLI profile accepted");
+                } catch (CliFailure failure) {
+                    Check(failure.ExitCode == 3, "invalid config before service transition");
+                }
+            }
+        }
+        finally { File.Delete(ini); }
+    }
+
+    public static int Main(string[] optionsForTests)
     {
         try {
+            if (optionsForTests is ["--config-only"])
+            {
+                RunConfigChecks();
+                Console.WriteLine($"{checks} CLI configuration checks passed");
+                return 0;
+            }
             PersistentWintunCallbackTests.Run(Check);
             QeliWin.Vpn.AdapterSharingSelfTest.Run((name, ok) => Check(ok, name));
             QeliWin.Vpn.TunnelIpv6PolicySelfTest.Run((name, ok) => Check(ok, name));
@@ -199,6 +229,7 @@ internal static class Tests
                 var parsed=Program.ReadConfig(ini);
                 Check(parsed.ServerAddress=="192.0.2.1","actual native INI parser");
                 Check(parsed.Id==Program.ReadConfig(ini).Id,"stable file profile identity across invocations");
+                RunConfigChecks();
                 using var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
                 listener.Start();
                 int port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;

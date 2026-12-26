@@ -52,6 +52,15 @@ struct ProfileArchive: Codable, Equatable, Sendable {
         return ProfileArchive(activeProfileID: profile.id, profiles: [profile])
     }
 
+    static func restoring(_ profiles: [Profile], activeIndex: Int) throws -> ProfileArchive {
+        guard profiles.indices.contains(activeIndex) else { throw ProfileStoreError.notQeliBackup }
+        var archive = ProfileArchive(activeProfileID: nil, profiles: profiles)
+        // Duplicate UUIDs are repaired before resolving the selected row.
+        archive.normalize()
+        archive.activeProfileID = archive.profiles[activeIndex].id
+        return archive
+    }
+
     mutating func normalize() {
         // A malformed/hand-edited backup may repeat an id. Keeping duplicate Identifiable
         // values makes SwiftUI rows alias each other and makes activeProfileID ambiguous.

@@ -171,10 +171,11 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 let previousPhase = tunnelSnapshot.phase
                 if previousPhase != value.phase || tunnelSnapshot.connectedAt != value.connectedAt
-                    || tunnelSnapshot.tunnelGateway != value.tunnelGateway {
+                    || tunnelSnapshot.tunnelGateway != value.tunnelGateway
+                    || tunnelSnapshot.profileID != value.profileID {
                     probeRevision &+= 1
                     reachability.removeAll()
-                    if let id = activeProfileID, value.phase == .connected {
+                    if let id = value.displayedProfileID(selected: activeProfileID), value.phase == .connected {
                         reachability[id] = .connectedWithoutRTT
                     }
                 }
@@ -249,8 +250,17 @@ final class AppModel: ObservableObject {
     }
 
     var isTunnelBusy: Bool { tunnelSnapshot.phase.isActive }
+    var displayedProfile: Profile? {
+        let id = tunnelSnapshot.displayedProfileID(selected: activeProfileID)
+        return profiles.first { $0.id == id }
+    }
+
+    private var profileInUse: Bool {
+        isTunnelBusy || tunnelManager.isStartingConnection || !vpnIsStopped
+    }
+
     var canSwitchProfile: Bool {
-        !isTunnelBusy && !managedConfiguration.hasActiveProfilePolicy
+        !profileInUse && !managedConfiguration.hasActiveProfilePolicy
     }
     var effectiveOnDemandEnabled: Bool {
         managedConfiguration.onDemandEnabled ?? settings.onDemandEnabled
@@ -400,7 +410,7 @@ final class AppModel: ObservableObject {
                 throw ProfileStoreError.staleProfile
             }
             reconnectRequired = (
-                isTunnelBusy && original.id == activeProfileID &&
+                profileInUse && (original.id == activeProfileID || original.id == tunnelSnapshot.profileID) &&
                 archive.profiles[index].configText != normalized
             )
             archive.profiles[index].name = trimmedName
@@ -463,7 +473,7 @@ final class AppModel: ObservableObject {
             )
             return
         }
-        if isTunnelBusy && original.id == activeProfileID {
+        if profileInUse && (original.id == activeProfileID || original.id == tunnelSnapshot.profileID) {
             alert = AppAlert(title: "Tunnel active", message: "Disconnect before deleting the active profile.")
             return
         }
@@ -687,6 +697,7 @@ final class AppModel: ObservableObject {
             activeProbeTasks[profile.id] = Task { [weak self] in
                 guard let self else { return }
                 if !Task.isCancelled { await runProbe(profile) }
+                if reachability[profile.id] == .checking { reachability[profile.id] = .idle }
                 activeProbeCount -= 1
                 activeProbeTasks.removeValue(forKey: profile.id)
                 automaticProbeIDs.remove(profile.id)
@@ -704,23 +715,23 @@ final class AppModel: ObservableObject {
         let result: ReachabilityState
         do {
             let config = try VPNConfig(parsing: profile.configText)
-            if phase.isActive && profile.id == activeID {
+            if phase.isActive && profile.id == tunnelSnapshot.displayedProfileID(selected: activeID) {
                 // The inner gateway is not a VPN protocol listener. Sending AUTH
                 // or TCP SYN to the external port at that address falsely marked
                 // a working tunnel down. iOS currently has no qualified in-tunnel
                 // RTT probe; publish provider state without inventing a latency.
                 result = .activeTunnel(phase)
             } else if config.isUDP {
-                let profileText = profile.configText
+                let profileText = try config.toTransportProbeINI()
                 let milliseconds = try await Task.detached(priority: .utility) {
                     Int(try QeliNativeCore.udpProbe(
-                        config: profileText, timeoutMilliseconds: 2_000
+                        config: profileText, timeoutMilliseconds: 1_500
                     ))
                 }.value
                 result = .reachable(milliseconds: milliseconds)
             } else {
                 let milliseconds = try await ReachabilityProbe.tcp(
-                    host: config.serverAddress, port: config.port, timeout: 4
+                    host: config.serverAddress, port: config.port, timeout: 3
                 )
                 result = .reachable(milliseconds: milliseconds)
             }
@@ -800,7 +811,7 @@ final class AppModel: ObservableObject {
     }
 
     func replaceProfiles(with archive: ProfileArchive) {
-        guard !isTunnelBusy else {
+        guard !profileInUse else {
             alert = AppAlert(title: "Tunnel active", message: "Disconnect before restoring profiles.")
             return
         }
@@ -852,7 +863,8 @@ final class AppModel: ObservableObject {
             Task { [weak self] in
                 await self?.refreshManagedConfiguration(forceVPNPolicy: true)
             }
-        } else if previousActiveID != activeProfileID && effectiveOnDemandEnabled {
+        } else if effectiveOnDemandEnabled && (previousActiveID != activeProfileID
+                    || activeProfileID.map({ previousConfigs[$0] != currentConfigs[$0] }) == true) {
             let revision = tunnelManager.reserveOnDemandUpdate()
             Task { [weak self] in
                 guard let self else { return }

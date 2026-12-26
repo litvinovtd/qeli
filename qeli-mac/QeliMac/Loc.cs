@@ -33,6 +33,7 @@ internal static class PlatformStrings
         ["RunAtLogon"] = ("Start the app at login", "Запускать приложение при входе"),
         ["StartMinimized"] = ("Start hidden in the menu bar", "Запускать скрытым в строке меню"),
         ["ServiceWord"] = ("Daemon", "Демон"),
+        ["ServiceProfileDeleteBlocked"] = ("Disable the daemon or choose another daemon profile in Settings before deleting this profile.", "Перед удалением этого профиля отключите службу или выберите другой профиль службы в настройках."),
         ["NoServiceProfile"] = ("No daemon profile — create a profile first.", "Нет профиля для демона — создайте профиль."),
         ["ServiceApplyError"] = ("Could not apply daemon settings:\n{0}", "Не удалось применить настройки демона:\n{0}"),
         ["ServiceControlError"] = ("Daemon control error:\n{0}", "Ошибка управления демоном:\n{0}"),

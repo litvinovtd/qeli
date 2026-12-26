@@ -121,6 +121,11 @@ struct TunnelSnapshot: Codable, Equatable, Sendable {
     /// by an older build fail to decode. Optional decodes to nil instead.
     var pushed: PushedFacts?
 
+    /// Never label another profile as the owner of the provider's live session.
+    func displayedProfileID(selected: UUID?) -> UUID? {
+        phase.isActive ? (profileID ?? selected) : selected
+    }
+
     func confirmsWidgetConnection(systemConnected: Bool, requestedProfileID: UUID?) -> Bool {
         guard let requestedProfileID else { return false }
         return systemConnected && phase.widgetIsConnected && profileID == requestedProfileID

@@ -33,6 +33,7 @@ internal class PingRequests {
         latest[index] = next
         return next
     }
+    fun invalidate(index: Int) { latest.remove(index) }
     fun current(index: Int, ticket: Long) = latest[index] == ticket
 }
 

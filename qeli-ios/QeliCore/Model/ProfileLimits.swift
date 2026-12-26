@@ -6,7 +6,11 @@ enum ProfileLimits {
     static let maximumBackupFileBytes = 12 * 1024 * 1024
     static let maximumConfigBytes = 256 * 1024 // shared editor/native core limit
     static let maximumProfiles = 256
+    // Kotlin String.length measures UTF-16 code units in the shared backup format.
     static let maximumProfileNameCharacters = 256
+    static func fitsProfileName(_ name: String) -> Bool {
+        name.utf16.count <= maximumProfileNameCharacters
+    }
 }
 
 enum ProfileStoreError: LocalizedError {

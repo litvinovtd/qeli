@@ -39,9 +39,9 @@ object ConfigCore {
         call(JSONObject().put("version", 1).put("op", "import").put("source", text))
             .getJSONObject("values")
 
-    fun patchProfileFlag(text: String, key: String, enabled: Boolean): String =
+    fun patchProfileValue(text: String, key: String, value: Any): String =
         call(JSONObject().put("version", 1).put("op", "export").put("source", text)
-            .put("patch", JSONObject().put(key, enabled))).getString("text")
+            .put("patch", JSONObject().put(key, value))).getString("text")
 
     fun policy(operation: String, data: JSONObject = JSONObject()): JSONObject =
         call(JSONObject().put("version",1).put("op","policy").put("operation",operation).put("data",data))

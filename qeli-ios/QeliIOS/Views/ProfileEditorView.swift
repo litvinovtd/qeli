@@ -11,6 +11,7 @@ struct ProfileEditorView: View {
     @State private var peerDirect = false
     @State private var peerDirectIdle = false
     @State private var peerFieldsReady = false
+    @State private var hasAppFilter = false
     @State private var validationError: String?
     @State private var showingReconnectNotice = false
     @State private var initializedDefaultName = false
@@ -29,7 +30,9 @@ struct ProfileEditorView: View {
             Form {
                 Section("Profile name") { TextField("Profile name", text: $name) }
                 Section {
-                    Picker("Session roaming", selection: $roamingPolicy) {
+                    Picker("Session roaming", selection: Binding(
+                        get: { roamingPolicy }, set: { updateOption("roaming", value: $0) }
+                    )) {
                         ForEach(Self.roamingPolicies, id: \.self) { policy in
                             Text(LocalizedStringKey(
                                 policy == "auto" ? "Automatic (when supported)"
@@ -43,11 +46,11 @@ struct ProfileEditorView: View {
                 if ConfigCore.supportsField("peer_direct") {
                     Section {
                         Toggle("Allow direct peer connections", isOn: Binding(
-                            get: { peerDirect }, set: { updatePeerFlag("peer_direct", enabled: $0) }
+                            get: { peerDirect }, set: { updateOption("peer_direct", value: $0) }
                         ))
                         if ConfigCore.supportsField("peer_direct_idle") {
                             Toggle("Keep direct connections while idle", isOn: Binding(
-                                get: { peerDirectIdle }, set: { updatePeerFlag("peer_direct_idle", enabled: $0) }
+                                get: { peerDirectIdle }, set: { updateOption("peer_direct_idle", value: $0) }
                             ))
                             .disabled(!peerDirect)
                         }
@@ -57,6 +60,11 @@ struct ProfileEditorView: View {
                         }
                     }
                     .disabled(!peerFieldsReady)
+                }
+                if hasAppFilter {
+                    Section {
+                        Label("App selection requires MDM on iOS. The profile’s routes apply to all apps.", systemImage: "exclamationmark.triangle")
+                    }
                 }
                 Section("Config (INI)") {
                     TextEditor(text: $configText)
@@ -76,11 +84,8 @@ struct ProfileEditorView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         do {
-                            var editedConfig = try VPNConfig(parsing: configText)
-                            editedConfig.roamingPolicy = roamingPolicy
-                            let normalized = try editedConfig.toINI()
                             let reconnectRequired = try model.saveProfile(
-                                original: profile, name: name, configText: normalized
+                                original: profile, name: name, configText: configText
                             )
                             if reconnectRequired { showingReconnectNotice = true }
                             else { dismiss() }
@@ -90,9 +95,8 @@ struct ProfileEditorView: View {
             }
         }
         .task(id: configText) {
-            guard ConfigCore.supportsField("peer_direct") else { return }
             do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-            syncPeerFlags()
+            syncOptions()
         }
         .onAppear {
             guard !initializedDefaultName else { return }
@@ -106,17 +110,21 @@ struct ProfileEditorView: View {
         }
     }
 
-    private func syncPeerFlags() {
+    private func syncOptions() {
         let values = try? ConfigCore.readProfileValues(configText)
+        if let roaming = values?["roaming"] as? String, Self.roamingPolicies.contains(roaming) {
+            roamingPolicy = roaming
+        }
+        hasAppFilter = ProtectionSummary.requestsAppSelection(values?["apps_mode"] as? String)
         peerFieldsReady = values != nil
         peerDirect = values?["peer_direct"] as? Bool ?? false
         peerDirectIdle = values?["peer_direct_idle"] as? Bool ?? false
     }
 
-    private func updatePeerFlag(_ key: String, enabled: Bool) {
+    private func updateOption(_ key: String, value: Any) {
         do {
-            configText = try ConfigCore.patchProfileFlag(configText, key: key, enabled: enabled)
-            syncPeerFlags()
+            configText = try ConfigCore.patchProfileValue(configText, key: key, value: value)
+            syncOptions()
         } catch { validationError = model.localized(error.localizedDescription) }
     }
 }

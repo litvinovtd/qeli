@@ -25,7 +25,7 @@ public static unsafe class ConfigCore
             {
                 int status; nuint size;
                 fixed (byte* target = output) status = qeli_config_request(source, (nuint)input.Length, target, (nuint)output.Length, out size);
-                if (status == -6)
+                if (status == Qeli.Shared.Vpn.NativeTransportCore.BufferTooSmall)
                 {
                     if (size > 4 * 1024 * 1024) throw new InvalidOperationException("Configuration response too large.");
                     CryptographicOperations.ZeroMemory(output);

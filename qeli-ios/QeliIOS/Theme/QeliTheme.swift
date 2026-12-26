@@ -15,7 +15,6 @@ enum QeliTheme {
 
     static let textPrimary = adaptive(light: 0x1A2233, dark: 0xECEDF6)
     static let textSecondary = adaptive(light: 0x6B7A90, dark: 0x9AA3BD)
-    static let textHint = adaptive(light: 0xA6B0C2, dark: 0x5B6481)
 
     static let connected = adaptive(light: 0x10B95C, dark: 0x19E07C)
     static let connecting = adaptive(light: 0xF0A911, dark: 0xFFB300)

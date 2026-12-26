@@ -126,7 +126,12 @@ struct VPNConfig: Codable, Equatable, Sendable {
     /// does not delete them. Written back by ``toINI()`` after the modelled keys.
     var carriedKeys: [String: String] = [:]
 
-    var peerDirectEnabled: Bool { carriedKeys["peer_direct"] == "true" }
+    var peerDirectEnabled: Bool {
+        switch carriedKeys["peer_direct"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "yes", "on", "1": return true
+        default: return false
+        }
+    }
 
     // [logging] passthrough. Not used by the app (its own log setting lives in
     // AppSettings); carried so a desktop/router client.conf opened and re-saved here keeps
@@ -164,6 +169,12 @@ struct VPNConfig: Codable, Equatable, Sendable {
         return c.carriedKeys["name"]?.nonEmpty
     }
     func toINI(label: String? = nil) throws -> String { try nativeOperation("export",label:label)["text"] as! String }
+    func toTransportProbeINI() throws -> String {
+        guard let text = try nativeOperation("probe")["text"] as? String else {
+            throw VPNConfigError.invalid("Invalid configuration response.")
+        }
+        return text
+    }
     func toTransportCoreINI(label: String? = nil) throws -> String { try nativeOperation("runtime",label:label)["text"] as! String }
     func toQeliURI(label: String? = nil) throws -> String { try nativeOperation("uri",label:label)["text"] as! String }
 }

@@ -244,7 +244,8 @@ return view.extend({
 		o.placeholder = 'vpn.example.com:443';
 		o.rmempty = false;
 
-		o = s.option(form.ListValue, 'proto', _('Transport'));
+		const transport = s.option(form.ListValue, 'proto', _('Transport'));
+		o = transport;
 		o.value('tcp', 'TCP');
 		o.value('udp', 'UDP');
 		o.default = 'tcp';
@@ -288,6 +289,11 @@ return view.extend({
 		o.value('obfs', 'obfs');
 		o.value('plain', 'plain');
 		o.default = 'fake-tls';
+		o.validate = function(sectionId, value) {
+			if (transport.formvalue(sectionId) === 'udp' && (value === 'plain' || value === 'reality-tls'))
+				return _('This wire mode requires TCP. For UDP choose fake-tls or obfs.');
+			return true;
+		};
 
 		o = s.option(form.Value, 'sni', _('SNI'), _('Front domain for fake-tls / reality-tls.'));
 		o.depends('mode', 'fake-tls');
@@ -296,6 +302,7 @@ return view.extend({
 
 		o = s.option(form.Value, 'reality_sid', _('REALITY short_id'));
 		o.depends('mode', 'reality-tls');
+		o.depends('mode', 'fake-tls');
 
 		o = s.option(form.Value, '_runtime_obfs_key', _('obfs key'),
 			_('Required for obfs; RAM-only unless persistent storage is explicitly enabled. Current state: %s. Leave empty to keep it unchanged.')
