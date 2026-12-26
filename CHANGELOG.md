@@ -109,6 +109,10 @@
 
 #### Веб-панель, API и история статистики
 
+- **Recordizer PACKET_MUX:** переключатель «Адаптивная вероятность» вынесен
+  в отдельную строку над фрагментацией UDP. В автоматическом режиме видно
+  базовое значение 0,72. При возврате в ручной режим редактор восстанавливает
+  введённое для этого профиля значение. Поля размера записи выровнены.
 - **Панель:** общий диалог повторно проверяет все сессии пользователя в профиле.
   Унифицированы единицы объёма, сортировка, пагинация, прямые пары и подсказки
   графиков. Исправлены пересечения заголовков, ширина отчётов и подписи полей.
@@ -459,6 +463,10 @@
 
 #### Web panel, API and statistics history
 
+- **PACKET_MUX recordizer:** the adaptive probability switch now sits above
+  UDP fragmentation. Automatic mode shows the base value of 0.72. Switching
+  back to manual mode restores the current profile's draft. Record size
+  fields now align.
 - **Panel:** both disconnect entry points recheck all sessions for the account
   and profile. Shared byte units, sorting, paging, peer loading and chart
   tooltips. Fixed overlapping headers, report widths and field labels.

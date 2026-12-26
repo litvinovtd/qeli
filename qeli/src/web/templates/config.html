@@ -1538,8 +1538,7 @@
                 <div class="grid config-tuning-fields">
                   <div>
                     <label for="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="field-label">Max payload bytes</label>
-                    <p class="field-desc">0 = automatic carrier/path-safe budget</p>
-                    <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp dui-input dui-input-sm" type="number" min="0" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
+                    <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp dui-input dui-input-sm" type="number" min="0" max="65535" aria-describedby="recordizer-payload-help" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
                   </div>
                   <div>
                     <label for="config-profile-obfuscation-recordizer-record-small-min-ratio" class="field-label">Small target min ratio</label>
@@ -1549,13 +1548,28 @@
                     <label for="config-profile-obfuscation-recordizer-record-small-max-ratio" class="field-label">Small target max ratio</label>
                     <input id="config-profile-obfuscation-recordizer-record-small-max-ratio" class="inp dui-input dui-input-sm" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_max_ratio" @input="markDirty()">
                   </div>
+                </div>
+                <p class="config-tuning-help mt-2" id="recordizer-payload-help">0 selects a safe payload size for the transport and path automatically.</p>
+              </div>
+              <div class="config-tuning-group flex flex-wrap items-center justify-between gap-3">
+                <div class="field-toggle" x-show="cfg.profiles[activeTab].bind.transport === 'udp'">
+                  <button type="button" role="switch" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch"
+                    :aria-checked="automaticFullProbability() ? 'true' : 'false'" aria-labelledby="recordizer-auto-label"
+                    aria-describedby="recordizer-probability-help" aria-controls="config-profile-obfuscation-recordizer-record-full-probability"
+                    @click="toggleFullProbability()"></button>
                   <div>
-                    <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
-                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="setFullProbability(false)">
-                    <label class="flex items-center gap-2 text-xs" x-show="cfg.profiles[activeTab].bind.transport === 'udp'">
-                      <input type="checkbox" class="dui-checkbox dui-checkbox-sm" :checked="automaticFullProbability()" @change="setFullProbability($event.target.checked)">
-                      <span>Adaptive probability (default 0.72)</span>
-                    </label>
+                    <div class="text-sm font-medium text-white" id="recordizer-auto-label">Adaptive probability</div>
+                    <div class="config-tuning-help" id="recordizer-probability-help" x-text="fullProbabilityHelp()" data-i18n-skip></div>
+                  </div>
+                </div>
+                <div class="flex items-center flex-wrap gap-2" :class="cfg.profiles[activeTab].bind.transport === 'udp' ? 'ml-auto' : ''">
+                  <label for="config-profile-obfuscation-recordizer-record-full-probability" class="config-tuning-help"
+                    x-text="qeliT(cfg.profiles[activeTab].bind.transport !== 'udp' ? 'Full target probability' : automaticFullProbability() ? 'Base value' : 'Manual value')" data-i18n-skip></label>
+                  <div class="w-24">
+                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number"
+                      min="0" max="1" step="0.01" :readonly="automaticFullProbability()"
+                      x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability"
+                      @input="[cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability_auto = false, markDirty()]">
                   </div>
                 </div>
               </div>
@@ -1564,7 +1578,7 @@
                   <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-recordizer-fragment-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]"></button>
                   <div>
                     <div id="config-profile-obfuscation-recordizer-fragment-enabled-label" class="text-sm font-medium text-white">Inner packet fragmentation</div>
-                    <div class="text-xs text-slate-500">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
+                    <div class="config-tuning-help">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
                   </div>
                 </div>
                 <div class="grid config-tuning-fields">
@@ -1752,6 +1766,8 @@
 
 <script>
 function configPage() {
+  // Keep the manual draft per record, outside the serialized configuration.
+  const manualProbabilities = new WeakMap();
   return {
     cfg: { profiles: [], isolate_profiles: false, inter_profile_allow: [], auth: { brute_force: {} }, logging: {}, web: { brute_force: {} } },
     defaultProfile: null,   // canonical new-profile template from /api/config/defaults
@@ -2019,13 +2035,30 @@ function configPage() {
     },
 
     automaticFullProbability() {
-      const record = this.cfg.profiles[this.activeTab].obfuscation.recordizer.record;
-      return record.full_probability_auto === true && record.full_probability === 0.72;
+      const profile = this.cfg.profiles[this.activeTab];
+      const record = profile.obfuscation.recordizer.record;
+      return profile.bind.transport === 'udp' && record.full_probability_auto === true && record.full_probability === 0.72;
     },
-    setFullProbability(automatic) {
-      const record = this.cfg.profiles[this.activeTab].obfuscation.recordizer.record;
-      record.full_probability_auto = automatic;
-      if (automatic) record.full_probability = 0.72;
+    fullProbabilityHelp() {
+      if (!this.automaticFullProbability()) return this.qeliT('Set a fixed probability between 0 and 1.');
+      const { batch, fragment } = this.cfg.profiles[this.activeTab].obfuscation.recordizer;
+      if (batch.mode !== 'opportunistic' || !fragment.enabled)
+        return this.qeliT('Adaptive sizing requires batching without waiting and inner packet fragmentation.');
+      return this.qeliT('The probability of a full-size record adjusts automatically.');
+    },
+    toggleFullProbability() {
+      const profile = this.cfg.profiles[this.activeTab];
+      if (profile.bind.transport !== 'udp') return;
+      const record = profile.obfuscation.recordizer.record;
+      if (this.automaticFullProbability()) {
+        record.full_probability_auto = false;
+        record.full_probability = manualProbabilities.get(record) ?? 0.72;
+      } else {
+        const value = record.full_probability;
+        if (Number.isFinite(value) && value >= 0 && value <= 1) manualProbabilities.set(record, value);
+        record.full_probability = 0.72;
+        record.full_probability_auto = true;
+      }
       this.markDirty();
     },
     markDirty() {

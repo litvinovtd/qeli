@@ -1092,20 +1092,59 @@ async function interact(page,name) {
     await click(page,'selectProfileTab(i)');
     const probability=page.locator('#config-profile-obfuscation-recordizer-record-full-probability');
     const saveConfig=action(page,"view==='raw' ? saveRaw() : save()");
+    const adaptive=page.getByRole('switch',{name:'Adaptive probability'});
+    assert(await adaptive.isChecked());
+    assert(!await probability.isEditable());
+    assert.equal(await probability.inputValue(),'0.72');
     assert(await saveConfig.isDisabled());
+    await adaptive.press('Space');
+    assert(!await adaptive.isChecked());
+    assert(await probability.isEditable());
     await probability.fill('0.4');
     assert(await saveConfig.isEnabled());
     assert.deepEqual(await probability.evaluate(el=>{
       const m=Alpine.$data(el),record=m.cfg.profiles[m.activeTab].obfuscation.recordizer.record;
       return [m.dirty,record.full_probability,record.full_probability_auto,m.hasUnsavedChanges()];
     }),[true,0.4,false,true]);
-    const adaptive=page.getByRole('checkbox',{name:/Adaptive probability/});
-    assert(!await adaptive.isChecked());
-    await adaptive.check();
+    await adaptive.click();
+    assert(await adaptive.isChecked());
+    assert(!await probability.isEditable());
     assert.equal(await probability.inputValue(),'0.72');
+    await adaptive.click();
+    assert.equal(await probability.inputValue(),'0.4');
     await probability.fill('0.72');
-    await probability.dispatchEvent('input');
     assert(!await adaptive.isChecked());
+    assert.equal(await probability.evaluate(el=>{
+      const m=Alpine.$data(el);
+      return m.cfg.profiles[m.activeTab].obfuscation.recordizer.record.full_probability_auto;
+    }),false,'explicit 0.72 is a fixed probability');
+    await adaptive.click();
+    await page.evaluate(()=>setQeliLang('ru'));
+    const autoRu=page.getByRole('switch',{name:'Адаптивная вероятность'});
+    await autoRu.waitFor();
+    assert.equal(await probability.evaluate(el=>el.labels[0].textContent),'Базовое значение');
+    assert(await probability.evaluate(el=>el.readOnly && getComputedStyle(el).opacity==='1'));
+    await autoRu.click();
+    assert.equal(await probability.evaluate(el=>el.labels[0].textContent),'Значение');
+    assert(await probability.isEditable());
+    await autoRu.click();
+    const fragment=page.getByRole('switch',{name:'Фрагментация внутреннего пакета'});
+    const sizeFields=page.locator('#recordizer-payload-help').locator('..').locator('input');
+    assert.equal(await sizeFields.count(),3);
+    for(const width of [1600,1024,390,320]){
+      await page.setViewportSize({width,height:900});
+      const rects=await sizeFields.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()));
+      const control=await autoRu.boundingBox(),next=await fragment.boundingBox();
+      assert(control.y>=Math.max(...rects.map(rect=>rect.bottom)) && next.y>control.y);
+      assert(Math.abs(control.x-next.x)<1,'Recordizer switches share the left edge');
+      if(width>=1024){
+        assert(rects.every(r=>Math.abs(r.top-rects[0].top)<1&&Math.abs(r.width-rects[0].width)<1));
+        assert((await probability.boundingBox()).x>control.x+control.width);
+      }
+      assert(await page.locator('[aria-labelledby="recordizer-title"]').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    }
+    await page.setViewportSize({width:1600,height:1000});
+    await page.evaluate(()=>setQeliLang('en'));
     await page.locator('#config-profile-obfuscation-mode').selectOption('obfs');
     await checkCompactControls(page.locator('.config-inline-fields:has(> #config-profile-obfuscation-obfs-key)'),2);
   }else if(name==='logs'){

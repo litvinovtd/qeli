@@ -953,6 +953,57 @@ async function main() {
     assert(html.includes('x-model="cfg.profiles[activeTab].obfuscation.recordizer.batch.mode"'));
     assert.equal((html.match(/:disabled="cfg\.profiles\[activeTab\]\.obfuscation\.recordizer\.batch\.mode === 'opportunistic'"/g)||[]).length,2);
   });
+  await check('adaptive UDP record sizing keeps independent manual drafts outside the server config', () => {
+    const {model}=component('config.html','configPage');
+    model.cfg.profiles=['udp','udp','tcp'].map(transport=>({bind:{transport}}));
+    model.normalizeProfiles();
+    const records=model.cfg.profiles.map(p=>p.obfuscation.recordizer.record);
+    const initial=JSON.stringify(model.cfg);
+    for (const [index,value] of [[0,0],[1,1]]) {
+      model.selectProfileTab(index);
+      assert(model.automaticFullProbability());
+      model.toggleFullProbability();
+      assert(model.dirty && !model.automaticFullProbability());
+      assert.equal(records[index].full_probability,0.72);
+      records[index].full_probability=value;
+      model.toggleFullProbability();
+      assert(model.automaticFullProbability());
+      assert.equal(JSON.stringify(model.cfg),initial,'draft must never be serialized');
+    }
+    for (const index of [1,0]) {
+      model.selectProfileTab(index);
+      model.toggleFullProbability();
+      assert.equal(records[index].full_probability_auto,false);
+      assert.equal(records[index].full_probability,index);
+    }
+    model.selectProfileTab(2);
+    model.dirty=false;
+    assert(!model.automaticFullProbability());
+    model.toggleFullProbability();
+    assert(!model.dirty);
+    assert.equal(records[2].full_probability_auto,true,'TCP does not change a saved UDP preference');
+  });
+  await check('Recordizer explains inactive adaptation and does not change other settings', () => {
+    const {model}=component('config.html','configPage');
+    model.cfg.profiles=[{bind:{transport:'udp'}}];
+    model.normalizeProfiles();
+    model.selectProfileTab(0);
+    const tuning=model.cfg.profiles[0].obfuscation.recordizer;
+    const normal=model.fullProbabilityHelp();
+    tuning.batch.mode='timed';
+    const hint=model.fullProbabilityHelp();
+    assert.notEqual(normal,hint);
+    tuning.batch.mode='opportunistic';tuning.fragment.enabled=false;
+    assert.equal(model.fullProbabilityHelp(),hint);
+    model.toggleFullProbability();
+    assert.equal(tuning.fragment.enabled,false);
+    assert.equal(tuning.batch.mode,'opportunistic');
+    tuning.record.full_probability=0.4;
+    model.toggleFullProbability();
+    tuning.record={...tuning.record};
+    model.toggleFullProbability();
+    assert.equal(tuning.record.full_probability,0.72,'new configuration must not inherit another draft');
+  });
   await check('TCP zero autotuning and manual buffers remain editable without normalization changes', async () => {
     const {model,html}=component('config.html','configPage');
     for (const field of ['send','recv']) {
@@ -3282,7 +3333,7 @@ async function main() {
     assert(!html.includes('portClash'));
     const config=component('config.html','configPage').html;
     assert(!/<div\b[^>]*class="[^"]*\btoggle-wrap\b[^"]*"[^>]*@click=/s.test(config));
-    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,33);
+    assert.equal([...config.matchAll(/<button type="button" role="switch"/g)].length,34);
     assert(!component('layout.html','app').html.includes('data-a11y'));
   });
   await check('log polling stops on the administrative journal and resumes on the server log', async () => {
