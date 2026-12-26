@@ -5,6 +5,54 @@ use tokio::sync::mpsc::{
     Sender,
 };
 
+/// Only amortize channel reservation when the forwarder already has work.
+/// Never hold a packet to form a batch or await a multi-slot reservation.
+const BURST: usize = 8;
+
+pub(super) struct Dispatch<'a, T> {
+    sender: &'a Sender<T>,
+    slots: Option<tokio::sync::mpsc::PermitIterator<'a, T>>,
+}
+
+impl<'a, T> Dispatch<'a, T> {
+    pub(super) fn new(sender: &'a Sender<T>) -> Self {
+        Self {
+            sender,
+            slots: None,
+        }
+    }
+
+    pub(super) fn depth(&self) -> usize {
+        let reserved = self.slots.as_ref().map_or(0, ExactSizeIterator::len);
+        self.sender.max_capacity() - self.sender.capacity() - reserved
+    }
+
+    pub(super) fn send(
+        &mut self,
+        packet: T,
+        depth: usize,
+        record_wait: impl FnOnce(Duration),
+    ) -> Result<(), SendError<T>> {
+        if depth == 0 {
+            self.slots = None;
+        } else {
+            if self.slots.as_ref().is_none_or(|slots| slots.len() == 0)
+                && depth >= BURST
+                && self.sender.max_capacity() >= BURST * 4
+            {
+                self.slots = self.sender.try_reserve_many(BURST).ok();
+            }
+            if let Some(slot) = self.slots.as_mut().and_then(Iterator::next) {
+                if self.sender.is_closed() {
+                    return Err(SendError(packet));
+                }
+                slot.send(packet);
+                return Ok(());
+            }
+        }
+        send(self.sender, packet, record_wait)
+    }
+}
 /// Avoid Tokio's blocking-send wrapper when the queue has spare capacity.
 /// A full queue still applies the same backpressure and retains the same packet;
 /// neither the channel capacity nor the pool budget is enlarged. Call only from
@@ -31,6 +79,59 @@ mod tests {
     use super::*;
     use crate::transport_core::buffer_pool::BufferPool;
 
+    #[test]
+    fn burst_reserves_only_slots_and_never_delays_a_packet() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        let mut dispatch = Dispatch::new(&tx);
+        for value in 0..=BURST {
+            assert_eq!(dispatch.depth(), value);
+            dispatch
+                .send(value, dispatch.depth(), |_| panic!("unexpected wait"))
+                .unwrap();
+            assert_eq!(rx.len(), value + 1);
+        }
+        assert_eq!(tx.capacity(), 32 - 2 * BURST);
+        for value in 0..=BURST {
+            assert_eq!(rx.try_recv().unwrap(), value);
+        }
+        assert_eq!(dispatch.depth(), 0);
+        dispatch
+            .send(42, dispatch.depth(), |_| unreachable!())
+            .unwrap();
+        assert_eq!(tx.capacity(), 31);
+        assert_eq!(rx.try_recv().unwrap(), 42);
+    }
+
+    #[test]
+    fn burst_falls_back_to_one_free_slot_and_returns_unsent_packet_on_close() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        for n in 0..31 {
+            tx.try_send(n).unwrap();
+        }
+        let mut dispatch = Dispatch::new(&tx);
+        dispatch
+            .send(31, dispatch.depth(), |_| unreachable!())
+            .unwrap();
+        for n in 0..BURST {
+            assert_eq!(rx.try_recv().unwrap(), n);
+        }
+        dispatch
+            .send(32, dispatch.depth(), |_| unreachable!())
+            .unwrap();
+        rx.close();
+        assert_eq!(
+            dispatch
+                .send(33, dispatch.depth(), |_| unreachable!())
+                .unwrap_err()
+                .0,
+            33
+        );
+        drop(dispatch);
+        for n in BURST..=32 {
+            assert_eq!(rx.try_recv().unwrap(), n);
+        }
+        assert_eq!(tx.capacity(), 32);
+    }
     #[tokio::test]
     async fn spare_capacity_does_not_enter_a_blocking_runtime() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);

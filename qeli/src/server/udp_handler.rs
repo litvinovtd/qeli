@@ -2098,6 +2098,8 @@ struct UdpIngressCounters {
     decrypt_rejects: u64,
     recordizer_rejects: u64,
     recordizer_resource_rejects: u64,
+    plaintext_pool_drops: u64,
+    decoded_pool_drops: u64,
     uplink_policy_drops: u64,
     tun_queued: u64,
     tun_queue_full: u64,
@@ -3139,6 +3141,7 @@ fn decode_udp_roaming_ingress(
         encrypted_payload
     };
     let Some(mut plaintext) = pool.try_acquire() else {
+        ingress.plaintext_pool_drops += 1;
         return Err(UdpRoamingControlError::PoolExhausted);
     };
     if record.len() > plaintext.capacity() {
@@ -3190,22 +3193,30 @@ fn prepare_udp_roaming_uplink(
     let recordizer_active = client.rx_recordizer.is_some();
     let mut decoded_first = None;
     let mut decoded_extra = Vec::new();
+    let mut whole_record = false;
     if recordizer_active && !plaintext.is_empty() {
         let mut pool_exhausted_drops = 0_u64;
         let mut oversize_drops = 0_u64;
+        let allowed = |bytes: &[u8]| {
+            #[cfg(feature = "experimental-peer-control")]
+            if !committed
+                && crate::protocol::control_v2::is_control_v2(bytes)
+                && bytes
+                    .get(3)
+                    .copied()
+                    .is_some_and(crate::protocol::control_v2::peer::is_peer_type)
+            {
+                return false;
+            }
+            let _ = bytes;
+            true
+        };
         let decode_result = client
             .rx_recordizer
             .as_mut()
             .expect("recordizer presence was checked")
-            .decode_with(&plaintext, |bytes| {
-                #[cfg(feature = "experimental-peer-control")]
-                if !committed
-                    && crate::protocol::control_v2::is_control_v2(bytes)
-                    && bytes
-                        .get(3)
-                        .copied()
-                        .is_some_and(crate::protocol::control_v2::peer::is_peer_type)
-                {
+            .decode_for_tun(&plaintext, |bytes| {
+                if !allowed(bytes) {
                     return;
                 }
                 let Some(mut packet) = pool.try_acquire() else {
@@ -3224,6 +3235,7 @@ fn prepare_udp_roaming_uplink(
                     decoded_extra.push(packet);
                 }
             });
+        ingress.decoded_pool_drops += pool_exhausted_drops;
         let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
         client.dropped.record(total_drops);
         for _ in 0..pool_exhausted_drops {
@@ -3249,8 +3261,12 @@ fn prepare_udp_roaming_uplink(
             );
             return None;
         }
+        whole_record = matches!(decode_result, Ok(true))
+            && allowed(&plaintext[crate::protocol::recordizer::WHOLE_HEADER_LEN..]);
     }
-    let first = if recordizer_active {
+    let first = if whole_record {
+        Some(ServerTunPacket::WholeRecord(plaintext))
+    } else if recordizer_active {
         drop(plaintext);
         decoded_first
     } else {
@@ -4264,6 +4280,7 @@ async fn handle_udp_datagram(
                 payload
             };
             let Some(mut plaintext) = tun_tx.pool.try_acquire() else {
+                ingress.plaintext_pool_drops += 1;
                 client.dropped.record(1);
                 profile
                     .udp_buffer_counters
@@ -4316,6 +4333,7 @@ async fn handle_udp_datagram(
             let recordizer_active =
                 !is_awaiting_auth && client.rx_recordizer.is_some() && !direct_control;
             debug_assert!(decoded_packets.is_empty());
+            let mut whole_record = false;
             if recordizer_active && !plaintext.is_empty() {
                 let mut pool_exhausted_drops = 0_u64;
                 let mut oversize_drops = 0_u64;
@@ -4324,7 +4342,7 @@ async fn handle_udp_datagram(
                         .rx_recordizer
                         .as_mut()
                         .unwrap()
-                        .decode_with(&plaintext, |bytes| {
+                        .decode_for_tun(&plaintext, |bytes| {
                             let Some(mut packet) = tun_tx.pool.try_acquire() else {
                                 pool_exhausted_drops = pool_exhausted_drops.saturating_add(1);
                                 return;
@@ -4336,6 +4354,7 @@ async fn handle_udp_datagram(
                             packet.as_vec_mut().extend_from_slice(bytes);
                             decoded_packets.push(packet);
                         });
+                ingress.decoded_pool_drops += pool_exhausted_drops;
                 let total_drops = pool_exhausted_drops.saturating_add(oversize_drops);
                 client.dropped.record(total_drops);
                 for _ in 0..pool_exhausted_drops {
@@ -4362,6 +4381,7 @@ async fn handle_udp_datagram(
                     );
                     return;
                 }
+                whole_record = matches!(decode_result, Ok(true));
             }
             client.last_activity = std::time::Instant::now();
             // Account inbound (client->server) bytes so `list-clients` RECV is correct
@@ -4400,11 +4420,14 @@ async fn handle_udp_datagram(
             }
 
             if recordizer_active {
-                drop(plaintext);
+                let first = whole_record.then_some(ServerTunPacket::WholeRecord(plaintext));
                 let session_id = source_session_id.expect("authenticated UDP session has an id");
-                for packet in decoded_packets.drain(..) {
+                for packet in first
+                    .into_iter()
+                    .chain(decoded_packets.drain(..).map(ServerTunPacket::Pooled))
+                {
                     forward_udp_uplink_packet(
-                        ServerTunPacket::Pooled(packet),
+                        packet,
                         sessions,
                         tasks,
                         profile,

@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 pub const MAGIC: &[u8; 4] = b"QRM1";
 const FRAME_HEADER_LEN: usize = 10;
-const MIN_RECORD_PAYLOAD: usize = MAGIC.len() + FRAME_HEADER_LEN + 1;
+pub(crate) const WHOLE_HEADER_LEN: usize = MAGIC.len() + FRAME_HEADER_LEN;
+const MIN_RECORD_PAYLOAD: usize = WHOLE_HEADER_LEN + 1;
 
 /// A full queue or a burst of large uplink packets can outlive one send.
 /// Only a fresh burst renews the hint. No timer holds up transmission.
@@ -751,7 +752,7 @@ impl Reassembler {
             > self
                 .config
                 .max_packet_bytes
-                .saturating_add(MAGIC.len() + FRAME_HEADER_LEN)
+                .saturating_add(WHOLE_HEADER_LEN)
         {
             return Ok(false);
         }
@@ -763,7 +764,22 @@ impl Reassembler {
         record: &mut Vec<u8>,
         now: Instant,
     ) -> Result<bool, RecordizerError> {
-        let start = MAGIC.len() + FRAME_HEADER_LEN;
+        if !self.accept_single_whole_at(record, now)? {
+            return Ok(false);
+        }
+        record.copy_within(WHOLE_HEADER_LEN.., 0);
+        record.truncate(record.len() - WHOLE_HEADER_LEN);
+        Ok(true)
+    }
+
+    /// On success the validated packet is the suffix at WHOLE_HEADER_LEN.
+    /// A miss has no side effects, so the full decoder can still run.
+    fn accept_single_whole_at(
+        &mut self,
+        record: &[u8],
+        now: Instant,
+    ) -> Result<bool, RecordizerError> {
+        let start = WHOLE_HEADER_LEN;
         if record.len() < start || !record.starts_with(MAGIC) {
             return Ok(false);
         }
@@ -790,11 +806,24 @@ impl Reassembler {
             }
             return Err(RecordizerError::Conflict);
         }
-        record.copy_within(start.., 0);
-        record.truncate(len);
         Ok(true)
     }
 
+    /// The server can transfer the record loan itself for a single packet.
+    /// Only the full decoder calls the visitor for batches and fragments.
+    #[cfg(feature = "server")]
+    pub(crate) fn decode_for_tun(
+        &mut self,
+        record: &[u8],
+        completed: impl FnMut(&[u8]),
+    ) -> Result<bool, RecordizerError> {
+        let now = Instant::now();
+        if self.accept_single_whole_at(record, now)? {
+            return Ok(true);
+        }
+        self.decode_with_at(record, now, completed)?;
+        Ok(false)
+    }
     pub fn decode(&mut self, record: &[u8]) -> Result<Vec<Vec<u8>>, RecordizerError> {
         let mut completed = Vec::new();
         self.decode_owned_with(record, |packet| {
@@ -1947,6 +1976,39 @@ mod tests {
             .is_err());
     }
 
+    #[cfg(feature = "server")]
+    #[test]
+    fn tun_single_loan_requires_exactly_one_valid_frame() {
+        let mut rx = Reassembler::new_udp(config(256), Arc::new(ReassemblyCounters::default()));
+        let mut wire = MAGIC.to_vec();
+        wire.extend(frame(1, 3, 0, b"one"));
+        assert!(rx
+            .decode_for_tun(&wire, |_| panic!("unexpected copy"))
+            .unwrap());
+        assert_eq!(&wire[WHOLE_HEADER_LEN..], b"one");
+        wire.extend(frame(2, 3, 0, b"two"));
+        let mut out = Vec::new();
+        assert!(!rx
+            .decode_for_tun(&wire, |bytes| out.extend_from_slice(bytes))
+            .unwrap());
+        assert_eq!(&out, b"onetwo");
+        wire.push(0);
+        assert!(rx
+            .decode_for_tun(&wire, |_| panic!("invalid suffix delivered"))
+            .is_err());
+        let mut partial = MAGIC.to_vec();
+        partial.extend(frame(3, 6, 0, b"abc"));
+        assert!(!rx
+            .decode_for_tun(&partial, |_| panic!("incomplete"))
+            .unwrap());
+        let mut rest = MAGIC.to_vec();
+        rest.extend(frame(3, 6, 3, b"def"));
+        out.clear();
+        assert!(!rx
+            .decode_for_tun(&rest, |bytes| out.extend_from_slice(bytes))
+            .unwrap());
+        assert_eq!(&out, b"abcdef");
+    }
     #[test]
     fn single_whole_in_place_matches_decoder_without_reallocating() {
         for size in [1, 64, 1400, 8000] {

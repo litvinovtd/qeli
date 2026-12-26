@@ -14387,6 +14387,14 @@ pub(crate) async fn run_udp_tunnel(
                         log::debug!("client UDP recordizer dropped a packet: {error}");
                         continue;
                     }
+                    // The Recordizer has consumed the packet. Raw Linux TUN can
+                    // read the next ready packet into this loan without a channel round trip.
+                    #[cfg(target_os = "linux")]
+                    let mut reuse = match ip_packet {
+                        ClientUplink::Tun(packet) => Some(packet),
+                        _ => None,
+                    };
+                    #[cfg(not(target_os = "linux"))]
                     drop(ip_packet);
                     // The first packet was awaited by select. Drain only packets immediately
                     // available from the TUN backend, bounded to one socket batch. This adds no
@@ -14396,7 +14404,10 @@ pub(crate) async fn run_udp_tunnel(
                     let mut tun_disconnected = false;
                     let mut more_server_data = false;
                     while drained_packets < crate::transport_core::udp_batch::MAX_BATCH {
-                        let next_packet = match tun_pump.try_recv_from_tun() {
+                        let next_packet = match tun_pump.try_recv_from_tun(
+                            #[cfg(target_os = "linux")]
+                            reuse.take(),
+                        ) {
                             Ok(packet) => packet,
                             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
@@ -14441,7 +14452,13 @@ pub(crate) async fn run_udp_tunnel(
                         if let Err(error) = batch.push(next_packet.as_ref()) {
                             log::debug!("client UDP recordizer dropped a packet: {error}");
                         }
+                    #[cfg(target_os = "linux")]
+                    {
+                        reuse = Some(next_packet);
                     }
+                    }
+                    #[cfg(target_os = "linux")]
+                    drop(reuse);
                     batch.finish();
                     // The TUN drain has no await. Only the last server-bound send
                     // can affect heartbeat or cover scheduling on the next poll.

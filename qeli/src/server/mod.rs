@@ -104,6 +104,9 @@ fn server_tun_read_buffer_count(queue_count: usize, buffer_capacity: usize) -> u
 
 pub(crate) enum ServerTunPacket {
     Pooled(PooledBuffer),
+    /// One authenticated, validated Recordizer frame. Keep the original
+    /// allocation alive and expose only its payload at the TUN boundary.
+    WholeRecord(PooledBuffer),
     /// IPv4 fragmentation is exceptional and inherently creates new packets. Keeping those
     /// owned here lets the common unfragmented path remain allocation-free.
     Fragment(Vec<u8>),
@@ -133,6 +136,7 @@ impl std::ops::Deref for ServerTunPacket {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Pooled(packet) => packet,
+            Self::WholeRecord(packet) => &packet[crate::protocol::recordizer::WHOLE_HEADER_LEN..],
             Self::Fragment(packet) => packet,
         }
     }
@@ -8081,6 +8085,7 @@ async fn run_profile_generation(
                         }
                     }
                     log::info!("TUN reader q{} for profile '{}' started", qi, name_r);
+                    let mut handoff = tun_dispatch::Dispatch::new(&out_tx);
                     let mut last_read_done: Option<Instant> = None;
                     // A starved reader waits before reading again. Teardown wakes either
                     // pool wait so a parked reader cannot retain its descriptor.
@@ -8196,14 +8201,15 @@ async fn run_profile_generation(
                             packet_buffer.copy_within(ip_offset..ip_offset + ip_len, 0);
                             packet_buffer.truncate(ip_len);
                         }
-                        tun_metrics.reader_depth(out_tx.max_capacity() - out_tx.capacity());
-                        let dispatch = tun_dispatch::send(
-                            &out_tx,
+                        let depth = handoff.depth();
+                        tun_metrics.reader_depth(depth);
+                        let dispatch = handoff.send(
                             ServerForwardPacket {
                                 packet: ServerTunPacket::Pooled(packet),
                                 relay: None,
                                 inter_profile: None,
                             },
+                            depth,
                             |wait| tun_metrics.dispatch_wait.record(wait),
                         );
                         if dispatch.is_err() {
@@ -8492,7 +8498,7 @@ async fn run_profile_generation(
                     // TUN reader can resume with more than one free slot.
                     completed.extend(batch.drain(..).filter_map(|entry| match entry.packet {
                         ServerTunPacket::Pooled(packet) => Some(packet),
-                        ServerTunPacket::Fragment(_) => None,
+                        ServerTunPacket::Fragment(_) | ServerTunPacket::WholeRecord(_) => None,
                     }));
                     let count = completed.len();
                     read_pool.recycle_batch(&mut completed, count);
@@ -9170,6 +9176,21 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn whole_record_keeps_one_loan_and_exposes_only_the_inner_packet() {
+        let pool = BufferPool::new(1, 1500).unwrap();
+        let mut loan = pool.try_acquire().unwrap();
+        let start = crate::protocol::recordizer::WHOLE_HEADER_LEN;
+        loan.as_vec_mut().resize(start, 0);
+        loan.as_vec_mut().extend_from_slice(b"payload");
+        let payload = loan[start..].as_ptr();
+        let packet = ServerTunPacket::WholeRecord(loan);
+        assert_eq!(&*packet, b"payload");
+        assert_eq!(packet.as_ptr(), payload);
+        assert!(pool.try_acquire().is_none());
+        drop(packet);
+        assert!(pool.try_acquire().is_some());
+    }
     #[tokio::test(flavor = "current_thread")]
     async fn setup_deadline_ends_before_healthy_serving() {
         let (_never_ready, missing) = tokio::sync::oneshot::channel();
