@@ -267,12 +267,14 @@ For maintainers: `site/` contains private source files intentionally excluded fr
 From the checkout root prepare the active RU/EN pages and check the result:
 
 ```sh
-python scripts/prepare_site_docs_release.py --version 0.8.4 --write --build
-python scripts/prepare_site_docs_release.py --version 0.8.6
-node scripts/test_site_docs.js
+python scripts/prepare_site_docs_release.py --version 0.8.8 --write
+python scripts/prepare_site_docs_release.py --version 0.8.8
 ```
 
-Without `--write` this only checks. The tool updates active documentation version
+Static page generation and private website UI checks are maintained separately
+from Qeli builds. The former `--build` option has been removed; this tool does not
+run a generator or publish anything. Do not use `--write` when the website must
+remain untouched. Without `--write` this only checks. The tool updates active documentation version
 labels, links and examples, while preserving `publishedVersion`, changelog entries,
 benchmark data and report/archive files. Mark inline history with a separate
 `history`, `changelog`, `benchmark`, `perf` or `compare` ID/class; these blocks and

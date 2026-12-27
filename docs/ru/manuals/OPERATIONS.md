@@ -264,12 +264,14 @@ TLS termination, H2 conversion или HTTP routing перед qeli ломают 
 Из корня checkout подготовьте действующие RU/EN страницы и проверьте результат:
 
 ```sh
-python scripts/prepare_site_docs_release.py --version 0.8.4 --write --build
-python scripts/prepare_site_docs_release.py --version 0.8.6
-node scripts/test_site_docs.js
+python scripts/prepare_site_docs_release.py --version 0.8.8 --write
+python scripts/prepare_site_docs_release.py --version 0.8.8
 ```
 
-Без `--write` выполняется только проверка. Инструмент обновляет релизные сведения,
+Генерация статических страниц и проверка интерфейса приватного сайта выполняются
+отдельно от сборки Qeli. Прежний флаг `--build` удалён; этот инструмент не запускает
+генератор и ничего не публикует. Не запускайте `--write`, если сайт должен остаться
+нетронутым. Без `--write` выполняется только проверка. Инструмент обновляет релизные сведения,
 ссылки и примеры активной документации, но сохраняет `publishedVersion`, записи
 changelog, benchmark-данные и файлы отчётов/архива. Встроенную историю размечайте
 отдельными блоками с `id`/классом `history`, `changelog`, `benchmark`, `perf` или
