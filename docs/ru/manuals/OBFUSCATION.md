@@ -65,7 +65,8 @@ obf.recordizer.batch.max_queue_bytes = 262144
 obf.recordizer.record.max_payload_bytes = 0
 obf.recordizer.record.small_min_ratio = 0.25
 obf.recordizer.record.small_max_ratio = 0.875
-obf.recordizer.record.full_probability = 0.72
+# Для ручного режима раскомментируйте следующую строку:
+# obf.recordizer.record.full_probability = 0.72
 obf.recordizer.fragment.enabled = true
 obf.recordizer.fragment.reassembly_timeout_ms = 3000
 obf.recordizer.fragment.max_inflight_packets = 64
@@ -95,7 +96,7 @@ AUTH. Клиентских ключей `obf.recordizer.*` нет, qeli-ссыл
 | `obf.recordizer.record.max_payload_bytes` | `0` | `0` выбирает максимальный безопасный plaintext по активному carrier/path; явное значение ограничивается этим budget и должно быть `64..=MAX_TUNNEL_MTU` |
 | `obf.recordizer.record.small_min_ratio` | `0.25` | минимальная случайная неполная цель как доля безопасного payload ceiling |
 | `obf.recordizer.record.small_max_ratio` | `0.875` | максимальная неполная цель; должно выполняться `0 < min <= max <= 1` |
-| `obf.recordizer.record.full_probability` | `0.72` | вероятность выбрать полный безопасный размер вместо неполной цели, `0..=1` |
+| `obf.recordizer.record.full_probability` | ключ отсутствует, база `0.72` | Вероятность выбора полного размера (`0..=1`). В UDP PACKET_MUX с `opportunistic` и включённой фрагментацией отсутствие ключа разрешает адаптацию под нагрузкой. Любое явное значение, включая `0.72`, фиксирует вероятность. |
 | `obf.recordizer.fragment.enabled` | `true` | разрешает одному внутреннему пакету пересекать границы записей; не отключайте, если не гарантировано помещение пакета целиком |
 | `obf.recordizer.fragment.reassembly_timeout_ms` | `3000` | время жизни незавершённой сборки внутреннего пакета; строго больше нуля |
 | `obf.recordizer.fragment.max_inflight_packets` | `64` | максимум незавершённых packet ID на направление; строго больше нуля |

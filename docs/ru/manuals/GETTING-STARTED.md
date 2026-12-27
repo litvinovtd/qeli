@@ -581,7 +581,8 @@ obf.recordizer.batch.max_queue_bytes = 262144
 obf.recordizer.record.max_payload_bytes = 0
 obf.recordizer.record.small_min_ratio = 0.25
 obf.recordizer.record.small_max_ratio = 0.875
-obf.recordizer.record.full_probability = 0.72
+# Для ручного режима раскомментируйте следующую строку:
+# obf.recordizer.record.full_probability = 0.72
 obf.recordizer.fragment.enabled = true
 obf.recordizer.fragment.reassembly_timeout_ms = 3000
 obf.recordizer.fragment.max_inflight_packets = 64

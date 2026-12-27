@@ -64,8 +64,9 @@
 - PMTU определяется отдельно для каждого направления. Сохраняются сведения
   ядра из первой отправки, периодических проб и асинхронных ошибок приёма.
   Подтверждённый ядром потолок действует на том же физическом пути до его
-  смены. Временное снижение без достоверного MTU снимается только успешными
-  пробами. Ручной размер — верхняя граница, не обход PMTU.
+  смены. Если после `EMSGSIZE` достоверного значения MTU нет, временное
+  снижение снимается только успешными пробами. Ручной размер — верхняя
+  граница, не обход PMTU.
 - UDP-handover вынесен из основного цикла; TCP/UDP используют общую логику
   подключения к альтернативным адресам с единым сроком, включающим платформенную
   привязку сокета и её подтверждение. Исправлены владение дескриптором и отмена
@@ -94,11 +95,11 @@
 - В **Пользователи → редактирование → Ограничения** добавлены недельные окна
   входа и временная блокировка. На сервере это один JSON-параметр `access_schedule`
   секции `[user:имя]`: `mode`, `utc_offset_minutes`, `windows`, необязательные
-  `blocked_until` (начало доступа включительно), `allowed_until` (конец
-  исключительно), пара `pause_from`/`pause_until` для разовой паузы и
-  `disconnect_active`. Даты задаются в Unix-секундах UTC, до проверки недельных
-  окон. Правила применяются к TCP и UDP по часам
-  сервера. По умолчанию активные сессии не отключаются по расписанию; это
+  `blocked_until` (вход разрешён с этого момента), `allowed_until` (с этого
+  момента вход закрыт), пара `pause_from`/`pause_until` для разовой паузы и
+  `disconnect_active`. Сервер сначала проверяет даты в Unix-секундах UTC,
+  затем недельные окна. Правила действуют для TCP и UDP по часам сервера.
+  По умолчанию активные сессии не отключаются по расписанию; это
   отдельный флаг. Политика входа не зависит от часового пояса отчётов.
 - **Завершить сессии** отключает все устройства пользователя в выбранном
   профиле. Панель по умолчанию разрешает повторное подключение. Во втором
@@ -111,6 +112,9 @@
   `GET /api/v1/statistics/profiles`, `GET /api/v1/statistics/profiles/export` и
   `GET /api/v1/statistics/sessions/{username}`. CSV возвращается в JSON-поле `csv`.
   Для следующих страниц и выгрузки сохраняйте `until` и `utc_offset_minutes`.
+  Если отчёт по пользователям вернул `snapshot`, передавайте его с теми же
+  фильтрами, группировками и сортировкой. Срез доступен до 15 минут. При
+  `snapshot_expired: true` заново запросите и проверьте отчёт перед выгрузкой.
   Примеры и пределы есть в руководстве панели и OpenAPI RU/EN.
 - Новый компактный дашборд: сводка CPU/RAM/диска, переключаемые графики
   VPN/WAN/ресурсов, таблицы профилей, входящих, исходящих подключений и Direct
@@ -265,9 +269,9 @@ history is new; live traffic accounting and quotas remain independent of it.
   supported backends. Ordinary Cargo/SDK builds do not enable this flag automatically.
 - PMTU is determined separately in each direction. Kernel evidence from initial
   sends, periodic probes and asynchronous receive errors is retained. A confirmed
-  ceiling remains on the same physical path until it changes. Only successful
-  probes lift temporary reductions without credible MTU evidence. A manual size
-  is an upper bound, not a way to bypass PMTU.
+  ceiling remains in force until the physical path changes. After `EMSGSIZE`
+  without credible MTU evidence, only successful probes lift a temporary
+  reduction. A manual size is an upper bound, not a way to bypass PMTU.
 - UDP handover is separated from the main loop; TCP/UDP share alternative-address
   dialing under one deadline, including platform socket binding and its
   acknowledgement. Corrected descriptor ownership and socket-protect cancellation,
@@ -310,6 +314,9 @@ history is new; live traffic accounting and quotas remain independent of it.
   `GET /api/v1/statistics/profiles`, `GET /api/v1/statistics/profiles/export` and
   `GET /api/v1/statistics/sessions/{username}`. CSV is returned in the JSON field `csv`.
   Retain `until` and `utc_offset_minutes` for subsequent pages and exports.
+  If the user report returns a `snapshot`, reuse it with the same filters,
+  grouping and sort order for up to 15 minutes. On `snapshot_expired: true`,
+  refresh and review the report before exporting again.
   The panel manual and RU/EN OpenAPI describe examples and bounds.
 - New compact dashboard with CPU/RAM/disk summary, switchable VPN/WAN/resource
   charts, profile, incoming/outgoing and Direct Peer tables. Direct pairs

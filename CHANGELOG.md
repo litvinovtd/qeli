@@ -123,6 +123,8 @@
   согласованы. Android использует Core/Core-ktx 1.20.0, Gradle 9.9.4 и тестовый
   `org.json` 20261213. Lock-файлы охватывают debug/release и тестовые конфигурации;
   обновлены проверяемые хэши Maven и исходные лицензии.
+  В GitHub Actions обновлены закреплённые версии `gradle/actions/wrapper-validation`
+  до 6.5.0 и `actions/upload-pages-artifact` до 5.0.1.
   Политика лицензий отдельно разрешает Zlib только для проверенного `foldhash 0.2.0`;
   оригинальный текст сохранён в каталоге, общий список разрешений не расширен.
   Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
@@ -193,7 +195,9 @@
   список месяцев общего отчёта. Исправлено экранирование имён в CSV.
 - **API:** пять методов чтения статистики в `/api/v1/statistics` для токена
   администратора и два внутренних маршрута отчёта по профилям. Исправлены
-  примеры запросов в каталоге. Учёт трафика и квоты не изменены.
+  примеры запросов в каталоге. Для согласованных страниц и CSV в отчёте по
+  пользователям можно повторно использовать `snapshot` до 15 минут. Учёт
+  трафика и квоты не изменены.
 - **Панель:** общий стиль сетки графиков, ссылок в таблицах и пагинации.
   Обновлён порядок пунктов меню, отчёты открываются на отдельных страницах.
 
@@ -514,6 +518,8 @@
   the main and fuzz locks. Android uses Core/Core-ktx 1.20.0, Gradle 9.9.4 and
   test-only `org.json` 20261213. Locks cover debug/release and test configurations;
   reviewed Maven hashes and original license resources are updated.
+  GitHub Actions pins now use `gradle/actions/wrapper-validation` 6.5.0
+  and `actions/upload-pages-artifact` 5.0.1.
   License policy permits Zlib only for the reviewed `foldhash 0.2.0`; its original
   text is retained in the catalogue and the global allow list is unchanged.
 
@@ -575,7 +581,8 @@
   separate month list. Fixed CSV name escaping.
 - **API:** five read-only statistics methods under `/api/v1/statistics` for
   administrator tokens and two internal profile report endpoints. Fixed
-  the catalog examples. Traffic accounting and quotas are unchanged.
+  the catalog examples. User reports can reuse a `snapshot` for up to 15 minutes
+  to keep pages and CSV exports consistent. Traffic accounting and quotas are unchanged.
 - **Panel:** shared chart grids, table links and pagination styles. Reordered
   the sidebar and moved reports out of dialogs.
 

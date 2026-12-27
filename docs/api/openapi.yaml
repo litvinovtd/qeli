@@ -11073,6 +11073,16 @@ components:
           type: number
         full_probability:
           type: number
+          minimum: 0
+          maximum: 1
+          default: 0.72
+          description: Probability of selecting a full record. To retain adaptive UDP sizing, keep 0.72 and set full_probability_auto to true.
+          x-qeli-ru: Вероятность выбора полной записи. Для адаптивного размера UDP оставьте 0.72 и передайте full_probability_auto со значением true.
+        full_probability_auto:
+          type: boolean
+          default: false
+          description: For a supplied JSON record object, omission means fixed probability. Adaptive UDP PACKET_MUX requires true, probability 0.72, opportunistic batching and fragmentation. In the server INI, omit the full_probability key instead.
+          x-qeli-ru: Если в переданном объекте record этого поля нет, вероятность фиксирована. Для адаптации UDP PACKET_MUX нужны true, вероятность 0.72, режим opportunistic и фрагментация. В серверном INI для этого опустите ключ full_probability.
     RecordizerFragmentConfig:
       type: object
       properties:

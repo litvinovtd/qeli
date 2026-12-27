@@ -66,7 +66,8 @@ obf.recordizer.batch.max_queue_bytes = 262144
 obf.recordizer.record.max_payload_bytes = 0
 obf.recordizer.record.small_min_ratio = 0.25
 obf.recordizer.record.small_max_ratio = 0.875
-obf.recordizer.record.full_probability = 0.72
+# Uncomment the next line to set a fixed probability:
+# obf.recordizer.record.full_probability = 0.72
 obf.recordizer.fragment.enabled = true
 obf.recordizer.fragment.reassembly_timeout_ms = 3000
 obf.recordizer.fragment.max_inflight_packets = 64
@@ -96,7 +97,7 @@ after every client core is upgraded; an old client is then rejected before addre
 | `obf.recordizer.record.max_payload_bytes` | `0` | `0` uses the largest safe plaintext for the active carrier and path; an explicit value is clamped to that safe budget and must be `64..=MAX_TUNNEL_MTU` |
 | `obf.recordizer.record.small_min_ratio` | `0.25` | minimum random partial target as a fraction of the safe payload ceiling |
 | `obf.recordizer.record.small_max_ratio` | `0.875` | maximum random partial target; ratios must satisfy `0 < min <= max <= 1` |
-| `obf.recordizer.record.full_probability` | `0.72` | probability of selecting the full safe target instead of a partial target, `0..=1` |
+| `obf.recordizer.record.full_probability` | omitted, base `0.72` | Probability of selecting the full target (`0..=1`). With UDP PACKET_MUX, `opportunistic` batching and fragmentation enabled, omitting the key allows adaptation under load. Any explicit value, including `0.72`, fixes the probability. |
 | `obf.recordizer.fragment.enabled` | `true` | permits one inner packet to cross record boundaries; keep enabled unless the full packet is guaranteed to fit |
 | `obf.recordizer.fragment.reassembly_timeout_ms` | `3000` | expiry time for an incomplete inner packet; must be greater than zero |
 | `obf.recordizer.fragment.max_inflight_packets` | `64` | maximum incomplete packet IDs held per direction; must be greater than zero |
