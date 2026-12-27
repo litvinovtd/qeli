@@ -55,27 +55,35 @@ pub const JOIN_TOKEN_LEN: usize = 16;
 /// fragment ID; malformed/non-IP records hash by their complete bytes.
 pub fn flow_hash(pkt: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
     match ip::parse_ip_packet(pkt) {
-        Ok(meta) => {
-            meta.version.hash(&mut h);
-            meta.source.hash(&mut h);
-            meta.destination.hash(&mut h);
-            if let Some(fragment) = meta.fragment.filter(|fragment| fragment.is_fragmented()) {
-                // IPv6 fragment zero may carry Destination Options or AH after the Fragment
-                // Header, while later fragments begin in the middle of the fragmentable part.
-                // `meta.protocol` is therefore not stable across the datagram. The protocol
-                // copied from the fragmentation header is stable by construction.
-                fragment.protocol.hash(&mut h);
-                fragment.id.hash(&mut h);
-            } else {
-                meta.protocol.hash(&mut h);
-                if let Some(ports) = meta.ports(pkt) {
-                    ports.hash(&mut h);
-                }
-            }
+        Ok(meta) => flow_hash_parsed(pkt, &meta),
+        Err(_) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            pkt.hash(&mut h);
+            h.finish()
         }
-        Err(_) => pkt.hash(&mut h),
+    }
+}
+
+/// Same affinity as the bonded client, using the ingress ACL's validated parse.
+pub(crate) fn flow_hash_parsed(pkt: &[u8], meta: &ip::IpPacketMeta) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    meta.version.hash(&mut h);
+    meta.source.hash(&mut h);
+    meta.destination.hash(&mut h);
+    if let Some(fragment) = meta.fragment.filter(|fragment| fragment.is_fragmented()) {
+        // IPv6 fragment zero may carry Destination Options or AH after the Fragment
+        // Header, while later fragments begin in the middle of the fragmentable part.
+        // `meta.protocol` is therefore not stable across the datagram. The protocol
+        // copied from the fragmentation header is stable by construction.
+        fragment.protocol.hash(&mut h);
+        fragment.id.hash(&mut h);
+    } else {
+        meta.protocol.hash(&mut h);
+        if let Some(ports) = meta.ports(pkt) {
+            ports.hash(&mut h);
+        }
     }
     h.finish()
 }

@@ -223,14 +223,41 @@ async fn reply_to_inter_profile_source(
 
 #[derive(Clone)]
 enum TunIngressWriters {
-    Pinned(mpsc::Sender<ServerTunPacket>),
+    ByFlow {
+        writers: Arc<[mpsc::Sender<ServerTunPacket>]>,
+        width: usize,
+    },
     ByLease(Arc<[mpsc::Sender<ServerTunPacket>]>),
 }
 
 impl TunIngressWriters {
-    fn for_lease(&self, primary: IpAddr) -> &mpsc::Sender<ServerTunPacket> {
+    /// Assign logical bonded slots distinct lanes whenever queues permit.
+    /// The width is fixed for the profile, even during JOIN, drain and recovery.
+    /// For example, with 5 queues and 2 slots the lanes are {0,2,4} and {1,3}.
+    fn flow_queue(hash: u64, queues: usize, width: usize) -> usize {
+        if width == 1 || queues.is_multiple_of(width) {
+            return (hash % queues as u64) as usize;
+        }
+        let slot = (hash % width as u64) as usize;
+        if width >= queues {
+            return slot % queues;
+        }
+        let lanes = (queues - 1 - slot) / width + 1;
+        slot + width * ((hash / width as u64) % lanes as u64) as usize
+    }
+
+    fn for_packet(
+        &self,
+        primary: IpAddr,
+        flow: impl FnOnce() -> u64,
+    ) -> &mpsc::Sender<ServerTunPacket> {
         match self {
-            Self::Pinned(sender) => sender,
+            Self::ByFlow { writers, width } => {
+                if writers.len() == 1 {
+                    return &writers[0];
+                }
+                &writers[Self::flow_queue(flow(), writers.len(), *width)]
+            }
             Self::ByLease(writers) => {
                 // Lease pools normally allocate successive addresses. The primary lease
                 // keeps UDP packets on the same writer across roaming and delegated routes,
@@ -274,7 +301,8 @@ impl TunIngress {
         exit_access: ExitAccess,
         packet: acl::CheckedPacket,
     ) -> Result<TunIngressDelivery, mpsc::error::SendError<ServerTunPacket>> {
-        let (packet, packet_source, packet_destination) = packet.into_parts();
+        let (packet, meta) = packet.into_parts();
+        let (packet_source, packet_destination) = (meta.source, meta.destination);
         if self
             .profile_policy
             .owns_foreign_pool_address(&profile.name, packet_source)
@@ -395,7 +423,9 @@ impl TunIngress {
                 .map(|()| TunIngressDelivery::Forwarded)
                 .map_err(|error| mpsc::error::SendError(error.0.packet))
         } else {
-            let writer = self.writers.for_lease(source_lease);
+            let writer = self.writers.for_packet(source_lease, || {
+                crate::protocol::flow_hash_parsed(&packet, &meta)
+            });
             match writer.try_send(packet) {
                 Ok(()) => Ok(TunIngressDelivery::TunQueued { full: false }),
                 Err(mpsc::error::TrySendError::Full(packet)) => {
@@ -8838,6 +8868,15 @@ async fn run_profile_generation(
                     drop(listener_ready_tx);
                     log::info!("Profile '{}' listening on {} (TCP)", name, bind_addr);
                     let listener_endpoint = listener.local_addr().ok();
+                    let width = if pcfg.obfuscation.multipath.enabled {
+                        pcfg.obfuscation.multipath.max_streams.max(1) as usize
+                    } else {
+                        1
+                    };
+                    let writers = TunIngressWriters::ByFlow {
+                        writers: in_txs.into(),
+                        width,
+                    };
                     loop {
                         let (stream, addr) = match listener.accept().await {
                             Ok(v) => v,
@@ -8896,15 +8935,15 @@ async fn run_profile_generation(
                         // iteration of the accept loop.
                         let decoy_gate_conn = decoy_gate.clone();
                         let decoy_refused_conn = decoy_refused.clone();
-                        // Shard this connection's inbound packets onto one TUN queue (sticky
-                        // per connection so a connection's packets stay ordered).
+                        // Direct relays bypass TUN and keep their connection-local forwarder.
+                        // Host-bound packets select a writer by inner flow after admission.
                         let tun_tx = {
                             use std::hash::{Hash, Hasher};
                             let mut h = std::collections::hash_map::DefaultHasher::new();
                             addr.hash(&mut h);
-                            let queue = (h.finish() as usize) % in_txs.len();
+                            let queue = (h.finish() as usize) % direct_out_txs.len();
                             TunIngress {
-                                writers: TunIngressWriters::Pinned(in_txs[queue].clone()),
+                                writers: writers.clone(),
                                 forwarder: direct_out_txs[queue].clone(),
                                 pool: tun_write_pool.clone(),
                                 profile_policy: profile_policy.clone(),
@@ -9467,6 +9506,85 @@ mod tests {
     }
 
     #[test]
+    fn one_tcp_tun_queue_never_hashes_packets() {
+        let (first, _rx) = mpsc::channel(1);
+        let writers = TunIngressWriters::ByFlow {
+            writers: vec![first.clone()].into(),
+            width: 4,
+        };
+        let writer = writers.for_packet("10.9.0.2".parse().unwrap(), || unreachable!());
+        assert!(writer.same_channel(&first));
+    }
+
+    #[test]
+    fn bonded_tun_slots_are_stable_and_disjoint_when_possible() {
+        for queues in 1..=16 {
+            for width in 1..=16 {
+                let mut used = vec![false; queues];
+                for hash in (0..256_u64).chain([u64::MAX - 1, u64::MAX]) {
+                    let queue = TunIngressWriters::flow_queue(hash, queues, width);
+                    let slot = (hash % width as u64) as usize;
+                    if width <= queues {
+                        assert_eq!(queue % width, slot);
+                    } else {
+                        assert_eq!(queue, slot % queues);
+                    }
+                    used[queue] = true;
+                }
+                assert!(used.into_iter().all(|v| v));
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_tun_affinity_uses_inner_ports_and_ignores_payload() {
+        let (first, _rx1) = mpsc::channel(1);
+        let (second, _rx2) = mpsc::channel(1);
+        let writers = TunIngressWriters::ByFlow {
+            writers: vec![first.clone(), second.clone()].into(),
+            width: 1,
+        };
+        for ipv6 in [false, true] {
+            let mut pkt = if ipv6 {
+                let mut p = vec![0; 64];
+                p[0] = 0x60;
+                p[5] = 24;
+                p[6] = 6;
+                p[23] = 2;
+                p[39] = 1;
+                p
+            } else {
+                let mut p = vec![0; 44];
+                p[0] = 0x45;
+                p[3] = 44;
+                p[9] = 6;
+                p[15] = 2;
+                p[19] = 1;
+                p
+            };
+            let off = if ipv6 { 40 } else { 20 };
+            pkt[off + 2..off + 4].copy_from_slice(&5201_u16.to_be_bytes());
+            pkt[off + 12] = 0x50;
+            let mut seen = [false; 2];
+            for port in 50000_u16..50064 {
+                pkt[off..off + 2].copy_from_slice(&port.to_be_bytes());
+                let meta = crate::protocol::ip::parse_ip_packet(&pkt).unwrap();
+                let hash = crate::protocol::flow_hash(&pkt);
+                let pick = |p: &[u8]| {
+                    writers.for_packet(meta.source, || crate::protocol::flow_hash_parsed(p, &meta))
+                };
+                let writer = pick(&pkt);
+                let index = (hash % 2) as usize;
+                seen[index] = true;
+                assert!(writer.same_channel(if index == 0 { &first } else { &second }));
+                pkt[off + 20] ^= 0xff;
+                assert!(writer.same_channel(pick(&pkt)));
+            }
+            assert!(seen[0] && seen[1]);
+        }
+    }
+
+    #[test]
     fn udp_tun_writers_distribute_primary_leases_without_moving_a_lease() {
         let (first, _) = mpsc::channel(1);
         let (second, _) = mpsc::channel(1);
@@ -9474,11 +9592,17 @@ mod tests {
 
         let first_lease = "10.9.0.2".parse().unwrap();
         let second_lease = "10.9.0.3".parse().unwrap();
-        assert!(writers.for_lease(first_lease).same_channel(&first));
-        assert!(writers.for_lease(second_lease).same_channel(&second));
-        assert!(writers.for_lease(first_lease).same_channel(&first));
         assert!(writers
-            .for_lease("fd00::3".parse().unwrap())
+            .for_packet(first_lease, || unreachable!())
+            .same_channel(&first));
+        assert!(writers
+            .for_packet(second_lease, || unreachable!())
+            .same_channel(&second));
+        assert!(writers
+            .for_packet(first_lease, || unreachable!())
+            .same_channel(&first));
+        assert!(writers
+            .for_packet("fd00::3".parse().unwrap(), || unreachable!())
             .same_channel(&second));
     }
 

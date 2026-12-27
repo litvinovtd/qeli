@@ -21,12 +21,11 @@ pub fn packet_source(pkt: &[u8]) -> Option<std::net::IpAddr> {
         .map(|meta| meta.source)
 }
 
-/// Only static address checks travel with a packet. Keep its bytes private so
-/// pacing cannot invalidate the parse. Live ownership is checked at delivery.
+/// Keep the validated parse together with its immutable packet through pacing.
+/// Live ownership is checked at delivery, before selecting a TUN writer.
 pub(super) struct CheckedPacket {
     packet: super::ServerTunPacket,
-    source: std::net::IpAddr,
-    destination: std::net::IpAddr,
+    meta: crate::protocol::ip::IpPacketMeta,
 }
 
 #[derive(Debug)]
@@ -50,19 +49,15 @@ impl CheckedPacket {
         if !acl.allows_destination(meta.destination) {
             return Err(Rejection::Destination);
         }
-        Ok(Self {
-            packet,
-            source: meta.source,
-            destination: meta.destination,
-        })
+        Ok(Self { packet, meta })
     }
 
     pub(super) fn len(&self) -> usize {
         self.packet.len()
     }
 
-    pub(super) fn into_parts(self) -> (super::ServerTunPacket, std::net::IpAddr, std::net::IpAddr) {
-        (self.packet, self.source, self.destination)
+    pub(super) fn into_parts(self) -> (super::ServerTunPacket, crate::protocol::ip::IpPacketMeta) {
+        (self.packet, self.meta)
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -338,10 +333,14 @@ mod tests {
         ] {
             let accepted =
                 CheckedPacket::check(Fragment(bytes.clone()), Some(&guard), &filter).unwrap();
-            let (original, src, dst) = accepted.into_parts();
+            let (original, meta) = accepted.into_parts();
             assert_eq!(&*original, bytes.as_slice());
-            assert_eq!(src, source);
-            assert_eq!(dst.to_string(), destination);
+            assert_eq!(meta.source, source);
+            assert_eq!(meta.destination.to_string(), destination);
+            assert_eq!(
+                meta,
+                crate::protocol::ip::parse_ip_packet(&original).unwrap()
+            );
         }
         packet[16] = 8;
         assert!(matches!(
