@@ -239,6 +239,7 @@ static_ip = 10.5.0.77
 static_ipv6 = fd42:5::77
 enabled = false
 peer_direct_disabled = true
+access_schedule = {"mode":"allow","utc_offset_minutes":180,"windows":[{"days":[1,2,3,4,5],"start_minute":540,"end_minute":1080}],"disconnect_active":false}
 allowed_networks = 10.0.0.0/8,172.16.0.0/12
 group = staff
 max_sessions = 3
