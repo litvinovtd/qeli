@@ -22,7 +22,12 @@ for m in re.finditer(r"pub struct (\w+)\s*\{(.*?)^\}",src,re.M|re.S):
   structs[m[1]][f[2]]={"type":f[3].replace("crate::config::",""),"default_fn":(re.findall(r'default\s*=\s*"([^"]+)"',f[1]) or [None])[0]}
 fns={m[1]:m[2].strip() for m in re.finditer(r"fn (default_\w+)\([^)]*\)\s*->[^\{]+\{(.*?)^\}",src,re.M|re.S)}
 constants={m[1]:m[2].strip() for m in re.finditer(r"const (\w+):[^=]+=(.*?);",src,re.S)}
-udp=(ROOT/"qeli/src/transport_core/udp_buffer.rs").read_text();constants.update({m[1]:m[2].strip() for m in re.finditer(r"const (AUTO_INITIAL_RECV_BYTES):[^=]+=(.*?);",udp,re.S)})
+udp = (ROOT / "qeli/src/transport_core/udp_buffer.rs").read_text(encoding="utf-8")
+for match in re.finditer(
+    r"^\s*(?:pub\(crate\)\s+)?const ((?:SERVER|AUTO)_INITIAL_RECV_BYTES):\s*u32\s*=\s*([^;]+);",
+    udp, re.M,
+):
+    constants[match[1]] = match[2].strip()
 def number(body):
     tree = ast.parse(body, mode="eval").body
     operations = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
@@ -141,6 +146,14 @@ def documented_scalar_defaults(text):
 
 
 class ServerDefaultDocumentationTests(unittest.TestCase):
+    def test_udp_server_and_client_have_distinct_initial_requests(self):
+        server = inventory["profile.perf.udp.recv_buffer_size"]
+        self.assertEqual(server["value"], str(2 * 1024 * 1024))
+        client = (ROOT / "qeli/src/config/client.rs").read_text(encoding="utf-8")
+        body = re.search(r"fn default_udp_recv_buffer\(\)\s*->\s*u32\s*\{([^{}]*)\}", client)
+        self.assertIsNotNone(body)
+        self.assertEqual(value(body[1]), str(4 * 1024 * 1024))
+
     def test_all_explicit_scalar_reader_defaults_match_both_references(self):
         self.assertEqual(len(inventory),141,"update reader extractor/coverage when source changes")
         peer = inventory["profile.routing.peer_direct"]

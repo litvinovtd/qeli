@@ -502,8 +502,9 @@ A **client-only** container needs just `/dev/net/tun` + `NET_ADMIN` (no iptables
 no ip_forward). NAT is opt-in (`routing.nat.enabled` in the server config); a
 server without NAT (e.g. behind a host that NATs) doesn't need iptables at all.
 
-**Running a `udp-*` profile in Docker.** In automatic mode Qeli requests a 4 MiB
-receive buffer and may grow it to 16 MiB within its own RAM budget. UDP has no
+**Running a `udp-*` profile in Docker.** In automatic mode Qeli starts with a
+2 MiB receive request per server socket and 4 MiB per client socket. The RAM
+budget can limit both the initial request and growth up to 16 MiB. UDP has no
 kernel receive autotuning; Qeli supplies its own bounded controller. Check host
 `net.core.rmem_max`: raising `rmem_default` alone does not permit larger explicit
 requests. The one-shot Linux installer requests a 16 MiB maximum; for a manually
@@ -517,7 +518,7 @@ net.core.rmem_max=16777216
 Apply that file with `sudo sysctl -p /etc/sysctl.d/99-qeli-perf.conf` (use your actual
 file path), then recreate affected sockets, for example with `docker restart qeli-server`.
 Check Qeli logs and `docker exec qeli-server ss -ulnm`; Linux normally reports twice
-the requested `SO_RCVBUF` in `rb`: about `rb8388608` for a 4 MiB request, up to
+the requested `SO_RCVBUF` in `rb`: `rb4194304` for 2 MiB, `rb8388608` for 4 MiB, up to
 `rb33554432` for 16 MiB, subject to kernel limits. Monitor overflow counters as well;
 larger buffers do not eliminate sustained overload or TUN drops.
 

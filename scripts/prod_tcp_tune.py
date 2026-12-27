@@ -27,8 +27,8 @@ net.ipv4.tcp_wmem=4096 65536 16777216
 net.ipv4.tcp_moderate_rcvbuf=1
 # Leave the system-wide tcp_mem page budget unchanged.
 net.ipv4.tcp_mtu_probing=1
-# UDP has no kernel receive autotuning. In automatic mode qeli requests 4 MiB
-# per listener and may grow within its RAM budget and rmem_max. System defaults
+# UDP has no kernel receive autotuning. In automatic mode the server requests 2 MiB
+# per socket, subject to its RAM budget and rmem_max. System defaults
 # also affect older builds and other sockets. Buffer overflows may cause inner
 # TCP retransmissions; qeli logs the effective SO_RCVBUF and kernel clamping.
 # NOTE: qeli must be restarted after changing these — SO_RCVBUF is set at socket creation.
@@ -75,7 +75,7 @@ print("[cc]", r("sysctl -n net.ipv4.tcp_congestion_control"),
       "| [rmem_max]", r("sysctl -n net.core.rmem_max"),
       "| [rmem_default]", r("sysctl -n net.core.rmem_default"),
       "| [mtu_probing]", r("sysctl -n net.ipv4.tcp_mtu_probing"))
-# qeli explicitly requests 4 MiB and may auto-grow to 8/16 MiB; `rmem_max` is the ceiling
+# The server starts at up to 2 MiB and may grow to 4/8/16 MiB; `rmem_max` is the ceiling
 # and `rb=` in `ss -ulnm` is the proof of what the kernel actually granted.
 print("[udp socket rb]", r("ss -ulnm 2>/dev/null | grep -A1 -E ':(8448|8449|8450)' | grep -o 'rb[0-9]*' | sort -u | tr '\\n' ' '"))
 print("[reality-tls tun.mtu]", r(f"awk '/\\[profile:reality-tls\\]/{{f=1}} /^\\[profile:/&&!/reality-tls/{{f=0}} f&&/tun.mtu/' {CONF}"))

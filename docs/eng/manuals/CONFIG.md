@@ -1138,10 +1138,9 @@ net.ipv4.tcp_rmem=4096 131072 16777216
 net.ipv4.tcp_wmem=4096 65536 16777216
 net.ipv4.tcp_moderate_rcvbuf=1
 net.ipv4.tcp_mtu_probing=1
-# UDP has no OS receive autotuning. In automatic mode qeli requests 4 MiB
-# and may grow to 16 MiB, so rmem_max must
-# allow the whole auto range; these defaults also protect older builds and other UDP
-# sockets. qeli exposes the effective size and overflow counters in logs/stats.
+# In auto mode the server requests 2 MiB for receive, the client 4 MiB.
+# Growth to 16 MiB requires both a sufficient rmem_max and a memory budget.
+# The system defaults below are distinct from Qeli's explicit requests.
 net.core.rmem_default=4194304
 net.core.wmem_default=4194304
 net.core.netdev_max_backlog=4000
@@ -1157,8 +1156,8 @@ ss -ulnm | grep -A1 ':8449' | grep -o 'rb[0-9]*'                      # Linux us
 A UDP buffer can overflow during scheduling stalls or consumer overload. Datagram
 loss can trigger inner TCP retransmissions; larger buffers cannot fix sustained
 overload. Check `netstat -su`, the `d<N>` field in `ss -ulnm` and Qeli metrics.
-Linux usually reports twice the requested `SO_RCVBUF` in `rb`: a 4 MiB request
-typically gives `rb8388608`, and 16 MiB gives `rb33554432`, unless the kernel clamps
+Linux usually reports twice the requested `SO_RCVBUF` in `rb`: 2 MiB typically
+gives `rb4194304`, 4 MiB gives `rb8388608`, and 16 MiB gives `rb33554432`, unless the kernel clamps
 the request. Compare with Qeli logs rather than `rmem_default`. Current Qeli
 requests its UDP buffer explicitly; `rmem_default=4 MiB` is not a prerequisite
 for its autotuning. `rmem_max`, its RAM budget and manual keys matter instead.
@@ -4137,7 +4136,7 @@ server-pushed: [Linux client queue](#client-tun-tx-queue).
 | `perf.tcp.nodelay` | `true` | `TCP_NODELAY` (disable Nagle) |
 | `perf.tcp.keepalive_secs` | `60` | TCP keepalive |
 | `perf.tcp.send_buffer_size` / `recv_buffer_size` | `0` | `SO_SNDBUF`/`SO_RCVBUF`; explicit `0` preserves OS autotuning |
-| `perf.udp.recv_buffer_size` | auto: `4194304` → 8/16 MiB | With the key absent, each UDP worker starts at 4 MiB and bounded auto-grow requests 8/16 MiB on local overflow, 75% receive queue occupancy on Linux/Android when observable, or measured rate/stall pressure; it never shrinks. An explicit value disables auto, `0` leaves the OS alone, maximum 64 MiB per socket. Granted bytes and counters are logged/exposed; OS limits remain best-effort |
+| `perf.udp.recv_buffer_size` | auto: `2097152` → 4/8/16 MiB | With the key absent, the server requests 2 MiB per UDP socket. Growth depends on local drops, queue occupancy and measured demand. The shared memory budget can reduce the start and cap; the OS may grant less. An explicit number fixes the request (up to 64 MiB per socket); `0` preserves the OS value. See [UDP buffer management](UDP-BUFFERS.md). |
 | `perf.udp.send_buffer_size` | `0` | `SO_SNDBUF` on the UDP listener. `0` = leave alone; maximum 64 MiB per socket. A full send buffer applies backpressure rather than losing data, so there is no send-buffer auto-grow |
 | `perf.tun.read_buffer_size` | `65535` | TUN read-buffer size, **per queue**. Must be at least `tun.mtu` (plus 14 bytes of Ethernet header for TAP) and at most 1 MiB; out-of-range values are **rejected at load**. `0` is not "auto" — it makes the read return EOF immediately and stops the data plane |
 | `perf.connection.max_clients` | `128` | total sessions per profile (all users; see "Connection limits") |
