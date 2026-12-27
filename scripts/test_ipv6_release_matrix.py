@@ -103,11 +103,21 @@ class Ipv6ReleaseMatrixContractTest(unittest.TestCase):
         self.assertIn('check "inner IPv4 traffic crosses the tunnel"', case[ready:])
         self.assertIn("ping -4 -c3 -W2 198.18.46.1", case[ready:])
 
-    def test_mtu_pair_mandates_real_wire_capture_for_both_modes(self):
+    def test_mtu_modes_match_evidence_and_mandate_real_wire_capture(self):
         source = matrix.MTU_SCRIPT.read_text(encoding="utf8")
-        for mode in ("pmtu", "mtu"):
-            self.assertIn('QELI_PACKET_AUDIT=1 bash "$CASE_SCRIPT" "$BIN" 4 6 udp quic full ' + mode, source)
+        self.assertEqual(matrix.MTU_MODES, ("pmtu", "pmtu-fixed", "mtu"))
+        prefix = 'QELI_PACKET_AUDIT=1 bash "$CASE_SCRIPT" "$BIN" 4 6 udp quic full '
+        self.assertEqual(
+            [line.removeprefix(prefix) for line in source.splitlines() if line.startswith(prefix)],
+            list(matrix.MTU_MODES),
+        )
         case = matrix.CASE_SCRIPT.read_text(encoding="utf8")
+        self.assertIn("CLIENT_MTU=0", case)
+        self.assertIn("CLIENT_MTU=1400", case)
+        self.assertIn("EXPECTED_MTU=1280", case)
+        self.assertIn('if [ "$FLAVOR" = pmtu-fixed ]; then EXPECTED_MTU=1400', case)
+        self.assertIn("ping -6 -M do -s $((EXPECTED_MTU - 48))", case)
+        self.assertIn("DATA_FRAG_V1=true", case)
         for direction in ("UPLINK", "DOWNLINK"):
             self.assertIn("audit_outer_udp_capture.py' --validate-budget '$" + direction + "_BUDGET'", case)
         self.assertNotIn("-lt 1252", case)

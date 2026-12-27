@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove active PMTU/DATA_FRAG and explicit IPv6-minimum MTU/PTB as distinct runtime modes.
+# Test automatic PMTU, fixed MTU with DATA_FRAG, and IPv6-minimum MTU with PTB.
 set -eu
 set -o pipefail
 export LC_ALL=C
@@ -14,12 +14,15 @@ if [ ! -x "$BIN" ]; then
 fi
 BIN=$(readlink -f "$BIN")
 
-echo "=== auto PMTU and DATA_FRAG on outer MTU 1280 ==="
-# Observe the actual carrier in both modes as well as checking reported budgets:
+echo "=== auto PMTU and IPv6 floor on outer MTU 1280 ==="
+# Observe the actual carrier in all modes as well as checking reported budgets:
 # both directions must fit 1280 IP bytes, without any outer IPv4 fragmentation.
 QELI_PACKET_AUDIT=1 bash "$CASE_SCRIPT" "$BIN" 4 6 udp quic full pmtu
+
+echo "=== explicit inner MTU 1400 and DATA_FRAG on outer MTU 1280 ==="
+QELI_PACKET_AUDIT=1 bash "$CASE_SCRIPT" "$BIN" 4 6 udp quic full pmtu-fixed
 
 echo "=== explicit inner MTU 1280 and ICMPv6 PTB ==="
 QELI_PACKET_AUDIT=1 bash "$CASE_SCRIPT" "$BIN" 4 6 udp quic full mtu
 
-echo "=== RESULT MTU 1280/PMTU/PTB: both runtime modes passed ==="
+echo "=== RESULT MTU 1280/PMTU/PTB: all three runtime modes passed ==="
