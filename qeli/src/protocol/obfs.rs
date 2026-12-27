@@ -558,10 +558,7 @@ pub mod ws {
 
 /// Encode one RFC-6455 binary frame header for a payload of length `len`.
 /// `mask`: `Some(4-byte key)` for client→server (MASK=1), `None` for server→client.
-/// Returns the header bytes (frame = header ++ payload, where a masked payload is
-/// XORed with the mask by the caller).
-fn ws_frame_header(len: usize, mask: Option<[u8; 4]>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(14);
+fn ws_append_header(out: &mut Vec<u8>, len: usize, mask: Option<[u8; 4]>) {
     out.push(0x82); // FIN=1, opcode=0x2 (binary)
     let mask_bit: u8 = if mask.is_some() { 0x80 } else { 0x00 };
     if len <= 125 {
@@ -576,12 +573,39 @@ fn ws_frame_header(len: usize, mask: Option<[u8; 4]>) -> Vec<u8> {
     if let Some(m) = mask {
         out.extend_from_slice(&m);
     }
+}
+
+#[cfg(test)]
+fn ws_frame_header(len: usize, mask: Option<[u8; 4]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(14);
+    ws_append_header(&mut out, len, mask);
     out
 }
 
-/// Wrap already-ciphered bytes into one or more WS binary frames, chunking the
-/// payload into `<= WS_FRAME_MAX` slices. When `masked`, each frame gets a fresh
-/// random 4-byte mask and the payload is `cipherbyte[i] ^ mask[i % 4]`.
+/// The mask starts at byte zero of each frame, independent of the frame's
+/// offset in the I/O buffer. Native-endian words work on unaligned slices.
+fn ws_apply_mask(payload: &mut [u8], mask: [u8; 4]) {
+    let key = u32::from_ne_bytes(mask);
+    let (words, tail) = payload.as_chunks_mut::<4>();
+    for word in words {
+        *word = (u32::from_ne_bytes(*word) ^ key).to_ne_bytes();
+    }
+    for (byte, key) in tail.iter_mut().zip(mask) {
+        *byte ^= key;
+    }
+}
+
+/// Append one complete binary frame, leaving the payload ready for the
+/// caller to transform in place. Previously queued controls stay untouched.
+fn ws_append_frame<'a>(out: &'a mut Vec<u8>, data: &[u8], mask: Option<[u8; 4]>) -> &'a mut [u8] {
+    debug_assert!(data.len() <= WS_FRAME_MAX);
+    out.reserve(14 + data.len());
+    ws_append_header(out, data.len(), mask);
+    let start = out.len();
+    out.extend_from_slice(data);
+    &mut out[start..]
+}
+
 /// Control frames owed to the peer, shared between the read half (which detects the
 /// Ping/Close) and the write half (which is the only side able to send). See
 /// `WsReframer::control_out`. (Audit 2026-07-27, E3.)
@@ -631,23 +655,14 @@ fn ws_encode_control(op: u8, payload: &[u8], masked: bool) -> Vec<u8> {
     out
 }
 
+/// Wrap already-ciphered bytes, choosing a fresh mask per client frame.
 fn ws_encode_frames(cipher_bytes: &[u8], masked: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(cipher_bytes.len() + 14);
-    if cipher_bytes.is_empty() {
-        return out;
-    }
-    let mut rng = rand::rng();
     for chunk in cipher_bytes.chunks(WS_FRAME_MAX) {
-        if masked {
-            let mut mask = [0u8; 4];
-            rng.fill_bytes(&mut mask);
-            out.extend_from_slice(&ws_frame_header(chunk.len(), Some(mask)));
-            for (i, &b) in chunk.iter().enumerate() {
-                out.push(b ^ mask[i % 4]);
-            }
-        } else {
-            out.extend_from_slice(&ws_frame_header(chunk.len(), None));
-            out.extend_from_slice(chunk);
+        let mask = masked.then(|| rand::random::<u32>().to_ne_bytes());
+        let payload = ws_append_frame(&mut out, chunk, mask);
+        if let Some(key) = mask {
+            ws_apply_mask(payload, key);
         }
     }
     out
@@ -821,9 +836,11 @@ impl WsReframer {
             _ => false,
         };
         if deliver {
-            for (i, &b) in self.buf[off..off + payload_len].iter().enumerate() {
-                let plain = if masked { b ^ mask[i % 4] } else { b };
-                self.pending.push(plain);
+            let start = self.pending.len();
+            self.pending
+                .extend_from_slice(&self.buf[off..off + payload_len]);
+            if masked {
+                ws_apply_mask(&mut self.pending[start..], mask);
             }
         } else if opcode == 0x9 || opcode == 0x8 {
             // Ping -> Pong (echo the payload), Close -> Close (echo the status code).
@@ -2311,16 +2328,16 @@ fn ws_read<R: AsyncRead + Unpin>(
         ws.reframer.drain_frames()?;
         if ws.reframer.available() > 0 && buf.remaining() > 0 {
             let want = ws.reframer.available().min(buf.remaining());
-            let mut tmp = vec![0u8; want];
-            let n = ws.reframer.read_pending(&mut tmp);
+            let dst = buf.initialize_unfilled_to(want);
+            let n = ws.reframer.read_pending(dst);
             // Guard keystream exhaustion (256 GiB one direction) — return a clean io::Error
             // (→ tunnel reconnects with a fresh nonce) instead of the panic apply_keystream
             // raises at the block-counter limit, which under panic=abort would take down the
             // whole server. Mirrors the raw write_xor path.
             cipher
-                .try_apply_keystream(&mut tmp[..n])
+                .try_apply_keystream(&mut dst[..n])
                 .map_err(seek_err)?;
-            buf.put_slice(&tmp[..n]);
+            buf.advance(n);
             return Poll::Ready(Ok(()));
         }
         {
@@ -2359,8 +2376,7 @@ fn ws_read<R: AsyncRead + Unpin>(
             // Clean EOF at a frame boundary.
             return Poll::Ready(Ok(()));
         }
-        let bytes = rb.filled().to_vec();
-        ws.reframer.feed(&bytes);
+        ws.reframer.feed(rb.filled());
     }
 }
 
@@ -2479,14 +2495,18 @@ fn ws_write<W: AsyncWrite + Unpin>(
         return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
     }
     let accepted = buf.len().min(WS_FRAME_MAX);
-    let mut cipher_bytes = buf[..accepted].to_vec();
-    if let Err(e) = cipher.try_apply_keystream(&mut cipher_bytes) {
+    let frame_start = ws.out_buf.len();
+    let mask = ws.masked.then(|| rand::random::<u32>().to_ne_bytes());
+    let payload = ws_append_frame(&mut ws.out_buf, &buf[..accepted], mask);
+    if let Err(e) = cipher.try_apply_keystream(payload) {
+        ws.out_buf.truncate(frame_start);
         let e = seek_err(e);
         ws_failed(ws, &e);
         return Poll::Ready(Err(e));
     }
-    ws.out_buf
-        .extend_from_slice(&ws_encode_frames(&cipher_bytes, ws.masked));
+    if let Some(key) = mask {
+        ws_apply_mask(payload, key);
+    }
     ws.frame_payload = accepted;
     match ws_drain(inner, ws, cx) {
         Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
@@ -4157,6 +4177,69 @@ mod tests {
     }
 
     // ── F3: WebSocket binary-framing tests ───────────────────────────────────
+
+    #[test]
+    fn ws_mask_matches_scalar_at_unaligned_offsets_and_frame_boundaries() {
+        let mask = [0x12, 0x34, 0x56, 0x78];
+        for len in (0..=17).chain([125, 126, 127, 128, WS_FRAME_MAX - 1, WS_FRAME_MAX]) {
+            let input: Vec<_> = (0..len).map(|i| i as u8).collect();
+            for offset in 0..4 {
+                let mut out = vec![0x5a; offset];
+                let payload = ws_append_frame(&mut out, &input, Some(mask));
+                ws_apply_mask(payload, mask);
+                let mut expected = vec![0x5a; offset];
+                expected.extend_from_slice(&ws_frame_header(len, Some(mask)));
+                expected.extend(input.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+                assert_eq!(out, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn ws_coalesced_frames_restart_mask_after_partially_consumed_payload() {
+        let mut r = WsReframer::with_expected_mask(true);
+        let mut wire = Vec::new();
+        for (data, mask) in [(b"abc".as_slice(), [1, 2, 3, 4]), (b"defghi", [9, 8, 7, 6])] {
+            wire.extend_from_slice(&ws_frame_header(data.len(), Some(mask)));
+            wire.extend(data.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        }
+        r.feed(&wire[..10]);
+        r.drain_frames().unwrap();
+        let mut got = [0; 9];
+        assert_eq!(r.read_pending(&mut got[..1]), 1);
+        r.feed(&wire[10..]);
+        r.drain_frames().unwrap();
+        assert_eq!(r.read_pending(&mut got[1..]), 8);
+        assert_eq!(&got, b"abcdefghi");
+    }
+
+    #[test]
+    fn ws_read_keeps_filled_prefix_and_continues_into_next_buffer() {
+        let mut s = q12_stream(usize::MAX);
+        s.ws.as_mut().unwrap().write.masked = true;
+        let waker = q12_context();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(
+            Pin::new(&mut s).poll_write(&mut cx, b"abcdef"),
+            Poll::Ready(Ok(6))
+        ));
+        s.ws.as_mut().unwrap().read.reframer.feed(&s.inner.wire);
+        let mut first = [0; 5];
+        let mut rb = ReadBuf::new(&mut first);
+        rb.put_slice(b"xx");
+        assert!(matches!(
+            Pin::new(&mut s).poll_read(&mut cx, &mut rb),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(rb.filled(), b"xxabc");
+        let mut second = [0; 7];
+        let mut rb = ReadBuf::new(&mut second);
+        assert!(matches!(
+            Pin::new(&mut s).poll_read(&mut cx, &mut rb),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(rb.filled(), b"def");
+    }
 
     /// MANDATORY cross-language vector (F3 masking layer): post-cipher bytes
     /// `[0x01,0x02,0x03]` with mask `[0xAA,0xBB,0xCC,0xDD]` MUST emit exactly
