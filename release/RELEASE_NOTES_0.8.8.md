@@ -10,6 +10,21 @@
 
 ### Транспорт и восстановление
 
+- Сервер распределяет трафик TCP-туннеля по очередям TUN с привязкой к
+  внутреннему потоку. При подключении и восстановлении каналов multipath
+  эта привязка сохраняется. На Linux клиент TCP MUX при нехватке буферов
+  повторяет запрос по порядку, ожидая не более 2 мс на остаток записи.
+  Результат виден в `stats.tcp_downlink_pool`.
+- Клиенты повторно используют буферы TUN. Сервер передаёт целые пакеты
+  Recordizer в TUN без лишних копий. Сокращено копирование WebSocket-кадров в OBFS.
+- В UDP PACKET_MUX с фрагментацией и `opportunistic` клиент учитывает всплески
+  крупных пакетов между пачками. В панели «Адаптивная вероятность» сохраняет
+  ручное значение при переключении в редакторе. В INI для авто уберите
+  `obf.recordizer.record.full_probability`: явное `0.72` тоже фиксирует вероятность.
+- Автонастройка приёма UDP начинает с запроса 2 МиБ на сервере и 4 МиБ на
+  клиенте. Рост учитывает задержку относительно срока таймера, на сервере
+  также заполнение очереди и локальные потери. Фактический размер зависит от ОС.
+
 - Клиентский UDP Recordizer поддерживает прогресс и истечение частичных сборок.
   Целый одиночный MUX-пакет передаётся в том же буфере; фрагменты и несколько
   кадров используют общий проверяющий декодер. `QELI_UDP_RX_INPLACE=0` — переменная
@@ -79,9 +94,18 @@
 - В **Пользователи → редактирование → Ограничения** добавлены недельные окна
   входа и временная блокировка. На сервере это один JSON-параметр `access_schedule`
   секции `[user:имя]`: `mode`, `utc_offset_minutes`, `windows`, необязательные
-  `blocked_until` и `disconnect_active`. Проверяется для TCP и UDP по часам
+  `blocked_until` (начало доступа включительно), `allowed_until` (конец
+  исключительно), пара `pause_from`/`pause_until` для разовой паузы и
+  `disconnect_active`. Даты задаются в Unix-секундах UTC, до проверки недельных
+  окон. Правила применяются к TCP и UDP по часам
   сервера. По умолчанию активные сессии не отключаются по расписанию; это
   отдельный флаг. Политика входа не зависит от часового пояса отчётов.
+- **Завершить сессии** отключает все устройства пользователя в выбранном
+  профиле. Панель по умолчанию разрешает повторное подключение. Во втором
+  режиме совместимый клиент ждёт ручного запуска. В API для разрешения
+  повторов передайте `reconnect_allowed: true` в `POST /api/v1/clients/{username}/kick`;
+  без поля сохраняется прежний запрет повторов. Чтобы запретить сам вход,
+  отдельно отключите учётную запись.
 - Для токена администратора доступны пять методов чтения:
   `GET /api/v1/statistics/users`, `GET /api/v1/statistics/users/export`,
   `GET /api/v1/statistics/profiles`, `GET /api/v1/statistics/profiles/export` и
@@ -123,8 +147,12 @@
   поддерживает до 730 дней; неполная запись сессий и перерывы показываются явно.
 - Размер базы по умолчанию 256 МиБ (`QELI_STATISTICS_MAX_MIB`: 16–4096).
   Учтены запас диска 64 МиБ, WAL 32 МиБ и постепенное освобождение страниц.
-  Базу резервируют отдельно согласованным снимком SQLite, не обычным архивом
-  конфигурации. Подробнее: [руководство панели](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/ru/manuals/PANEL.md).
+- В **Настройки → Резервные копии** можно добавить согласованный снимок
+  SQLite к архиву и независимо выбрать его восстановление. По умолчанию
+  обе опции выключены. Панель проверяет архив до подтверждения. При импорте
+  статистика **заменяется**, а не объединяется; настройки записи и квоты
+  сохраняются. Для больших баз доступна [отдельная копия](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/ru/manuals/PANEL.md).
+  История конфигурации и предпросмотр отката находятся на вкладке «Восстановление».
 - Перечитывание пользователей и групп выполняется вне рабочих потоков с
   ограничением файла пользователей 16 МиБ. Журнал DHCP пишется вне блокировки
   пула с откатом при ошибке; улучшены индексы сессий/префиксов, владение
@@ -138,6 +166,15 @@
   `inter_profile_allow` показано в комментарии. Существующие INI не меняются.
 
 ### Клиенты и зависимости
+
+- Windows и macOS сохраняют ID и параметры транспорта при редактировании,
+  избегают неоднозначного выбора профиля службы. Windows CLI проверяет
+  конфигурацию до обращения к службе. На OpenWrt проверка выполняется
+  до изменения firewall и замены действующего INI.
+- На Android и iOS исправлены выбор активного профиля при восстановлении
+  копии и диагностика подключения. Пустой список приложений в режиме
+  `include`/`exclude` на Android отклоняется. iOS сохраняет параметры
+  фильтра при правках и предупреждает, что он не применяется.
 
 - Android JNI переведён на новый интерфейс библиотеки; совместимость REALTLS
   и схема подписей Direct Peer сохранены. Тест импорта проверяет настоящий
@@ -176,6 +213,20 @@ Mesh-документ — план, не готовая новая функци�
 history is new; live traffic accounting and quotas remain independent of it.
 
 ### Transport and recovery
+
+- The server distributes TCP tunnel traffic across TUN queues by inner flow.
+  Affinity survives multipath joins and recovery. If buffers run out on Linux,
+  the TCP MUX client retries in order, waiting up to 2 ms for the remainder
+  of the record. Inspect `stats.tcp_downlink_pool` for the outcome.
+- Clients reuse TUN buffers. The server hands whole Recordizer packets to TUN
+  without redundant copies. OBFS WebSocket processing also needs fewer copies.
+- With fragmentation and `opportunistic` UDP PACKET_MUX, clients account for
+  bursts of large packets across batches. Toggling adaptive probability in
+  the panel retains the manual draft. Omit `obf.recordizer.record.full_probability`
+  in INI to select automatic mode: even an explicit `0.72` fixes the probability.
+- Automatic UDP receive buffering starts by requesting 2 MiB on servers and
+  4 MiB on clients. Growth considers lateness relative to the scheduled tick
+  and, on servers, queue occupancy and local drops. Actual sizes depend on the OS.
 
 - Client UDP Recordizer retains progress and expiry of partial assemblies.
   One whole MUX packet reuses its receive buffer; fragments and multiple frames
@@ -242,10 +293,18 @@ history is new; live traffic accounting and quotas remain independent of it.
   and preserves the pinned export window.
 - **Users → edit → Restrictions** adds weekly login windows and a temporary block.
   The server stores one JSON `access_schedule` value in `[user:name]`: `mode`,
-  `utc_offset_minutes`, `windows`, optional `blocked_until` and `disconnect_active`.
+  `utc_offset_minutes`, `windows`, optional `blocked_until` (inclusive start),
+  `allowed_until` (exclusive end), the optional `pause_from`/`pause_until` pair
+  for a one-time pause, and `disconnect_active`. Dates are UTC Unix seconds
+  and are checked before weekly windows.
   TCP and UDP enforce server time. Existing sessions are not disconnected by the
   schedule by default; that is a separate flag. Login policy is independent of
   the statistics-report time zone.
+- **End sessions** disconnects all devices for the user in the selected profile.
+  The panel allows retries by default. The other mode makes compatible clients
+  wait for a manual restart. For `POST /api/v1/clients/{username}/kick`, explicitly
+  pass `reconnect_allowed: true` to allow retries; omitting it retains the previous
+  no-retry behavior. Disable the account separately to block login.
 - Administrator tokens can use five read-only endpoints:
   `GET /api/v1/statistics/users`, `GET /api/v1/statistics/users/export`,
   `GET /api/v1/statistics/profiles`, `GET /api/v1/statistics/profiles/export` and
@@ -286,9 +345,13 @@ history is new; live traffic accounting and quotas remain independent of it.
   Hover, touch and arrow keys inspect timestamped samples. User history supports
   up to 730 days and explicitly reports incomplete session recording and interruptions.
 - The database defaults to 256 MiB (`QELI_STATISTICS_MAX_MIB`: 16–4096), with a
-  64 MiB free-disk reserve, 32 MiB WAL guard and gradual page reclamation. Back up
-  SQLite separately using a consistent snapshot, not an ordinary configuration
-  archive. See the [panel manual](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/eng/manuals/PANEL.md).
+  64 MiB free-disk reserve, 32 MiB WAL guard and gradual page reclamation.
+- **Settings → Backups** can include a consistent SQLite snapshot. Restoring it
+  is a separate choice. Both options default to off. The panel inspects the archive
+  before confirmation. Import **replaces** history rather than merging it and
+  preserves recording settings and quotas. For large databases, use a
+  [separate backup](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/eng/manuals/PANEL.md).
+  Configuration history and rollback previews are on the Recovery tab.
 - Users/group reload runs off worker threads with a 16 MiB users-file limit.
   DHCP journals are written outside the pool lock with rollback on failure;
   session/prefix indexes, candidate socket ownership and bounded IPC snapshots are improved.
@@ -301,6 +364,14 @@ history is new; live traffic accounting and quotas remain independent of it.
   commented `inter_profile_allow` exception. Existing INI files are unchanged.
 
 ### Clients and dependencies
+
+- Windows and macOS retain profile IDs and transport options during edits and
+  avoid ambiguous service profile selection. Windows CLI validates configuration
+  before contacting the service. OpenWrt validates the generated INI before
+  changing the firewall or replacing the working configuration.
+- Android and iOS fix active profile selection on backup restore and connection
+  diagnostics. Android rejects empty `include`/`exclude` app lists. iOS retains
+  app filter settings during edits and warns that the filter is not applied.
 
 - Migrated Android JNI to the library's new API while preserving REALTLS
   interoperability and the Direct Peer signature scheme. The import test

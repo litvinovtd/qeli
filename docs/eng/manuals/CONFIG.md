@@ -550,7 +550,8 @@ obf.recordizer.batch.max_queue_bytes = 262144
 obf.recordizer.record.max_payload_bytes = 0
 obf.recordizer.record.small_min_ratio = 0.25
 obf.recordizer.record.small_max_ratio = 0.875
-obf.recordizer.record.full_probability = 0.72
+# Uncomment the next line to set a fixed probability:
+# obf.recordizer.record.full_probability = 0.72
 obf.recordizer.fragment.enabled = true
 obf.recordizer.fragment.reassembly_timeout_ms = 3000
 obf.recordizer.fragment.max_inflight_packets = 64
@@ -1974,9 +1975,21 @@ identifying the start. `utc_offset_minutes` ranges from −720 to +840 in 15-min
 steps; it is independent of the statistics-report time zone and does not switch
 automatically for daylight saving time. At most 32 windows are allowed;
 `start_minute` is 0–1439, `end_minute` is 0–1440, and the two must differ.
-Optional `blocked_until` is UTC Unix seconds: login is denied before that instant
-regardless of the windows. A temporary-only block may use `mode = deny` and
-`windows = []`; any weekly rules remain after the temporary block expires.
+
+Date restrictions apply **before** weekly windows. Use UTC Unix seconds
+(`1…253402300799`); `utc_offset_minutes` does not shift these timestamps.
+Login may start at `blocked_until` (inclusive) and must precede `allowed_until`
+(exclusive). Either bound may be omitted; if both are present the start must
+precede the end. A one-time pause denies login from `pause_from` inclusive to
+`pause_until` exclusive. Supply both pause bounds in increasing order or neither.
+For dates alone, use `mode = deny`, `windows = []` and at least one date restriction.
+For example, allow access from 1 January until 1 February 2030, except on
+15 January (all boundaries at 00:00 UTC):
+
+```ini
+access_schedule = {"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":1893456000,"allowed_until":1896134400,"pause_from":1894665600,"pause_until":1894752000}
+```
+
 `disconnect_active` defaults to `false`: existing sessions are not ended by the
 schedule. With `true`, periodic server enforcement terminates denied sessions.
 The server supplies the time, not the client; an invalid policy cannot open access.
@@ -3798,7 +3811,7 @@ boundaries, and can split one IP packet across several inner records.
 | `obf.recordizer.batch.max_queue_bytes` | `262144` | hard per-direction queue-memory limit (`64..=4194304`) |
 | `obf.recordizer.record.max_payload_bytes` | `0` | `0` selects the safe carrier/path payload automatically; otherwise `64..=tun MTU ceiling` |
 | `obf.recordizer.record.small_min_ratio` / `small_max_ratio` | `0.25` / `0.875` | randomized partial target range relative to the safe maximum (`0 < min ≤ max ≤ 1`) |
-| `obf.recordizer.record.full_probability` | `0.72` | probability of choosing the full safe target instead of a random partial target (`0..=1`) |
+| `obf.recordizer.record.full_probability` | omitted, base `0.72` | Probability of choosing the full safe target (`0..=1`). With UDP PACKET_MUX, `opportunistic` batching and fragmentation enabled, omitting the key allows adaptation under load. Any explicit value, even `0.72`, fixes the probability. Remove the key or enable adaptive probability in the panel to restore automatic sizing. |
 | `obf.recordizer.fragment.enabled` | `true` | allow one IP packet to cross inner record boundaries |
 | `obf.recordizer.fragment.reassembly_timeout_ms` | `3000` | incomplete-reassembly timeout |
 | `obf.recordizer.fragment.max_inflight_packets` | `64` | maximum packets being reassembled per direction |

@@ -10,6 +10,25 @@
 
 #### Ядро, сетевой тракт и восстановление
 
+- **TCP и очереди TUN:** сервер выбирает очередь по внутреннему потоку, а не
+  по одному внешнему соединению. При multipath распределение не меняется с
+  каждым JOIN или восстановлением потока. Прямая пересылка минует TUN.
+- **TCP MUX на Linux:** если в пуле нет свободного буфера, клиент возвращает
+  входной буфер и повторяет запрос, сохраняя порядок пакетов. Общий срок ожидания
+  на остаток записи — 2 мс. В `stats.tcp_downlink_pool` видны нехватки, успешные
+  повторы и таймауты; в `pool_exhausted` остаются только реальные потери из-за пула.
+- **Recordizer и OBFS:** клиент повторно использует буферы TUN, а сервер передаёт
+  целые пакеты из Recordizer в TUN без лишних копий. В общей реализации OBFS
+  сокращены копирование и повторный разбор WebSocket-кадров.
+- **Адаптивный UDP:** при `opportunistic` и включённой фрагментации клиенты
+  учитывают всплески крупных пакетов даже в нескольких коротких пачках.
+  Подсказка влияет на следующие записи и не задерживает отправку. Явное
+  `obf.recordizer.record.full_probability`, даже `0.72`, отключает адаптацию.
+- **Приём UDP:** начальный запрос auto — 2 МиБ на сервере и 4 МиБ на клиенте.
+  Контроллер считает опоздание от планового времени таймера. На сервере
+  учитываются заполнение очереди и локальные потери, чтобы не увеличивать
+  буфер при устойчивой очереди без необходимости. Подробнее: [UDP-буферы](docs/ru/manuals/UDP-BUFFERS.md).
+
 - **Шаблоны UDP:** MTU 1380 в поставляемом мультипрофильном примере и новых
   UDP-профилях «Быстрого старта», чтобы оставить запас для инкапсуляции.
   Эта правка шаблонов не переписывает существующие профили и не меняет TCP или
@@ -344,6 +363,16 @@
 
 #### Платформенные клиенты, совместимость и измерения
 
+- **Windows и macOS:** редактор сохраняет ID и параметры транспорта профиля,
+  даже если для комбинации нет отдельного пресета. Для службы неоднозначное
+  имя не подменяет профиль. Windows CLI проверяет INI до обращения к службе.
+- **Android и iOS:** исправлен выбор активного профиля после импорта, в том числе
+  при повторяющихся ID. Диагностика не передаёт пароль в пробном INI. Android
+  отклоняет пустые списки приложений в `include`/`exclude`; iOS сохраняет
+  такие настройки, но предупреждает, что фильтр приложений не применяется.
+- **OpenWrt:** запускаемый клиент проверяет сформированный INI до изменения
+  firewall и замены рабочей конфигурации.
+
 - **Android:** после 30 секунд с выключенным экраном клиент проверяет VPN-шлюз
   через текущий туннель, даже если сеть не изменилась. Два таймаута от ранее
   отвечавшего шлюза запускают штатное восстановление. Живой туннель и kill switch
@@ -366,8 +395,27 @@
 
 #### Core, network data path and recovery
 
+- **TCP and TUN queues:** the server picks a queue by inner flow rather than
+  outer connection. Multipath affinity remains stable across JOIN and recovery.
+  Direct forwarding still bypasses TUN.
+- **Linux TCP MUX:** when a pool slot is unavailable, the client releases its
+  input buffer and retries in packet order, with a shared 2 ms wait budget for
+  the rest of the record. `stats.tcp_downlink_pool` exposes misses, recoveries
+  and timeouts. Only actual slot shortages that cause drops count as `pool_exhausted`.
+- **Recordizer and OBFS:** clients reuse TUN buffers and servers pass whole
+  Recordizer packets to TUN without redundant copies. Shared OBFS transport
+  reduces copying and repeated parsing of WebSocket frames.
+- **Adaptive UDP:** with `opportunistic` batching and fragmentation enabled,
+  clients detect bursts of large packets even across short batches. The hint
+  affects subsequent records without delaying sends. Explicitly setting
+  `obf.recordizer.record.full_probability`, even to `0.72`, disables adaptation.
+- **UDP receive:** automatic requests start at 2 MiB on servers and 4 MiB on
+  clients. The controller measures lateness from the scheduled tick. Server
+  queue occupancy and local drops inform growth decisions to avoid unnecessary
+  buffering under persistent load. See [UDP buffers](docs/eng/manuals/UDP-BUFFERS.md).
+
 - **UDP templates:** MTU 1380 in the shipped multiprofile example and newly
-  created UDP Quick Start profiles to leave room for encapsulation. TCP, the
+  created UDP Quick Start profiles to leave room for encapsulation.
   This template edit does not rewrite existing profiles or change TCP or the
   core default. Automatic-MTU changes are described separately below.
 - **Automatic UDP MTU:** at startup a PACKET_MUX client considers the whole-packet
@@ -517,6 +565,9 @@
   blocks and optional disconnection of active sessions. The `access_schedule`
   policy applies to TCP and UDP. Form hints now use regular-weight text.
   Access can start and end at specified dates, with an optional one-time pause.
+  Windows can be collapsed and copied. Select individual days, weekdays,
+  weekends or the whole week. The weekly view accounts for overlapping and
+  overnight windows independently of date limits.
 
 - **Statistics:** dedicated `/statistics` page for users and profiles. SQLite
   aggregates completed sessions with sorting, pagination and CSV export.
@@ -679,6 +730,16 @@
   retained diagnostics, session actions, backup and restore.
 
 #### Platform clients, compatibility and measurements
+
+- **Windows and macOS:** the editor keeps the profile ID and transport options
+  even for combinations without a dedicated preset. Ambiguous names no longer
+  select a different service profile. Windows CLI validates INI before contacting the service.
+- **Android and iOS:** fixed active profile selection after import, including
+  duplicate IDs. Diagnostic probe INI omits the password. Android rejects
+  empty `include`/`exclude` app lists; iOS retains app settings but warns that
+  per-app filtering is not applied.
+- **OpenWrt:** the selected client validates the generated INI before firewall
+  changes or replacement of the working configuration.
 
 - **Android:** after at least 30 seconds with the screen off, the client checks
   the VPN gateway through the current tunnel even if the network is unchanged.

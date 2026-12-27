@@ -546,7 +546,8 @@ obf.recordizer.batch.max_queue_bytes = 262144
 obf.recordizer.record.max_payload_bytes = 0
 obf.recordizer.record.small_min_ratio = 0.25
 obf.recordizer.record.small_max_ratio = 0.875
-obf.recordizer.record.full_probability = 0.72
+# Для ручного режима раскомментируйте следующую строку:
+# obf.recordizer.record.full_probability = 0.72
 obf.recordizer.fragment.enabled = true
 obf.recordizer.fragment.reassembly_timeout_ms = 3000
 obf.recordizer.fragment.max_inflight_packets = 64
@@ -1954,9 +1955,21 @@ access_schedule = {"mode":"allow","utc_offset_minutes":180,"windows":[{"days":[1
 `utc_offset_minutes` — от −720 до +840 с шагом 15 минут; оно не зависит от часового
 пояса отчётов статистики и не переключается автоматически на летнее время.
 Допустимо до 32 окон; `start_minute` — 0–1439, `end_minute` — 0–1440, они не равны.
-`blocked_until` — необязательные Unix-секунды UTC: до этого срока вход запрещён
-независимо от окон. Для одной временной блокировки допустимы `mode = deny` и
-`windows = []`; после её истечения недельные правила, если они есть, сохраняются.
+
+Даты проверяются **до** недельных окон и задаются в Unix-секундах UTC
+(`1…253402300799`), без поправки `utc_offset_minutes`. Вход разрешён не раньше
+`blocked_until` (включительно) и только до `allowed_until` (не включительно).
+Можно задать одну границу; если обе указаны, начало должно быть раньше конца.
+Разовая пауза запрещает вход с `pause_from` включительно до `pause_until`
+не включительно. Укажите обе границы паузы по возрастанию или опустите обе.
+Без недельных окон используйте `mode = deny`, `windows = []` и хотя бы одно
+ограничение по датам. Например, доступ с 1 января до 1 февраля 2030 года
+с паузой на 15 января (все границы в 00:00 UTC):
+
+```ini
+access_schedule = {"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":1893456000,"allowed_until":1896134400,"pause_from":1894665600,"pause_until":1894752000}
+```
+
 `disconnect_active` по умолчанию `false`: существующие сессии не отключаются по
 расписанию. При `true` серверный периодический контроль завершает запрещённые
 сессии. Время определяется сервером, а не клиентом; неверная политика не открывает
@@ -3801,7 +3814,7 @@ TCP `plain`, `fake-tls`, `reality-tls`, `obfs`/WebSocket/AWG и UDP `fake-tls`, 
 | `obf.recordizer.batch.max_queue_bytes` | `262144` | жёсткий предел памяти очереди на направление (`64..=4194304`) |
 | `obf.recordizer.record.max_payload_bytes` | `0` | `0` = автоматически выбрать безопасный payload по carrier/path; иначе `64..=tun MTU ceiling` |
 | `obf.recordizer.record.small_min_ratio` / `small_max_ratio` | `0.25` / `0.875` | диапазон случайной неполной цели относительно безопасного максимума (`0 < min ≤ max ≤ 1`) |
-| `obf.recordizer.record.full_probability` | `0.72` | вероятность выбрать полный безопасный размер вместо случайной неполной цели (`0..=1`) |
+| `obf.recordizer.record.full_probability` | ключ отсутствует, база `0.72` | Вероятность выбрать полный безопасный размер (`0..=1`). В UDP PACKET_MUX с `opportunistic` и включённой фрагментацией отсутствие ключа разрешает адаптацию под нагрузкой. Любое явное значение, даже `0.72`, фиксирует вероятность. Для возврата в авто удалите ключ или включите «Адаптивная вероятность» в панели. |
 | `obf.recordizer.fragment.enabled` | `true` | разрешить одному IP-пакету пересекать внутренние границы записей |
 | `obf.recordizer.fragment.reassembly_timeout_ms` | `3000` | таймаут незавершённой сборки |
 | `obf.recordizer.fragment.max_inflight_packets` | `64` | максимум одновременно собираемых пакетов на направление |
