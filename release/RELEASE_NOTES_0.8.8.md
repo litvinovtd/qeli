@@ -203,6 +203,16 @@
 относится к коммиту `355321ba` на одном стенде, а не к итоговым файлам 0.8.8.
 Последующие изменения ядра не позволяют автоматически перенести эти цифры.
 
+**Замеры релизного Linux amd64-бинарника.** [Результаты 0.8.8 по 12 профилям](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/ru/reports/benchmarks/qeli_0.8.8_linux_amd64_throughput_1a2d1782_2026-12-27.md) ·
+[Сравнение с 0.8.7](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/ru/reports/benchmarks/qeli_0.8.8_vs_0.8.7_linux_amd64_2026-12-27.md).
+
+На одном стенде с Recordizer `required/opportunistic` скорость выросла в 84 из 96
+TCP-замеров, а UDP-потолок при потерях до 1% — в 33 из 48 сочетаний.
+На четырёх UDP-транспортах медианный прирост скорости TCP составил 84,6% для P1
+и 79,9% для P4. У `udp-faketls-awg` на IPv4 download подтверждённая UDP-нагрузка
+выросла с 1000 до 2000 Мбит/с. У `tcp-reality-tls` скорость TCP снизилась в 7 из 8
+замеров. Это результаты одиночных профилей, а не смешанной нагрузки.
+
 Direct Peer экспериментальный и выключен по умолчанию. Сборки и Linux-проверки
 не заменяют физические сценарии Windows, Apple, Android и роутеров. Сквозная
 квалификация Wintun/WinDivert с kill switch этим текстом не объявляется.
@@ -403,6 +413,16 @@ delivered throughput at a mixed offered load of 2000 Mbit/s increased from
 1545.1 to 1998.4 Mbit/s on upload and from 1379.8 to 1994.8 Mbit/s on download.
 This measured commit `355321ba` on one testbed, not the final 0.8.8 binaries.
 Later core changes prevent automatically attributing those figures to the release.
+
+**Packaged Linux amd64 benchmark.** [0.8.8 results across 12 profiles](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/eng/reports/benchmarks/qeli_0.8.8_linux_amd64_throughput_1a2d1782_2026-12-27.md) ·
+[Comparison with 0.8.7](https://github.com/litvinovtd/qeli/blob/v0.8.8/docs/eng/reports/benchmarks/qeli_0.8.8_vs_0.8.7_linux_amd64_2026-12-27.md).
+
+On one testbed with Recordizer `required/opportunistic`, TCP throughput rose in
+84 of 96 measurements and the UDP ceiling at ≤1% loss rose in 33 of 48 combinations.
+Across the four UDP transports, median TCP gains were 84.6% for P1 and 79.9% for P4.
+On `udp-faketls-awg` IPv4 download, the confirmed UDP load rose from 1000 to
+2000 Mbit/s. TCP throughput fell in 7 of 8 `tcp-reality-tls` measurements.
+These results cover individual profiles, not mixed traffic.
 
 Direct Peer remains experimental and off by default. Builds and Linux checks do
 not replace physical Windows, Apple, Android or router scenarios. This text does
