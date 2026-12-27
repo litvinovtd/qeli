@@ -1,231 +1,138 @@
-<div x-data="dashboard">
-  <div x-show="loadError" role="alert" class="card p-3 mb-4 text-xs text-red-400 dui-card" x-text="loadError"></div>
-  <div x-show="restoreIssue" role="alert" class="card p-3 mb-4 text-sm text-red-400 dui-card">
-    <strong>Restore may be partially applied. Check the current files before retrying or restarting.</strong>
-    <p x-text="restoreIssueMessage"></p>
-    <div x-show="restoreIssueSnapshot" class="mt-2 flex flex-wrap gap-2 items-center">
-      <code class="break-all" x-text="restoreIssueSnapshot"></code>
-      <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="copyRestoreSnapshot()">Copy snapshot path</button>
-    </div>
-  </div>
-
-  <!-- ═══ OPERATIONAL WARNINGS (e.g. NAT enabled but iptables missing) ═══ -->
-  <template x-for="w in warnings" :key="w">
-    <div class="card p-3 mb-4 flex items-start gap-2.5 dui-card flex-row"
-         style="background:rgba(255,176,32,.08);border-color:rgba(255,176,32,.35)">
-      <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--amber,#ffb020)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-      <span class="text-xs leading-snug" style="color:var(--txt)" x-text="qeliT(w)" data-i18n-skip></span>
-    </div>
-  </template>
-
-  <!-- Host load + live throughput (Tier-1 observability) -->
-  <div class="grid lg:grid-cols-2 gap-4 mb-6">
-    <!-- Host load -->
-    <div class="card host-load-card dui-card">
-      <div class="host-load-header">
-        <div class="host-load-heading">
-          <span x-show="hostHealthState !== 'healthy'" class="host-load-state"
-            :class="hostHealthClass" aria-hidden="true"></span>
-          <div class="min-w-0">
-            <h3 class="host-load-title">Host load</h3>
-            <div x-show="hostHealthLabel" class="host-load-status" x-text="hostHealthLabel"></div>
-          </div>
-        </div>
-        <div class="host-load-actions">
-          <span class="host-load-pid" x-text="processId"></span>
-          <a href="api/backup" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" title="Download /etc/qeli backup (.tar.gz). Local routing hook files are excluded.">⤓ Backup</a>
-          <input class="dui-file-input dui-file-input-sm" type="file" x-ref="restoreFile" :disabled="restoreBusy" accept=".gz,.tgz,application/gzip" style="display:none" @change="restore($event)">
-          <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" :disabled="restoreBusy" @click="$refs.restoreFile.click()" title="Restore /etc/qeli from a backup .tar.gz">⤒ Restore</button>
-        </div>
-      </div>
-
-      <div class="host-load-body">
-        <div class="host-load-rings">
-          <div class="host-load-ring">
-            <svg viewBox="0 0 80 80" role="img" :aria-label="'CPU ' + cpuLabel">
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--line)" stroke-width="8"/>
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--blue-2)" stroke-width="8" stroke-linecap="round"
-                transform="rotate(-90 40 40)" stroke-dasharray="188.5"
-                :stroke-dashoffset="cpuDashOffset"/>
-              <text x="40" y="38" text-anchor="middle" class="host-load-ring-value" x-text="cpuLabel"></text>
-              <text x="40" y="52" text-anchor="middle" class="host-load-ring-label" x-text="cpuCoreLabel"></text>
-            </svg>
-          </div>
-          <div class="host-load-ring">
-            <svg viewBox="0 0 80 80" role="img" :aria-label="'RAM ' + memoryLabel">
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--line)" stroke-width="8"/>
-              <circle cx="40" cy="40" r="30" fill="none" stroke="var(--host-memory,#f59e0b)" stroke-width="8" stroke-linecap="round"
-                transform="rotate(-90 40 40)" stroke-dasharray="188.5"
-                :stroke-dashoffset="memoryDashOffset"/>
-              <text x="40" y="38" text-anchor="middle" class="host-load-ring-value" x-text="memoryLabel"></text>
-              <text x="40" y="52" text-anchor="middle" class="host-load-ring-label">RAM</text>
-            </svg>
-          </div>
-        </div>
-
-        <div class="host-resource-list">
-          <div class="host-load-average">
-            <div class="host-load-average-heading">
-              <div class="host-load-label">Average load</div>
-              <div class="host-load-hint">1 / 5 / 15 min</div>
-            </div>
-            <div class="host-load-average-value" x-text="loadAverageSummary"></div>
-          </div>
-          <div class="host-resource-row">
-            <div class="host-resource-meta">
-              <span class="host-load-label">memory</span>
-              <span class="host-resource-value" x-text="memorySummary"></span>
-            </div>
-            <div class="host-resource-meter" role="progressbar" aria-label="Memory usage" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="memoryPercent">
-              <span class="host-resource-fill host-resource-fill-memory" :style="'width:' + memoryBarWidth"></span>
-            </div>
-          </div>
-          <div class="host-resource-row" :class="diskToneClass">
-            <div class="host-resource-meta">
-              <span class="host-load-label">disk</span>
-              <span class="host-resource-value" x-text="diskLabel"></span>
-            </div>
-            <div class="host-resource-meter" role="progressbar" aria-label="Disk usage" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="diskPercent">
-              <span class="host-resource-fill host-resource-fill-disk" :style="'width:' + diskBarWidth"></span>
-            </div>
-          </div>
-        </div>
-
-        <dl class="host-runtime-grid">
-          <div class="host-runtime-item">
-            <dt>qeli proc</dt>
-            <dd><strong x-text="processCpuLabel"></strong><span x-text="processMemoryLabel"></span></dd>
-          </div>
-          <div class="host-runtime-item">
-            <dt>WAN net</dt>
-            <dd><strong class="host-network-down" x-text="networkRx"></strong><span class="host-network-up" x-text="networkTx"></span><span class="host-runtime-unit">Mbps</span></dd>
-          </div>
-          <div class="host-runtime-item">
-            <dt>Connections</dt>
-            <dd><strong x-text="'TCP ' + tcpConnections"></strong><span x-text="'UDP ' + udpConnections"></span></dd>
-          </div>
-          <div class="host-runtime-item">
-            <dt>Host uptime</dt>
-            <dd><strong x-text="upStr"></strong></dd>
-          </div>
-        </dl>
-      </div>
-    </div>
-    <!-- Tunnel throughput chart -->
-    <div class="card p-4 dui-card">
-      <div class="flex items-center justify-between mb-2">
-        <h3 class="text-sm font-semibold text-white">Tunnel throughput</h3>
-        <div class="flex items-center gap-3 text-xs" style="color:var(--txt-mut)">
-          <span x-show="metricsErr" class="text-red-400" x-text="qeliT('Metrics unavailable')"></span>
-          <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--blue-2)"></span> ↓ <span class="text-white font-mono" x-text="sys.down_mbps || 0"></span></span>
-          <span><span class="inline-block w-2 h-2 rounded-sm align-middle" style="background:var(--green-2,#10b981)"></span> ↑ <span class="text-white font-mono" x-text="sys.up_mbps || 0"></span></span>
-          <span style="color:var(--txt-dim)">Mbps</span>
-          <button class="btn btn-ghost btn-sm py-0.5 px-2 dui-btn dui-btn-sm dui-btn-ghost" @click="showLoad = !showLoad" :class="showLoad ? 'text-amber-400' : ''" :aria-pressed="showLoad" title="Overlay host CPU % (dashed) and client count (dotted)">Load overlay</button>
-        </div>
-      </div>
-      <svg viewBox="0 0 334 104" preserveAspectRatio="none" class="w-full" style="height:118px">
-        <line x1="0" y1="52" x2="334" y2="52" stroke="var(--line)" stroke-width="1"/>
-        <path :d="chart.area" fill="var(--blue-2)" opacity="0.12"/>
-        <path :d="chart.down" fill="none" stroke="var(--blue-2)" stroke-width="2" vector-effect="non-scaling-stroke"/>
-        <path :d="chart.up" fill="none" stroke="var(--green-2,#10b981)" stroke-width="2" vector-effect="non-scaling-stroke"/>
-        <path x-show="showLoad" :d="chart.cpu" fill="none" stroke="var(--amber,#f59e0b)" stroke-width="1.5" stroke-dasharray="3 2" vector-effect="non-scaling-stroke" opacity="0.85"/>
-        <path x-show="showLoad" :d="chart.clients" fill="none" stroke="var(--txt-mut)" stroke-width="1.5" stroke-dasharray="1 2" vector-effect="non-scaling-stroke" opacity="0.7"/>
-      </svg>
-      <div class="flex justify-between text-xs mt-1" style="color:var(--txt-dim)">
-        <span x-text="qeliTf('peak {} Mbps', chart.max)"></span>
-        <span x-text="points.length ? qeliTf('−{}s … now', points.length) : 'collecting…'"></span>
-      </div>
-    </div>
-  </div>
-
-  <!-- Stat cards -->
-  <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-    <div class="stat-card">
-      <div class="stat-val text-blue-400" x-text="sessionTotalsAvailable ? totalClients : '—'">0</div>
-      <div class="stat-lbl">Connected clients</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-val text-white" x-text="profiles.length">0</div>
-      <div class="stat-lbl">Active profiles</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-val text-emerald-400" x-text="totalSent">—</div>
-      <div class="stat-lbl">Total sent</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-val text-violet-400" x-text="totalRecv">—</div>
-      <div class="stat-lbl">Total received</div>
-    </div>
-  </div>
-
-  <!-- Roaming rollout observability (shown only for explicitly-enabled profiles) -->
-  <div class="card p-4 mb-6 dui-card" x-show="roamingProfiles.length > 0">
-    <div class="flex items-start justify-between gap-3 flex-wrap mb-3">
-      <div>
-        <h3 class="text-sm font-semibold text-white">Session roaming</h3>
-        <p class="text-xs mt-1" style="color:var(--txt-dim)">Authenticated worker-lifetime outcomes. Counters reset when the data-plane worker restarts.</p>
-      </div>
-      <span x-show="roamingRuntimeUnavailable" class="badge text-amber-300 dui-badge dui-badge-sm">runtime unavailable</span>
-    </div>
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold text-white" x-text="roamingProfiles.length"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">enabled profiles</div>
-      </div>
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold text-emerald-400" x-text="roamingTotals.commits + ' / ' + roamingTotals.attempts"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">commits / attempts</div>
-      </div>
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold" :class="roamingTotals.failures ? 'text-amber-400' : 'text-white'" x-text="roamingTotals.failures"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">failed / grace expired</div>
-      </div>
-      <div class="rounded-lg p-3" style="background:var(--bg);border:1px solid var(--line)">
-        <div class="text-lg font-bold text-blue-400" x-text="roamingTotals.pending"></div>
-        <div class="text-[10px] uppercase tracking-wide" style="color:var(--txt-dim)">pending paths</div>
-      </div>
-    </div>
-    <div class="flex flex-wrap gap-2 mt-3">
-      <template x-for="p in roamingProfiles" :key="'roaming-' + p.name">
-        <span class="badge font-mono dui-badge dui-badge-sm" :class="p.roaming.runtime_available ? '' : 'text-amber-300'"
-          x-text="roamingProfileSummary(p)"></span>
-      </template>
-    </div>
-  </div>
-  <!-- Profiles row -->
-  <div class="profile-grid mb-6" x-show="profiles.length > 0">
-    <template x-for="p in profiles" :key="p.name">
-      <div class="profile-card card flex items-center justify-between dui-card flex-row">
-        <div class="flex items-center gap-2 min-w-0">
-          <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
-            :style="p.bind.transport === 'udp' ? 'background:#2d1b5e' : 'background:#1a3260'">
-            <span class="text-xs font-bold" :class="p.bind.transport === 'udp' ? 'text-violet-300' : 'text-blue-300'"
-              x-text="p.bind.transport.toUpperCase()"></span>
-          </div>
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-white truncate" :title="p.name" x-text="p.name"></div>
-            <div class="text-xs text-slate-500 truncate" :title="p.bind.address + ':' + p.bind.port" x-text="p.bind.address + ':' + p.bind.port"></div>
-          </div>
-        </div>
-        <div class="text-right flex-shrink-0 ml-2">
-          <div class="text-lg font-bold text-white" x-text="sessionTotalsAvailable ? p.client_count : '—'"></div>
-          <div class="text-xs text-slate-500">clients</div>
-        </div>
-      </div>
+<div x-data="dashboard" class="dashboard-console" @qeli-dashboard-chart.window="selectChart($event.detail)" @qeli-statistics-change.window="refreshStatisticsHistory()" @qeli-polling-change.window="dashboardPollingChanged($event.detail.paused)" @qeli-status-refresh-change.window="statusCadenceChanged($event.detail)">
+  <div x-show="loadError" role="alert" class="qeli-notice" data-kind="error" x-text="loadError"></div>
+  <div class="dash-resource-mobile" aria-label="Host load">
+    <template x-for="resource in headerResources" :key="resource.key">
+      <button type="button" class="dash-resource" :class="resource.tone" :title="resource.title"
+              @click="selectChart(resource.key)" :aria-pressed="chartView === resource.key">
+        <span x-text="resource.label" data-i18n-skip></span> <strong x-text="resource.value" data-i18n-skip></strong>
+      </button>
     </template>
   </div>
+  <div class="qeli-summary dash-summary" role="status">
+    <span class="dash-service-state" :class="serviceTone"><i class="qeli-dot" aria-hidden="true"></i><strong x-text="serviceLabel"></strong></span>
+    <span>Sessions <strong x-text="sessionCountLabel"></strong></span>
+    <span>Profiles <strong x-text="readyProfilesLabel" :title="qeliT('Ready listeners / enabled profiles')"></strong></span>
+    <button type="button" title="Total direct pairs across profiles" @click="selectConnections('peers')">Direct pairs <strong x-text="directPairsLabel"></strong></button>
+    <span>Losses (60 s) <strong :class="dropTone" x-text="recentDropsLabel"></strong></span>
+    <span>Roaming <strong :class="roamingTone" x-text="roamingLabel" :title="roamingTitle"></strong></span>
+  </div>
 
-  <!-- Clients table -->
-  <div class="card dui-card">
-    <div class="flex flex-col gap-3 px-5 py-4 border-b border-[#21314e] xl:flex-row xl:items-center xl:justify-between">
-      <div class="flex items-center gap-3">
-        <h2 class="text-sm font-semibold text-white">Connected Clients</h2>
-        <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
+  <div class="dash-workspace">
+    <div class="dash-primary">
+      <section class="dash-section dash-chart" aria-labelledby="dash-chart-title">
+        <div class="dash-section-heading dash-chart-heading">
+          <div class="dash-heading-group">
+            <h2 id="dash-chart-title">Traffic and load</h2>
+            <span class="dash-chart-meta" x-show="!metricsErr && points.length<2" x-text="chart.caption"></span>
+          </div>
+          <div class="dash-chart-legend">
+            <template x-for="series in chart.series" :key="series.key">
+              <span class="dash-legend-item" :class="'dash-series-' + series.color">
+                <i class="dash-legend-dot" aria-hidden="true"></i>
+                <span class="dash-legend-label" x-text="series.label"></span>
+                <span class="dash-legend-values"><strong x-text="series.current" data-i18n-skip></strong><small x-text="series.peakLabel" data-i18n-skip></small></span>
+              </span>
+            </template>
+          </div>
+          <div class="dash-graph-controls">
+            <div class="dash-graph-picker" @click.outside="closeResourceMenu()" @focusout="resourceMenuFocusOut($event)" @keydown.escape.stop="closeResourceMenu(true)" @pointerenter="resourceMenuPointerEnter($event)" @pointerleave="resourceMenuPointerLeave($event)">
+            <div class="segmented dui-join" role="group" aria-label="Graph view">
+              <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'vpn'" @pointerenter="resourceMenuHoverAway($event)" @click="selectChart('vpn')">VPN</button>
+              <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" :aria-pressed="chartView === 'wan'" @pointerenter="resourceMenuHoverAway($event)" @click="selectChart('wan')">WAN</button>
+              <button type="button" class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment dash-resource-trigger"
+                      x-ref="resourceMenuTrigger" :aria-pressed="resourceChart" :aria-expanded="resourceMenuOpen"
+                      aria-controls="dash-resource-menu" @pointerenter="resourceMenuHover($event)" @click="toggleResourceMenu($event)" title="Resource graph">
+                <span x-text="resourceMenuLabel">Resources</span>
+              </button>
+            </div>
+            <div id="dash-resource-menu" class="dui-menu dash-actions-popover dash-resource-menu" x-show="resourceMenuOpen" x-cloak role="group" aria-label="Resource graph">
+              <template x-for="resource in resourceCharts" :key="resource.key">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost"
+                        :aria-pressed="chartView === resource.key" @click="chooseResource(resource.key)" x-text="resource.label"></button>
+              </template>
+            </div>
+            </div>
+            <select x-show="historyPeriod !== 300" x-cloak aria-label="Graph values" class="inp inp-compact inp-fit dui-select dui-select-sm dash-value-select" :value="historyValueMode" @change="setHistoryValueMode($event.target.value)"><option value="average">Average</option><option value="peak">Peak</option></select>
+            <select aria-label="History period" class="inp inp-compact inp-fit dui-select dui-select-sm dash-period-select" :title="chart.caption" :value="historyPeriod" @change="setHistoryPeriod($event.target.value)"><option value="300">5 min</option><option value="900">15 min</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option></select>
+          </div>
+        </div>
+        <p x-show="metricsErr" class="qeli-notice-inline" role="status" x-text="qeliT(historyPeriod === 300 ? 'Metrics unavailable' : 'Statistics history unavailable')"></p>
+        <p x-show="historyReadError && !metricsErr" class="qeli-notice-inline" role="status">History refresh failed. Showing previously loaded data.</p>
+        <div class="dash-chart-body">
+          <div class="dash-chart-axis" aria-hidden="true">
+            <template x-for="tick in chart.ticks" :key="tick"><span x-text="tick" data-i18n-skip></span></template>
+          </div>
+          <div class="dash-chart-content">
+            <div class="qeli-chart-plot dash-plot-frame" tabindex="0" role="group" :aria-label="qeliT('Inspect graph points with the arrow keys')"
+                 @pointermove="inspectChart($event)" @pointerdown="inspectChart($event)" @pointerleave="leaveChart($event)"
+                 @keydown="chartKeyboard($event)" @focus="inspectChartFocus($event)" @blur="clearChartHover()">
+              <div class="qeli-chart-guides" aria-hidden="true" x-effect="syncChartGrid($el, chart.times)"></div>
+              <svg viewBox="0 0 640 120" preserveAspectRatio="none" class="dash-plot" role="img" :aria-label="chart.label">
+                <path :d="chart.primaryPath" :class="chart.primaryClass" vector-effect="non-scaling-stroke" />
+                <path :d="chart.secondaryPath" :class="chart.secondaryClass" vector-effect="non-scaling-stroke" />
+              </svg>
+              <template x-for="dot in chart.dots" :key="dot.key"><i class="dash-plot-dot" :class="dot.color" :style="dot.style" aria-hidden="true"></i></template>
+              <div x-show="chartHover" x-cloak class="dash-plot-inspection" :style="chartHoverView.style">
+                <i class="dash-plot-crosshair" aria-hidden="true"></i>
+                <template x-for="dot in chartHoverView.dots" :key="dot.key"><i class="dash-plot-marker" :class="dot.color" :style="dot.style" aria-hidden="true"></i></template>
+                <div class="dash-plot-tooltip" :class="chartHoverView.side" role="tooltip"></div>
+              </div>
+            </div>
+            <div class="dash-chart-times"></div>
+          </div>
+        </div>
+      </section>
+      <section class="dash-section" aria-labelledby="dash-profile-title">
+        <div class="dash-section-heading dash-section-header"><h2 id="dash-profile-title">Profiles</h2><a href="transport" class="qeli-link dash-head-action">Transport status</a></div>
+        <p x-show="healthError" role="status" class="qeli-notice-inline" x-text="qeliT(healthError)"></p>
+        <div class="overflow-x-auto">
+          <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Profiles">
+            <thead role="rowgroup"><tr role="row">
+              <th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Listener</th><th class="tbl-th" scope="col">State</th>
+              <th class="tbl-th text-right" scope="col">Sessions</th><th class="tbl-th text-right" scope="col">Direct pairs</th>
+              <th class="tbl-th text-right" scope="col">Roaming</th><th class="tbl-th text-right" scope="col">Losses (60 s)</th>
+            </tr></thead>
+            <tbody role="rowgroup">
+              <template x-for="p in profiles" :key="p.name">
+                <tr role="row">
+                  <td class="tbl-td record-title" role="cell" data-label="Profile">
+                    <a :href="profileLink(p.name)" class="dash-profile-link qeli-profile-link"><span class="badge dui-badge dui-badge-sm" :class="transportBadge(p.bind.transport)" x-text="p.bind.transport.toUpperCase()" data-i18n-skip></span><strong x-text="p.name" data-i18n-skip></strong></a>
+                  </td>
+                  <td class="tbl-td" role="cell" data-label="Listener" x-text="listenerLabel(p)" data-i18n-skip></td>
+                  <td class="tbl-td" role="cell" data-label="State"><span class="qeli-state" :class="profileTone(p)"><i class="qeli-dot" aria-hidden="true"></i><span x-text="profileStateLabel(p)"></span></span></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Sessions" x-text="profileSessions(p)"></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Direct pairs" x-text="profilePairs(p)"></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Roaming" x-text="profileRoaming(p)" :title="roamingProfileSummary(p)" data-i18n-skip></td>
+                  <td class="tbl-td text-right" role="cell" data-label="Losses (60 s)" :class="profileDropTone(p)" x-text="profileDrops(p)"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <p x-show="profilesKnown && !profiles.length && loaded" class="qeli-empty">No profiles</p>
+        </div>
+      </section>
+
+  <section class="dash-section dash-connections" aria-labelledby="dash-connections-title">
+    <div class="dash-section-heading dash-connection-heading dash-section-header">
+      <h2 id="dash-connections-title">Connections overview</h2>
+      <div class="dash-header-end">
+        <span class="dash-session-traffic" x-show="connectionView === 'inbound'" title="Traffic of all active sessions"><span>Session traffic</span><span>↑ <strong x-text="totalSent"></strong></span><span>↓ <strong x-text="totalRecv"></strong></span></span>
+        <a x-show="connectionView === 'outbound'" x-cloak href="client" class="qeli-link dash-head-action">Client connections</a>
+        <a x-show="connectionView === 'peers' && peerProfile" x-cloak :href="profileLink(peerProfile, true)" class="qeli-link dash-head-action dash-peer-details">Profile details</a>
       </div>
-      <div class="panel-toolbar panel-filters">
-        <input class="inp inp-compact panel-search dui-input dui-input-sm" type="search"
-               placeholder="Search clients…" aria-label="Search clients…" x-model="search" maxlength="256"
-               @input.debounce.200ms="resetPage()">
+    </div>
+    <div class="dash-connection-toolbar">
+    <div class="qeli-tabs dash-connection-tabs" role="group" aria-label="Connection view">
+      <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'inbound'" @click="selectConnections('inbound')"><span>Incoming</span> <strong x-text="sessionCountLabel"></strong></button>
+      <button type="button" class="qeli-tab" :aria-pressed="connectionView === 'outbound'" @click="selectConnections('outbound')"><span>Outgoing</span> <strong x-text="outboundCountLabel"></strong></button>
+      <button type="button" class="qeli-tab" title="Total direct pairs across profiles" :aria-pressed="connectionView === 'peers'" @click="selectConnections('peers')"><span>Direct pairs</span> <strong x-text="directPairsLabel"></strong></button>
+    </div>
+    <div class="qeli-table-controls dash-filters" x-show="connectionView === 'inbound'">
+        <div class="qeli-search panel-search">
+          <input class="inp inp-compact dui-input dui-input-sm" type="search"
+                 placeholder="Search clients…" aria-label="Search clients…" x-model="search" maxlength="256"
+                 @input.debounce.200ms="resetPage()">
+        </div>
         <select class="inp inp-compact inp-fit dui-select dui-select-sm"
                 aria-label="Filter by profile" x-model="filterProfile" @change="resetPage()">
           <option value="">All profiles</option>
@@ -233,66 +140,63 @@
             <option data-i18n-skip :value="p.name" x-text="p.name"></option>
           </template>
         </select>
-        <select class="inp inp-compact inp-fit dui-select dui-select-sm"
-                aria-label="Sort by" x-model="sortMode" @change="resetPage()">
-          <option value="uptime_desc">Longest online</option>
-          <option value="username_asc">Username A–Z</option>
-          <option value="profile_asc">Profile A–Z</option>
-          <option value="traffic_desc">Most traffic</option>
-          <option value="drops_desc">Most drops</option>
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm dash-mobile-sort" aria-label="Sort by" x-model="sortMode" @change="resetPage()">
+          <template x-for="option in sessionSortOptions" :key="option.value"><option :value="option.value" :selected="sortMode===option.value" x-text="qeliT(option.label)"></option></template>
         </select>
-        <select class="inp inp-compact inp-fit dui-select dui-select-sm"
-                aria-label="Rows per page" x-model.number="pageSize" @change="resetPage()">
-          <option value="25">25 rows</option>
-          <option value="50">50 rows</option>
-          <option value="100">100 rows</option>
-        </select>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="load()" :disabled="loading">
-          <div x-show="loading" class="w-3.5 h-3.5 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" aria-hidden="true"></div>
-          <svg x-show="!loading" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          Refresh
-        </button>
-      </div>
+        <select class="qeli-page-size" x-show="matchingCount > 25" x-model.number="pageSize" @change="resetPage()"></select>
     </div>
-
-    <div x-show="loaded && !loading && !loadError && clients.length === 0" class="py-16 text-center text-slate-600 text-sm">
-      <svg class="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M9 11a4 4 0 100-8 4 4 0 000 8z"/></svg>
-      <span x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></span>
+    <div class="qeli-table-controls dash-filters" x-show="connectionView === 'outbound'" x-cloak>
+        <div class="qeli-search panel-search">
+          <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="256" placeholder="Search clients…" aria-label="Search clients…" x-model="outboundSearch">
+        </div>
     </div>
+    <div class="qeli-table-controls dash-filters dash-peer-filters" x-show="connectionView === 'peers'" x-cloak>
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Filter by profile" x-model="peerProfile" @change="changePeerProfile()"><option value="">Automatic profile selection</option><template x-for="p in peerProfiles" :key="p.name"><option :value="p.name" x-text="peerProfileLabel(p)" data-i18n-skip></option></template></select>
+        <div class="qeli-search panel-search">
+          <input type="search" class="inp inp-compact dui-input dui-input-sm" maxlength="64" x-model="peerSearch" @input.debounce.250ms="resetPeerPage()" placeholder="User, IP or subnet" aria-label="Find user, VPN IP or subnet">
+        </div>
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" aria-label="Direct peer path" x-model="peerPath" @change="resetPeerPage()"><option value="">All paths</option><option value="udp">Direct UDP</option><option value="tcp">Direct TCP</option><option value="server">Via server</option><option value="stale">Outdated reports</option><option value="unreported">No reports</option></select>
+    </div>
+    </div>
+    <div x-show="connectionView === 'inbound'" :aria-busy="loading">
 
-    <div class="overflow-x-auto" x-show="clients.length > 0">
-    <table role="table" aria-label="Connected Clients" class="w-full responsive-table responsive-sessions dui-table dui-table-sm">
+    <p x-show="loading && !loaded" class="qeli-empty" role="status">Loading…</p>
+
+    <p x-show="loaded && !loading && inboundFresh && clients.length === 0" class="qeli-empty" role="status" x-text="(totalClients || search.trim() || filterProfile) ? 'No matching clients' : 'No clients connected'"></p>
+
+    <div class="overflow-x-auto dash-inbound-table" x-show="clients.length > 0">
+    <table role="table" aria-label="Connected Clients" class="qeli-table dash-table w-full responsive-table responsive-sessions dui-table dui-table-sm">
       <thead role="rowgroup">
         <tr role="row">
-          <th scope="col" role="columnheader" class="tbl-th">Profile</th>
-          <th scope="col" role="columnheader" class="tbl-th">Username</th>
-          <th scope="col" role="columnheader" class="tbl-th">IP Address</th>
-          <th scope="col" role="columnheader" class="tbl-th">Peer</th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('username_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('username_asc')" title="Username A–Z"><span>User</span><span aria-hidden="true" x-text="sessionSortMark('username_asc')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th" :aria-sort="sessionSortState('profile_asc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('profile_asc')" title="Profile A–Z"><span>Profile</span><span aria-hidden="true" x-text="sessionSortMark('profile_asc')"></span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th dash-session-ip">IP Address</th>
+          <th scope="col" role="columnheader" class="tbl-th dash-session-peer">Peer</th>
           <th scope="col" role="columnheader" class="tbl-th" title="Self-reported by the client, not verified by the server">Client</th>
-          <th scope="col" role="columnheader" class="tbl-th">Uptime</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">↑ Sent</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">↓ Recv</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right" title="Packets dropped by writer backpressure / rate-limit">Drop</th>
-          <th scope="col" role="columnheader" class="tbl-th text-right">Bandwidth</th>
+          <th scope="col" role="columnheader" class="tbl-th dash-session-uptime" :aria-sort="sessionSortState('uptime_desc')"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('uptime_desc')" title="Longest online"><span>Time online</span><span aria-hidden="true" x-text="sessionSortMark('uptime_desc')"></span></button></th>
+          <th scope="colgroup" colspan="2" role="columnheader" class="tbl-th dash-traffic-sort-th" :aria-sort="sessionSortState('traffic_desc')"><button type="button" class="dash-sort dash-traffic-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('traffic_desc')" title="Sort by combined sent and received traffic" aria-label="Sort by combined sent and received traffic"><span class="dash-traffic-label">↑ Sent</span><span class="dash-traffic-sort-mark" aria-hidden="true" x-text="sessionSortMark('traffic_desc')"></span><span class="dash-traffic-label">↓ Recv</span></button></th>
+          <th scope="col" role="columnheader" class="tbl-th text-right" :aria-sort="sessionSortState('drops_desc')" title="Packets dropped by writer backpressure / rate-limit"><button type="button" class="dash-sort dui-btn dui-btn-sm dui-btn-ghost qeli-inline-action" @click="chooseSessionSort('drops_desc')" title="Most drops"><span>Drop</span><span aria-hidden="true" x-text="sessionSortMark('drops_desc')"></span></button></th>
           <th scope="col" role="columnheader" class="tbl-th text-right">Actions</th>
         </tr>
       </thead>
       <tbody role="rowgroup">
         <template x-for="c in clients" :key="clientKey(c)">
           <tr role="row">
+            <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
+              <a class="qeli-link qeli-cell-link" :href="userStatisticsLink(c.username)"
+                 :title="qeliTf('Statistics for {}', c.username)" x-text="c.username" data-i18n-skip></a>
+              <button type="button" x-show="c.bandwidth_limit_mbps > 0" class="dash-limit" @click="openBw(c)" :disabled="!canOpenBw(c)" :title="limitLabel(c)" :aria-label="limitLabel(c)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="M4 17a8 8 0 1 1 16 0M12 17l4-5M4 17h2m12 0h2"/></svg>
+              </button>
+            </td>
             <td class="tbl-td" role="cell" data-label="Profile">
-              <span class="badge dui-badge dui-badge-sm" style="max-width:100%" :class="c.profile.includes('udp') ? 'badge-udp' : 'badge-tcp'" :title="c.profile">
-                <span class="truncate" x-text="c.profile"></span>
+              <span class="badge dui-badge dui-badge-sm" style="max-width:100%" :class="transportBadge(clientTransport(c))" :title="c.profile">
+                <span class="qeli-name" x-text="c.profile"></span>
               </span>
               <span x-show="(c.streams || 1) > 1" class="text-xs text-slate-500 ml-1" :title="qeliTf('{} bonded streams', c.streams)" x-text="'×' + c.streams"></span>
             </td>
-            <td class="tbl-td record-title record-wide font-medium text-white" role="cell" data-label="Username">
-              <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" x-show="hasTcpDetails(c)" @click="openTcpDetails(c)"
-                      :aria-label="qeliTf('TCP diagnostics for {}', c.username)" x-text="c.username" data-i18n-skip></button>
-              <span x-show="!hasTcpDetails(c)" x-text="c.username" data-i18n-skip></span>
-            </td>
-            <td class="tbl-td font-mono text-slate-300 text-xs" x-text="c.ip" role="cell" data-label="IP Address"></td>
-            <td class="tbl-td font-mono text-slate-400 text-xs" x-text="c.peer || '—'" role="cell" data-label="Peer"></td>
+            <td class="tbl-td qeli-address" x-text="clientAddresses(c)" :title="clientAddresses(c)" role="cell" data-label="IP Address"></td>
+            <td class="tbl-td qeli-address" x-text="c.peer || '—'" :title="c.peer || '—'" role="cell" data-label="Peer"></td>
             <td class="tbl-td text-xs" :title="qeliT(c.client_version ? 'Self-reported by the client, not verified' : 'This client does not report its version')" role="cell" data-label="Client">
               <span x-show="c.client_version" class="text-slate-300" x-text="c.client_version"></span>
               <span x-show="c.client_version && c.client_platform" class="text-slate-500 ml-1" x-text="c.client_platform"></span>
@@ -302,17 +206,19 @@
             <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_sent)" role="cell" data-label="↑ Sent"></td>
             <td class="tbl-td text-right text-slate-300" x-text="fmt(c.bytes_recv)" role="cell" data-label="↓ Recv"></td>
             <td class="tbl-td text-right text-xs" :class="(c.dropped||0) > 0 ? 'text-amber-400' : 'text-slate-600'" x-text="c.dropped || 0" role="cell" data-label="Drop"></td>
-            <td class="tbl-td text-right" role="cell" data-label="Bandwidth">
-              <span x-show="c.bandwidth_limit_mbps === 0" class="text-slate-500 text-xs">∞</span>
-              <span x-show="c.bandwidth_limit_mbps > 0" class="text-slate-300" x-text="c.bandwidth_limit_mbps + ' Mbps'"></span>
-            </td>
-            <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
-              <div class="flex items-center justify-end gap-1.5">
-                <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="openBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
+            <td class="tbl-td record-actions record-icon-actions text-right" role="cell" data-label="Actions">
+              <div class="row-action-buttons flex items-center justify-end gap-1.5">
+                <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost qeli-row-icon"
+                        x-show="hasTcpDetails(c)" @click="openTcpDetails(c)" aria-haspopup="dialog"
+                        :title="qeliTf('TCP diagnostics for {}', c.username)" :aria-label="qeliTf('TCP diagnostics for {}', c.username)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+                  <span class="record-action-text" aria-hidden="true">TCP session diagnostics</span>
                 </button>
-                <button class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="kick(c)" title="Kick" aria-label="Kick">
-                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg><span class="record-action-text" aria-hidden="true">Kick</span>
+                <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning qeli-row-icon" @click="openBw(c)" :disabled="!canOpenBw(c)" title="Set bandwidth" aria-label="Set bandwidth">
+                  <span class="qeli-icon qeli-icon-bolt w-3 h-3" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Set bandwidth</span>
+                </button>
+                <button type="button" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error qeli-row-icon" @click="kick(c)" :disabled="!canKick(c)" title="End session" aria-label="End session" aria-haspopup="dialog">
+                  <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">End session</span>
                 </button>
               </div>
             </td>
@@ -322,28 +228,127 @@
     </table>
     </div>
 
-    <div x-show="clients.length > 0" class="flex flex-col gap-2 px-5 py-3 border-t border-[#21314e] sm:flex-row sm:items-center sm:justify-between">
-      <span class="text-xs" style="color:var(--txt-dim)"
-            x-text="pageRangeLabel"></span>
-      <div class="flex items-center gap-2">
-        <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page - 1)" :disabled="safePage <= 1">Previous</button>
-        <span class="text-xs font-mono" style="color:var(--txt-mut)" x-text="pageLabel"></span>
-        <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="setPage(page + 1)" :disabled="safePage >= pageCount">Next</button>
+    <div x-show="showSessionFooter" x-cloak class="qeli-pagination dash-pagination">
+      <span x-show="showSessionRange" class="qeli-page-range" x-text="pageRangeLabel"></span>
+      <nav class="qeli-page-nav" x-data="qeliPager" data-pager="sessions" x-show="pageCount > 1" aria-label="Session pages"></nav>
+    </div>
+    </div>
+    <div x-show="connectionView === 'outbound'" :aria-busy="outboundLoading" x-cloak>
+      <p x-show="outboundError" class="qeli-notice-inline" role="alert" x-text="qeliT(outboundError)"></p>
+      <p x-show="outboundListingError" class="qeli-notice-inline" role="alert" x-text="qeliT(outboundListingError)"></p>
+      <p x-show="!outboundLoaded && outboundLoading" class="qeli-empty">Loading…</p>
+      <p x-show="outboundLoaded && !outboundLoading && !outboundError && !outboundListingError && !filteredOutbound.length" class="qeli-empty">No matching client profiles</p>
+      <div class="overflow-x-auto" x-show="filteredOutbound.length">
+        <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Outgoing">
+          <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Server</th><th class="tbl-th" scope="col">Mode</th><th class="tbl-th" scope="col">Status</th><th class="tbl-th" scope="col">IP Address</th><th class="tbl-th text-right" scope="col">↑ Sent</th><th class="tbl-th text-right" scope="col">↓ Recv</th><th class="tbl-th text-right" scope="col">Actions</th></tr></thead>
+          <tbody role="rowgroup"><template x-for="p in filteredOutbound" :key="p.name">
+            <tr role="row">
+              <td class="tbl-td record-title" role="cell" data-label="Profile">
+                <a :href="outboundLink(p.name)" class="dash-profile-link qeli-profile-link"><span class="badge dui-badge dui-badge-sm" :class="transportBadge(outboundWire(p).proto)" x-text="outboundProtocol(p)" data-i18n-skip></span><strong x-text="p.name" data-i18n-skip></strong><span x-show="p.autostart" class="qeli-muted" title="Autostart" aria-label="Autostart">↻</span></a>
+              </td>
+              <td class="tbl-td qeli-address" role="cell" data-label="Server" x-text="p.server" data-i18n-skip></td>
+              <td class="tbl-td" role="cell" data-label="Mode" x-text="outboundWire(p).mode || '—'" data-i18n-skip></td>
+              <td class="tbl-td" role="cell" data-label="Status"><span class="qeli-state" :class="outboundTone(p)"><i class="qeli-dot" aria-hidden="true"></i><span x-text="outboundLabel(p)"></span></span></td>
+              <td class="tbl-td qeli-address" role="cell" data-label="IP Address" x-text="outboundAddr(p)" data-i18n-skip></td>
+              <td class="tbl-td text-right" role="cell" data-label="↑ Sent" x-text="outboundBytes(p, 'tx_bytes')"></td>
+              <td class="tbl-td text-right" role="cell" data-label="↓ Recv" x-text="outboundBytes(p, 'rx_bytes')"></td>
+              <td class="tbl-td record-actions record-icon-actions text-right" role="cell" data-label="Actions">
+                <div class="row-action-buttons flex items-center justify-end gap-1.5">
+                  <button type="button" x-show="p.connected" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error qeli-row-icon" :disabled="outboundActionDisabled(p)" @click="changeOutbound(p)" title="Disconnect" aria-label="Disconnect">
+                    <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span><span class="record-action-text" aria-hidden="true">Disconnect</span>
+                  </button>
+                  <button type="button" x-show="!p.connected" class="btn btn-success btn-sm dui-btn dui-btn-sm dui-btn-success qeli-row-icon" :disabled="outboundActionDisabled(p)" @click="changeOutbound(p)" title="Connect" aria-label="Connect">
+                    <svg aria-hidden="true" class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M8 5v14l11-7z"/></svg><span class="record-action-text" aria-hidden="true">Connect</span>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </template></tbody>
+        </table>
       </div>
     </div>
+    <div x-show="connectionView === 'peers'" :aria-busy="peerLoading" x-cloak>
+      <p x-show="peerError" class="qeli-notice-inline" role="alert" x-text="qeliT(peerError)"></p>
+      <p x-show="peerListMessage" class="qeli-empty" role="status" x-text="peerListMessage"></p>
+      <div class="overflow-x-auto" x-show="peerRows.length">
+        <table class="qeli-table dash-table w-full responsive-table dui-table dui-table-sm" role="table" aria-label="Direct pairs">
+          <thead role="rowgroup"><tr role="row"><th class="tbl-th" scope="col">Peer A</th><th class="tbl-th" scope="col">Peer B</th><th class="tbl-th" scope="col">Path</th><th class="tbl-th" scope="col">Status</th></tr></thead>
+          <tbody role="rowgroup"><template x-for="pair in peerRows" :key="pair.id"><tr role="row">
+            <td class="tbl-td" role="cell" data-label="Peer A"><strong x-text="peerAccount(pair, 0)" data-i18n-skip></strong><div class="qeli-muted" x-text="peerAddress(pair, 0)" data-i18n-skip></div></td>
+            <td class="tbl-td" role="cell" data-label="Peer B"><strong x-text="peerAccount(pair, 1)" data-i18n-skip></strong><div class="qeli-muted" x-text="peerAddress(pair, 1)" data-i18n-skip></div></td>
+            <td class="tbl-td record-wide" role="cell" data-label="Path">
+              <span x-show="peerSharedPath(pair)" class="dash-peer-direction" title="Both directions"><span class="dash-path-arrow" aria-hidden="true">↔</span><span :class="peerPathTone(pair, 0)" x-text="peerDirection(pair, 0)"></span></span>
+              <div x-show="!peerSharedPath(pair)" class="dash-peer-directions">
+                <span class="dash-peer-direction"><span class="dash-path-arrow" data-i18n-skip>A → B</span><span :class="peerPathTone(pair, 0)" x-text="peerDirection(pair, 0)"></span></span>
+                <span class="dash-peer-direction"><span class="dash-path-arrow" data-i18n-skip>B → A</span><span :class="peerPathTone(pair, 1)" x-text="peerDirection(pair, 1)"></span></span>
+              </div>
+            </td>
+            <td class="tbl-td" role="cell" data-label="Status" x-text="peerPairState(pair)"></td>
+          </tr></template></tbody>
+        </table>
+        <div class="qeli-pagination dash-pagination">
+          <span class="qeli-page-range" x-text="peerRange"></span>
+          <nav class="qeli-page-nav" x-data="qeliPager" data-pager="peers" x-show="peerHasMultiplePages" aria-label="Direct peer pages"></nav>
+        </div>
+      </div>
+      <p class="qeli-muted">Paths and traffic counters come from the sending client. Pauses expire on worker restart.</p>
+    </div>
+  </section>
+  </div>
+  <aside class="dash-rail" aria-label="Server diagnostics">
+    <section class="dash-section">
+      <h2 title="Accounted totals can change when per-user counters are reset.">Total traffic</h2>
+      <dl class="dash-accounted">
+        <div><dt><i class="dash-total-dot dash-series-blue" aria-hidden="true"></i> Total sent</dt><dd x-text="accountedSentLabel"></dd></div>
+        <div><dt><i class="dash-total-dot dash-series-green" aria-hidden="true"></i> Total received</dt><dd x-text="accountedRecvLabel"></dd></div>
+      </dl>
+      <p class="qeli-notice-inline" x-show="usageError" x-text="qeliT(usageError)" role="status"></p>
+    </section>
+    <section class="dash-section"><h2>Service and host</h2>
+      <dl class="dash-key-values">
+        <dt>Host uptime</dt><dd x-text="upStr"></dd>
+        <dt title="Time since the Qeli service process started">Service uptime</dt><dd class="whitespace-nowrap" x-text="serviceUptimeLabel" data-i18n-skip></dd>
+        <dt>PID</dt><dd x-text="processId"></dd>
+        <dt>Average load</dt><dd x-text="loadAverageSummary" title="1 / 5 / 15 min"></dd>
+        <dt data-i18n-skip>Firewall</dt><dd x-text="firewallLabel" data-i18n-skip></dd>
+        <dt>Connections</dt><dd x-text="connectionCounts" data-i18n-skip></dd>
+        <dt x-show="roamingProfiles.length" class="dash-roaming-failures-label" title="Failed session transfers and expired TCP roaming grace periods" aria-label="Failed session transfers and expired TCP roaming grace periods">Roaming failures</dt><dd x-show="roamingProfiles.length" x-text="roamingFailures"></dd>
+        <dt x-show="roamingProfiles.length">Roaming: pending paths</dt><dd x-show="roamingProfiles.length" x-text="roamingPending"></dd>
+      </dl>
+    </section>
+    <section class="dash-section">
+      <h2>Needs attention</h2>
+      <p x-show="attentionKnown && !attention.length" class="qeli-state qeli-tone-success"><i class="qeli-dot" aria-hidden="true"></i> No active warnings</p>
+      <p x-show="!attentionKnown && !attention.length" class="qeli-muted">Status unavailable</p>
+      <ul class="dash-alert-list" x-show="attention.length"><template x-for="item in attention" :key="item.key"><li :class="'dash-alert-' + item.severity"><i class="qeli-dot" aria-hidden="true"></i><div><a x-show="item.profile" :href="profileLink(item.profile)" class="qeli-link" x-text="item.profile" data-i18n-skip></a><span x-text="qeliT(item.message)" data-i18n-skip></span><code x-show="item.command" class="dash-alert-command" x-text="item.command" data-i18n-skip></code><button type="button" class="qeli-link dash-alert-retry" x-show="item.retry" :disabled="restartAdvisoryPending" @click="loadRestartAdvisory(true)">Check again</button></div></li></template></ul>
+    </section>
+    <section class="dash-section dash-events-section"><h2>Recent administrative actions</h2>
+      <p x-show="eventError" role="status" class="qeli-notice-inline" x-text="qeliT(eventError)"></p>
+      <p x-show="eventWriteFailures > 0" role="alert" class="qeli-notice-inline" x-text="qeliTf('Administrative journal may be incomplete: {} write failures since panel start.', eventWriteFailures)"></p>
+      <p x-show="eventsLoaded && !eventError && !events.length" class="qeli-muted">No matching actions</p>
+      <ul class="dash-events" x-show="events.length" aria-label="Recent administrative actions"><template x-for="(entry, index) in events" :key="index + ':' + entry.at + ':' + entry.action"><li><time x-text="eventTime(entry)" :title="eventFullTime(entry)" data-i18n-skip></time><div class="dash-event-body"><strong :class="eventTone(entry)" x-text="eventAction(entry)"></strong><small x-show="entry.target" x-text="entry.target" data-i18n-skip></small>
+        <div class="qeli-change-preview" x-show="eventChanges(entry).length">
+          <template x-for="(change, i) in eventChanges(entry)" :key="i"><div class="qeli-change-line"><span class="qeli-change-label" x-text="eventChangeLabel(change)" data-i18n-skip></span><span class="qeli-change-values"><span x-text="eventChangeValue(change, 'before')" data-i18n-skip></span><span aria-hidden="true">→</span><strong x-text="eventChangeValue(change, 'after')" data-i18n-skip></strong></span></div></template>
+        </div>
+        <small x-show="eventMissingChanges(entry)">Values not recorded in journal</small>
+        <small x-show="eventMoreChanges(entry)" x-text="eventMoreChanges(entry)"></small>
+      </div></li></template></ul>
+      <a href="logs?view=operations" class="qeli-link dash-journal-link">Administrative actions →</a>
+    </section>
+  </aside>
   </div>
 
-  <dialog x-ref="tcpDetails" class="transport-details-dialog dui-card" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
-    <header class="transport-details-header">
+  <dialog x-ref="tcpDetails" class="qeli-dialog qeli-dialog-lg transport-details-dialog dui-card" aria-labelledby="tcp-details-title" @cancel.prevent="closeTcpDetails()" @click.self="closeTcpDetails()">
+    <header class="qeli-dialog-header transport-details-header">
       <div>
         <h2 id="tcp-details-title">TCP session diagnostics</h2>
         <p x-text="tcpLabel" data-i18n-skip></p>
       </div>
       <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeTcpDetails()" :aria-label="qeliT('Close')" autofocus>
-        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
       </button>
     </header>
-    <div class="transport-details-body transport-detail-stack" x-ref="tcpDetailsBody" tabindex="0">
+    <div class="qeli-dialog-body transport-details-body transport-detail-stack" x-ref="tcpDetailsBody" tabindex="0">
       <div class="panel-toolbar">
         <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadTcpDetails()" :disabled="tcpLoading">Refresh</button>
         <span class="text-xs text-slate-400" role="status" x-show="tcpLoading">Loading…</span>
@@ -367,71 +372,178 @@
     </div>
   </dialog>
 
+  {{kick_dialog}}
+
   <!-- Bandwidth modal -->
-  <div x-cloak x-show="bwModal.show" class="modal-bg" @click.self="bwModal.show = false">
-    <div class="modal p-6 dui-card" @click.stop>
-      <div class="flex items-start justify-between gap-3 mb-5">
+  <dialog x-cloak class="qeli-dialog qeli-dialog-sm dui-card" aria-labelledby="qeli-bandwidth-title" x-effect="syncDialog($el, bwModal.show)" @cancel.prevent="closeBw()" @click.self="closeBw()">
+    <div class="qeli-dialog-panel" @click.stop>
+      <div class="qeli-dialog-header">
         <div class="min-w-0 break-words">
-          <h3 class="text-base font-semibold text-white mb-1">Set Bandwidth</h3>
+          <h3 id="qeli-bandwidth-title" class="text-base font-semibold text-white mb-1">Set Bandwidth</h3>
           <p class="text-sm text-slate-400">
             User: <strong class="text-white" x-text="bwModal.username"></strong>
             — Profile: <strong class="text-white" x-text="bwModal.profile"></strong>
           </p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="bwModal.show = false" :aria-label="qeliT('Close')">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeBw()" :disabled="bwModal.saving" :aria-label="qeliT('Close')">
+          <span class="qeli-icon qeli-icon-close" aria-hidden="true"></span>
         </button>
       </div>
-      <div class="mb-4">
-        <label class="block text-xs font-medium text-slate-400 mb-1.5">Limit (Mbps) — 0 = inherit group or unlimited</label>
-        <input class="inp dui-input dui-input-sm" type="number" min="0" x-model.number="bwModal.mbps" @keyup.enter="saveBw()">
+      <div class="qeli-dialog-body">
+        <p class="qeli-caption mb-2">This setting belongs to the account and applies to all its profiles.</p>
+        <p class="qeli-caption mb-2"><span>Effective session limit:</span> <strong x-text="bwEffectiveLabel"></strong></p>
+        <p x-show="bwModal.loading" role="status">Loading…</p>
+        <p x-show="bwModal.error" role="alert" class="qeli-notice-inline" x-text="qeliT(bwModal.error)"></p>
+        <button x-show="!bwModal.loaded && !bwModal.loading" type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="reloadBw()">Reload</button>
+        <label class="field-label">Individual limit (Mbps) <span class="field-desc font-normal">— 0 = inherit group or unlimited</span></label>
+        <input class="inp dui-input dui-input-sm" type="number" min="0" max="4294967295" step="1" x-model.number="bwModal.mbps" @keyup.enter="saveBw()" :disabled="!bwModal.loaded || bwModal.saving">
+        <p x-show="bwModal.loaded && !bwValid" class="qeli-caption">Enter a whole number from 0 to 4294967295.</p>
       </div>
-      <div class="flex gap-2 justify-end">
-        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="bwModal.show = false">Cancel</button>
-        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="saveBw()" :disabled="bwModal.saving">
+      <div class="qeli-dialog-footer">
+        <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="closeBw()" :disabled="bwModal.saving">Cancel</button>
+        <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="saveBw()" :disabled="!canSaveBw">
           <div x-show="bwModal.saving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
           Apply
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 
 </div>
 
 <script>
+
+// Fit a prefix of complete entries. A later short entry must never leapfrog
+// a newer entry that does not fit.
+function fitDashboardEventRows(bottoms, budget) {
+  let count = 0, height = 0;
+  for (const bottom of bottoms) {
+    if (!Number.isFinite(bottom) || bottom < height || bottom > budget) break;
+    count++; height = bottom;
+  }
+  return { count, height };
+}
+function dashboardEventBudget(viewportHeight, sectionTop, listTop, footerSpace, stacked) {
+  // On a stacked layout (or when diagnostics start below the first screen),
+  // size the section for a screenful when reached by ordinary page scrolling.
+  const offset = stacked || sectionTop >= viewportHeight ? listTop - sectionTop : listTop;
+  return Math.max(0, viewportHeight - Math.max(0, offset) - footerSpace);
+}
+function mountDashboardEventFit(section) {
+  const main = section?.closest('.panel-main');
+  const rail = section?.closest('.dash-rail');
+  const list = section?.querySelector('.dash-events');
+  const journal = section?.querySelector('.dash-journal-link');
+  if (!main || !rail || !list || !journal) return () => {};
+  const px = v => Number.parseFloat(v) || 0;
+  let frame = null, disposed = false;
+  const fit = () => {
+    frame = null;
+    if (disposed || !list.clientWidth) return;
+    const mainStyle = getComputedStyle(main), sectionStyle = getComputedStyle(section);
+    const journalStyle = getComputedStyle(journal), listStyle = getComputedStyle(list);
+    const origin = main.getBoundingClientRect().top + main.clientTop - main.scrollTop;
+    const listTop = list.getBoundingClientRect().top;
+    const footer = journal.getBoundingClientRect().height + px(journalStyle.marginTop) +
+      px(journalStyle.marginBottom) + px(listStyle.marginBottom) +
+      px(sectionStyle.paddingBottom) + px(sectionStyle.borderBottomWidth);
+    const budget = dashboardEventBudget(
+      main.clientHeight - px(mainStyle.paddingBottom),
+      section.getBoundingClientRect().top - origin, listTop - origin,
+      footer, getComputedStyle(rail).display === 'grid'
+    );
+    const rows = [...list.querySelectorAll(':scope > li')];
+    const result = fitDashboardEventRows(rows.map(row => row.getBoundingClientRect().bottom - listTop), budget);
+    for (let i=0; i<rows.length; i++) {
+      rows[i].toggleAttribute('data-event-visible', i < result.count);
+      rows[i].toggleAttribute('data-event-last', i === result.count - 1);
+    }
+    const height = result.height + 'px';
+    if (list.style.getPropertyValue('--dash-events-height') !== height)
+      list.style.setProperty('--dash-events-height', height);
+  };
+  const schedule = () => {
+    if (!disposed && frame === null) frame = requestAnimationFrame(fit);
+  };
+  const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+  if (sizes) {
+    // Include the blocks above the list and the summary: warnings, status,
+    // translated labels and page resizing can all change the available space.
+    const dashboard = section.closest('.dashboard-console');
+    for (const target of new Set([main, rail, section, list, journal,
+      ...rail.children, ...(dashboard ? dashboard.children : [])])) sizes.observe(target);
+  }
+  const content = typeof MutationObserver === 'function' ? new MutationObserver(records => {
+    if (records.some(record => record.target !== list || record.type !== 'attributes')) schedule();
+  }) : null;
+  content?.observe(section, {subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:['style','class']});
+  window.addEventListener('resize', schedule);
+  document.fonts?.addEventListener?.('loadingdone', schedule);
+  document.fonts?.ready?.then(schedule);
+  schedule();
+  return () => {
+    disposed = true;
+    if (frame !== null) cancelAnimationFrame(frame);
+    sizes?.disconnect(); content?.disconnect();
+    window.removeEventListener('resize', schedule);
+    document.fonts?.removeEventListener?.('loadingdone', schedule);
+  };
+}
+
 function dashboard() {
-  return {
+  return qeliKickActions({
     clients: [],
+    connectionView: 'inbound', chartView: 'vpn', resourceMenuOpen: false, resourceMenuHoverOpened: false, resourceMenuCloseTimer: null,
+    statusFresh: false, statusReadError: '', inboundFresh: false, profilesKnown: false, pollingPaused: false, workerOk: null, firewall: null,
+    statusAt: null, inboundAt: null, healthAt: null, dataExpiryTimer: null, statusCadence: qeliStatusRefreshMs(),
+    healthProfiles: [], healthSummary: null, healthLoaded: false, healthError: '', healthLoading: false, healthSequence: 0,
+    healthRecent: false, healthExpiryTimer: null, healthWorkerOk: null,
+    usage: null, usageError: '', events: [], eventsLoaded: false, eventError: '', eventWriteFailures: 0, stopEventFit: null,
+    restartAdvisory: null, restartAdvisoryError: '', restartAdvisoryAt: 0, restartAdvisoryPending: false,
+    slowSequence: 0, slowLoading: false, slowTimer: null, overviewTimer: null,
+    outbound: [], outboundSearch: '', outboundLoaded: false, outboundError: '', outboundListingError: '', outboundLoading: false, outboundSequence: 0,
+    outboundPending: [], outboundTimers: [],
+    peerProfile: '', peerProfilePinned: false, peerSearch: '', peerPath: '', peerOffset: 0, peerData: null, peerError: '', peerLoading: false, peerSequence: 0,
     matchingCount: 0,
-    clientCount: 0,
+    clientCount: null,
     sessionTotalsAvailable: true,
-    sentBytes: 0,
-    recvBytes: 0,
+    sentBytes: null,
+    recvBytes: null,
     profiles: [],
+    serverHostname: '',
     warnings: [],          // server-side operational warnings (e.g. iptables missing)
     loading: false, loaded: false, loadError: '',
     loadSequence: 0, pendingLoads: 0, metricsSequence: 0, metricsPending: 0,
-    restoreBusy: false, restoreIssue: null,
-    get restoreIssueMessage() { return this.restoreIssue?.message || ''; },
-    get restoreIssueSnapshot() { return this.restoreIssue?.snapshot || ''; },
     destroyed: false, refreshTimer: null, metricsTimer: null, visibilityHandler: null,
     filterProfile: '',
     search: '',
     sortMode: 'uptime_desc',
+    loadedSortMode: 'uptime_desc',
     page: 1,
     requestedPage: 1,
     pageSize: 50,
     loadedPageSize: 50,
     tcpTarget: null, tcpSlots: [], tcpOutcome: null, tcpError: '', tcpLoading: false, tcpRequest: 0,
-    bwModal: { show: false, username: '', profile: '', mbps: 0, saving: false },
+    bwModal: { show: false, username: '', profile: '', mbps: null, saving: false },
+    bandwidthPending: [],
     sys: {},
-    points: [],
-    metricsErr: false,
+    points: [], historyPeriod:typeof qeliHistoryPeriod==='function'?qeliHistoryPeriod():300, historyStep:1, historyFetchedAt:0, historyValid:false,
+    historyEnd:null, historyValueMode:'average', chartHover:null,
+    metricsErr: false, historyReadError:false,
     systemMetricsErr: false,
     metricsLoaded: false,
-    showLoad: false,
+
 
     resetPage() { this.requestedPage = 1; return this.load(); },
+    get sessionSortOptions() { return qeliSortOptions(qeliPageSchemas.dashboard.sortMode); },
+    chooseSessionSort(mode) {
+      if (!qeliPageSchemas.dashboard.sortMode.includes(mode)) return;
+      if (this.sortMode === mode && this.loadedSortMode === mode) return;
+      this.sortMode = mode;
+      return this.resetPage();
+    },
+    sessionSortState(mode) { return qeliSortState(this.loadedSortMode,mode.split('_')[0]); },
+    sessionSortMark(mode) { return qeliSortMark(this.sessionSortState(mode)); },
     get pageCount() { return Math.max(1, Math.ceil(this.matchingCount / this.loadedPageSize)); },
     get safePage() { return this.page; },
     get pageFrom() { return this.clients.length ? (this.page - 1) * this.loadedPageSize + 1 : 0; },
@@ -442,7 +554,7 @@ function dashboard() {
     },
     clientKey(c) { return [c.profile, c.username, c.ip, c.peer || '', c.client_platform || ''].join('|'); },
     get totalClients() { return this.clientCount; },
-    fmt(value) { return window.fmt ? window.fmt(value) : String(value); },
+    fmt(value) { return qeliBytes(value); },
     // The CSP-compatible Alpine evaluator resolves template calls only against
     // component data. Keep the shared formatter behind a component method so
     // x-text="dur(...)" does not silently render an empty cell.
@@ -531,199 +643,773 @@ function dashboard() {
       }, { attempts: 0, commits: 0, failures: 0, pending: 0 });
     },
     roamingProfileSummary(profile) {
+      if (!this.statusFresh || !profile.roaming?.enabled || !profile.roaming.runtime_available) return this.qeliT('Runtime unavailable');
       const stats = this.roamingStats(profile);
       return profile.name + ' · ' + stats.transport + ' · '
         + stats.commits + '/' + stats.attempts + ' ' + this.qeliT('commits') + ' · '
         + stats.failures + ' ' + this.qeliT('failed') + ' · '
         + stats.pending + ' ' + this.qeliT('pending');
     },
-    get totalSent() { return this.sessionTotalsAvailable ? fmt(this.sentBytes) : '—'; },
-    get totalRecv() { return this.sessionTotalsAvailable ? fmt(this.recvBytes) : '—'; },
-    hasMetric(value) {
-      return value !== undefined && value !== null && Number.isFinite(Number(value));
+    get totalSent() { return this.statusFresh && this.freshAt(this.statusAt) && this.sessionTotalsAvailable && this.hasMetric(this.sentBytes) ? this.fmt(this.sentBytes) : '—'; },
+    get totalRecv() { return this.statusFresh && this.freshAt(this.statusAt) && this.sessionTotalsAvailable && this.hasMetric(this.recvBytes) ? this.fmt(this.recvBytes) : '—'; },
+    hasMetric(value) { return typeof value === 'number' && Number.isFinite(value); },
+    resourceTone(value) { return !this.hasMetric(value) ? 'qeli-tone-unknown' : value >= 90 ? 'qeli-tone-critical' : value >= 75 ? 'qeli-tone-warning' : 'qeli-tone-success'; },
+    numberLabel(value) { return this.hasMetric(value) ? String(value) : '—'; },
+    formatPercent(value) { return this.hasMetric(value) ? Math.round(value) + '%' : '—'; },
+    get cpuValue() { return this.systemMetricsErr || this.sys.cpu_available === false ? null : this.sys.cpu_pct; },
+    get ramValue() { return this.systemMetricsErr || this.sys.mem_available === false ? null : this.sys.mem_pct; },
+    get diskValue() { return this.systemMetricsErr ? null : this.sys.disk_pct; },
+    get rssValue() { return this.systemMetricsErr || this.sys.rss_available === false ? null : this.sys.proc?.rss_bytes; },
+    get headerResources() {
+      return [
+        {key:'cpu', label:'CPU', value:this.formatPercent(this.cpuValue), tone:this.resourceTone(this.cpuValue), title:this.qeliT('Host CPU')},
+        {key:'ram', label:'RAM', value:this.formatPercent(this.ramValue), tone:this.resourceTone(this.ramValue), title:this.hasMetric(this.ramValue) && this.hasMetric(this.sys.mem_used) && this.hasMetric(this.sys.mem_total) ? qeliBytes(this.sys.mem_used,true) + ' / ' + qeliBytes(this.sys.mem_total,true) : this.qeliT('Memory')},
+        {key:'disk', label:this.qeliT('Disk'), value:this.formatPercent(this.diskValue), tone:this.resourceTone(this.diskValue), title:this.qeliT('Disk usage')},
+        {key:'rss', label:'RSS', value:this.hasMetric(this.rssValue) ? qeliBytes(this.rssValue,true) : '—', tone:this.hasMetric(this.rssValue) ? 'qeli-tone-neutral' : 'qeli-tone-unknown', title:this.qeliT('Qeli process memory')},
+      ];
     },
-    metricPercent(value) {
-      return this.hasMetric(value) ? Math.min(100, Math.max(0, Number(value))) : 0;
+    get resourceCharts() {
+      return [...this.headerResources.map(({key,label}) => ({key,label})), {key:'sessions',label:this.qeliT('Sessions')}];
     },
-    get processId() { return 'pid ' + ((this.sys.proc && this.sys.proc.pid) || '—'); },
-    get hostHealthState() {
-      if (!this.metricsLoaded) return 'loading';
-      if (this.systemMetricsErr) return 'unavailable';
-      const values = [this.sys.cpu_pct, this.sys.mem_pct, this.sys.disk_pct]
-        .filter(value => this.hasMetric(value))
-        .map(Number);
-      if (!values.length) return 'unavailable';
-      return values.some(value => value >= 90) ? 'warning' : 'healthy';
+    get resourceChart() { return !['vpn','wan'].includes(this.chartView); },
+    get resourceMenuLabel() { return this.resourceCharts.find(r => r.key === this.chartView)?.label || this.qeliT('Resources'); },
+    cancelResourceMenuClose() { clearTimeout(this.resourceMenuCloseTimer); this.resourceMenuCloseTimer = null; },
+    resourceMenuPointerEnter(event) { if (event.pointerType === 'mouse') this.cancelResourceMenuClose(); },
+    resourceMenuHover(event) {
+      if (event.pointerType !== 'mouse') return;
+      this.cancelResourceMenuClose();
+      if (!this.resourceMenuOpen) { this.resourceMenuOpen = true; this.resourceMenuHoverOpened = true; }
     },
-    get hostHealthLabel() {
-      if (this.hostHealthState === 'healthy') return '';
-      const labels = {
-        loading: 'Collecting metrics…',
-        unavailable: 'Metrics unavailable',
-        warning: 'Attention required',
+    resourceMenuHoverAway(event) {
+      if (event.pointerType === 'mouse' && this.resourceMenuHoverOpened) this.closeResourceMenu();
+    },
+    resourceMenuPointerLeave(event) {
+      if (event.pointerType !== 'mouse' || !this.resourceMenuHoverOpened) return;
+      this.cancelResourceMenuClose();
+      const picker = event.currentTarget;
+      // Allow the pointer to cross the small gap into the floating menu.
+      this.resourceMenuCloseTimer = setTimeout(() => {
+        this.resourceMenuCloseTimer = null;
+        if (picker?.querySelector?.('.dash-resource-menu :focus-visible')) { this.resourceMenuHoverOpened = false; return; }
+        if (!this.destroyed && this.resourceMenuHoverOpened) this.closeResourceMenu();
+      }, 160);
+    },
+    toggleResourceMenu(event) {
+      this.cancelResourceMenuClose();
+      // A mouse click on an already hovered trigger must not dismiss its menu.
+      if (this.resourceMenuOpen && this.resourceMenuHoverOpened && event?.detail > 0 && (!event.pointerType || event.pointerType === 'mouse')) return;
+      if (this.resourceMenuOpen) this.closeResourceMenu();
+      else { this.resourceMenuOpen = true; this.resourceMenuHoverOpened = event?.pointerType === 'mouse'; }
+    },
+    closeResourceMenu(restoreFocus = false) {
+      this.cancelResourceMenuClose();
+      this.resourceMenuHoverOpened = false;
+      if (!this.resourceMenuOpen) return;
+      this.resourceMenuOpen = false;
+      if (restoreFocus) this.$refs?.resourceMenuTrigger?.focus();
+    },
+    resourceMenuFocusOut(event) {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) this.closeResourceMenu();
+    },
+    chooseResource(view) {
+      if (!this.resourceCharts.some(resource => resource.key === view)) return;
+      this.selectChart(view);
+      this.$refs?.resourceMenuTrigger?.focus();
+    },
+    selectChart(view) {
+      if (!['vpn','wan','cpu','ram','disk','rss','sessions'].includes(view)) return;
+      this.closeResourceMenu();
+      if(this.chartView!==view)this.clearChartHover();
+      this.chartView = view;
+      this.$dispatch?.('qeli-dashboard-selected', view);
+    },
+    get serviceLabel() {
+      return this.qeliT(!this.statusFresh ? 'Status unavailable' : this.workerOk === false ? 'VPN worker unavailable' : this.workerOk === true ? 'Server online' : 'Status unavailable');
+    },
+    get serviceTone() { return !this.statusFresh || this.workerOk === null ? 'qeli-tone-unknown' : this.workerOk ? 'qeli-tone-success' : 'qeli-tone-critical'; },
+    get sessionCountLabel() { return this.statusFresh && this.freshAt(this.statusAt) && this.sessionTotalsAvailable ? this.numberLabel(this.clientCount) : '—'; },
+    get healthFresh() { return this.healthLoaded && this.healthRecent && this.freshAt(this.healthAt) && !this.healthError && this.statusFresh && this.freshAt(this.statusAt); },
+    healthFor(p) { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.healthProfiles.find(profile => profile.name === p.name) : null; },
+    get readyProfilesLabel() {
+      if (!this.healthFresh) return '—';
+      const enabled = this.healthProfiles.filter(p => p.status !== 'disabled');
+      if (this.workerOk === false) return '0/' + enabled.length;
+      if (this.workerOk !== true || this.healthWorkerOk !== true || enabled.some(p => p.listeners_ready == null)) return '—';
+      return enabled.filter(p => p.listeners_ready === true).length + '/' + enabled.length;
+    },
+    transportBadge(proto) { return window.qeliUi.protocolBadge(proto); },
+    clientTransport(c) { return this.profiles.find(p => p.name === c.profile)?.bind?.transport || ''; },
+    clientAddresses(c) { return Array.isArray(c.addresses) && c.addresses.length ? c.addresses.join(' · ') : c.ip || '—'; },
+    limitLabel(c) { return qeliTf('Speed limit: {} Mbps', c.bandwidth_limit_mbps); },
+    listenerLabel(p) {
+      const address = p.bind?.address, port = p.bind?.port;
+      if (typeof address !== 'string' || port == null) return '—';
+      return (address.includes(':') && !address.startsWith('[') ? '[' + address + ']' : address) + ':' + port;
+    },
+    profileLink(name, peers = false) { return 'transport?' + new URLSearchParams({profile:name,...(peers ? {view:'peers'} : {})}); },
+    outboundLink(name) { return 'client?' + new URLSearchParams({profile:name}); },
+    profileState(p) {
+      const health = this.healthFor(p);
+      return window.qeliUi.profileAvailability(health ? {...health,enabled:p.enabled} : p, this.workerOk, this.statusFresh);
+    },
+    profileStateLabel(p) {
+      const label = window.qeliUi.profileLabel(this.profileState(p));
+      const health = this.healthFor(p);
+      return this.qeliT(label) + (health?.pending_restart === true ? ' · ' + this.qeliT('Pending restart') : '');
+    },
+    profileTone(p) { return window.qeliUi.profileTone(this.profileState(p)); },
+    profileSessions(p) { return this.statusFresh && this.sessionTotalsAvailable ? this.numberLabel(p.client_count) : '—'; },
+    profilePairs(p) { return this.numberLabel(this.healthFor(p)?.direct_pairs); },
+    profileDrops(p) { return this.numberLabel(this.healthFor(p)?.dropped_last_60s); },
+    profileDropTone(p) { return this.healthFor(p)?.dropped_last_60s > 0 ? 'qeli-tone-warning' : ''; },
+    get recentDropsLabel() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true ? this.numberLabel(this.healthSummary?.dropped_last_60s) : '—'; },
+    get dropTone() { return this.healthSummary?.dropped_last_60s > 0 && this.recentDropsLabel !== '—' ? 'qeli-tone-warning' : ''; },
+    get peerInventoryKnown() { return this.healthFresh && this.workerOk === true && this.healthWorkerOk === true; },
+    get peerInventoryComplete() {
+      return this.peerInventoryKnown && !this.healthProfiles.some(p => p.status !== 'disabled' && !p.runtime_available);
+    },
+    get peerProfiles() { return this.peerInventoryKnown ? this.healthProfiles.filter(p => p.runtime_available && p.status !== 'disabled' && p.routing?.peer_direct === true) : []; },
+    get peerProfileAvailable() { return this.peerProfiles.some(p => p.name === this.peerProfile); },
+    peerProfileLabel(p) { return p.name + ' (' + this.numberLabel(p.direct_pairs) + ')'; },
+    syncPeerProfile() {
+      // The global tab count covers every profile, while the list is scoped to
+      // one profile. Prefer a profile with pairs, but never override a manual
+      // selection or a filtered/paged view during an ordinary refresh.
+      if (!this.peerInventoryKnown) return;
+      const profiles = this.peerProfiles;
+      const current = profiles.find(p => p.name === this.peerProfile);
+      if (this.peerProfilePinned && (current || !this.peerInventoryComplete)) return;
+      if (!current) this.peerProfilePinned = false;
+      const preferred = profiles.reduce((best,p) =>
+        this.hasMetric(p.direct_pairs) && p.direct_pairs > 0 &&
+        (!best || p.direct_pairs > best.direct_pairs) ? p : best, null);
+      if (current && (this.peerSearch.trim() || this.peerPath || this.peerOffset > 0 ||
+          current.direct_pairs > 0 || !preferred)) return;
+      const next = preferred?.name || current?.name || profiles[0]?.name || '';
+      if (next === this.peerProfile) return;
+      this.peerProfile = next;
+      this.peerOffset = 0; this.peerData = null; this.peerError = '';
+      this.peerSequence++; this.peerLoading = false;
+    },
+    get directPairsLabel() {
+      if (!this.peerInventoryComplete) return '—';
+      if (this.peerProfiles.some(p => !this.hasMetric(p.direct_pairs))) return '—';
+      return String(this.peerProfiles.reduce((n,p) => n + p.direct_pairs,0));
+    },
+    profileRoaming(p) {
+      if (!this.statusFresh || this.workerOk !== true || p.enabled === false || !p.roaming?.enabled || !p.roaming.runtime_available) return '—';
+      const stats = this.roamingStats(p);
+      return stats.commits + '/' + stats.attempts;
+    },
+    get roamingKnown() { return this.statusFresh && this.workerOk === true && !this.roamingRuntimeUnavailable; },
+    get roamingLabel() { return this.roamingKnown && this.roamingProfiles.length ? this.roamingTotals.commits + '/' + this.roamingTotals.attempts : '—'; },
+    get roamingTone() { return this.roamingKnown && this.roamingTotals.failures > 0 ? 'qeli-tone-warning' : ''; },
+    get roamingTitle() {
+      return this.roamingKnown ? this.qeliT('Counters reset when the data-plane worker restarts.') : this.qeliT('Runtime unavailable');
+    },
+    get roamingFailures() { return this.roamingKnown ? this.roamingTotals.failures : '—'; },
+    get roamingPending() { return this.roamingKnown ? this.roamingTotals.pending : '—'; },
+    get processId() { return this.systemMetricsErr ? '—' : this.sys.proc?.pid || '—'; },
+    get loadAverageSummary() { return !this.systemMetricsErr && Array.isArray(this.sys.load) && this.sys.load.length === 3 ? this.sys.load.join(' · ') : '—'; },
+    get firewallLabel() {
+      return this.statusFresh && typeof this.firewall === 'string' ? this.firewall : '—';
+    },
+    get connectionCounts() { return this.systemMetricsErr || !this.sys.conns ? '—' : 'TCP ' + this.numberLabel(this.sys.conns.tcp) + ' · UDP ' + this.numberLabel(this.sys.conns.udp); },
+    get accountedSentLabel() { return this.usage && !this.usageError ? this.fmt(this.usage.bytes_sent) : '—'; },
+    get accountedRecvLabel() { return this.usage && !this.usageError ? this.fmt(this.usage.bytes_recv) : '—'; },
+    get attentionKnown() { return this.healthFresh && !this.systemMetricsErr && this.metricsLoaded && this.outboundLoaded && !this.outboundError; },
+    get attention() {
+      const items = [];
+      const add = (severity, message, profile = '', command = '', retry = false) => {
+        if (typeof message !== 'string' || !message) return;
+        const key = profile + ':' + message;
+        if (!items.some(item => item.key === key)) items.push({key, severity, message, profile, command, retry});
       };
-      return this.qeliT(labels[this.hostHealthState] || '');
+      // Keep operational warnings even when a later read fails; freshness is explicit.
+      for (const warning of this.warnings) add(warning.startsWith('Firewall external:') ? 'info' : 'warning', warning);
+      const advisory = !this.pollingPaused && !this.restartAdvisoryError &&
+        Date.now() - this.restartAdvisoryAt < 120000 ? this.restartAdvisory : null;
+      if (advisory?.capability === 'denied') {
+        const command = typeof advisory.install_cmd === 'string' ? advisory.install_cmd : '';
+        add('warning', command ? 'Full restart permission denied. Run this command on the server as an administrator:' :
+          'Full restart permission denied. Ask the server administrator to check the service permission.', '', command, true);
+      } else if (advisory?.capability === 'missing_systemctl') {
+        add('warning', 'Full restart unavailable: systemctl is missing. Restart Qeli using your service manager.', '', '', true);
+      } else if (advisory?.capability === 'unknown') {
+        const probe = qeliRestartProbeAdvice(advisory);
+        add('info', probe.message, '', probe.command, true);
+      } else if (this.healthFresh && this.healthProfiles.some(p => p.pending_restart === true)) {
+        if (advisory?.capability === 'container') add('info', 'Full restart must be performed from the container host.');
+        else if (advisory?.capability === 'manual') add('info', 'Full restart must be performed the same way Qeli was started.');
+      }
+      if (!this.statusFresh && this.loadError) add('critical', this.loadError);
+      if (this.statusFresh && this.workerOk === false) add('critical', 'VPN worker unavailable');
+      if (this.healthError) add('warning', this.healthError);
+      for (const profile of this.healthProfiles) {
+        for (const alert of profile.alerts || []) {
+          // A stale recent-loss counter cannot continue to claim recent losses.
+          if ((!this.healthFresh || this.workerOk !== true || this.healthWorkerOk !== true) && alert.code === 'recent_session_drops') continue;
+          if (alert.severity === 'critical' || alert.severity === 'warning') add(alert.severity, alert.message, profile.name);
+        }
+      }
+      const hostWarningPrefixes = {cpu:'Host CPU at ',ram:'Host memory at ',disk:'Disk '};
+      for (const r of this.headerResources) {
+        const prefix = hostWarningPrefixes[r.key];
+        if ((r.tone === 'qeli-tone-warning' || r.tone === 'qeli-tone-critical') &&
+            !(prefix && this.warnings.some(w=>w.startsWith(prefix)))) {
+          add(r.tone === 'qeli-tone-critical' ? 'critical' : 'warning', r.label + ' ' + r.value);
+        }
+      }
+      if (this.outboundLoaded && !this.outboundError) for (const p of this.outbound) {
+        if (p.cleanup_error) add('critical', p.cleanup_error, '');
+        else if (p.connected && (p.diagnostics_stale || p.state === 'error')) add('warning', this.outboundLabel(p) + ' · ' + p.name);
+      }
+      return items.sort((a,b) => ({critical:0,warning:1,info:2}[a.severity] - {critical:0,warning:1,info:2}[b.severity]));
     },
-    get hostHealthClass() { return 'host-load-state-' + this.hostHealthState; },
-    get cpuPercent() { return this.metricPercent(this.sys.cpu_pct); },
-    get cpuDashOffset() { return 188.5 * (1 - this.cpuPercent / 100); },
-    get cpuLabel() { return this.hasMetric(this.sys.cpu_pct) ? Math.round(this.cpuPercent) + '%' : '—'; },
-    get cpuCoreLabel() { return this.hasMetric(this.sys.cores) ? 'CPU·' + Number(this.sys.cores) + 'c' : 'CPU'; },
-    get memoryPercent() { return this.metricPercent(this.sys.mem_pct); },
-    get memoryDashOffset() { return 188.5 * (1 - this.memoryPercent / 100); },
-    get memoryLabel() { return this.hasMetric(this.sys.mem_pct) ? Math.round(this.memoryPercent) + '%' : '—'; },
-    get memoryBarWidth() { return this.memoryPercent + '%'; },
-    get memorySummary() {
-      if (!this.hasMetric(this.sys.mem_used) || !this.hasMetric(this.sys.mem_total)) return '—';
-      return this.fmt(this.sys.mem_used) + ' / ' + this.fmt(this.sys.mem_total);
+    eventTime(entry) {
+      const date = new Date(entry.at * 1000);
+      if (!Number.isFinite(date.getTime())) return '—';
+      const locale = window.qeliLang?.();
+      if (date.toDateString() === new Date().toDateString()) return date.toLocaleTimeString(locale, {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+      return date.toLocaleString(locale, {day:'2-digit',month:'2-digit',...(date.getFullYear() === new Date().getFullYear() ? {} : {year:'numeric'}),hour:'2-digit',minute:'2-digit'});
     },
-    get diskPercent() { return this.metricPercent(this.sys.disk_pct); },
-    get diskBarWidth() { return this.diskPercent + '%'; },
-    get diskLabel() { return this.hasMetric(this.sys.disk_pct) ? Math.round(this.diskPercent) + '%' : '—'; },
-    get diskToneClass() {
-      return this.diskPercent >= 90
-        ? 'host-resource-danger'
-        : this.diskPercent >= 75 ? 'host-resource-warning' : '';
+    eventFullTime(entry) {
+      const date = new Date(entry.at * 1000);
+      return Number.isFinite(date.getTime()) ? date.toLocaleString(window.qeliLang?.()) : '—';
     },
-    get loadAverageSummary() {
-      const load = Array.isArray(this.sys.load) ? this.sys.load.slice(0, 3) : [];
-      return load.length ? load.join(' · ') : '—';
+    eventAction(entry) { return this.qeliT(entry.action === 'Office route update' ? 'Subnet route update' : entry.action); },
+    eventTone(entry) { return entry.outcome || entry.accepted === false || entry.status >= 400 ? 'qeli-tone-warning' : ''; },
+    eventChanges(entry) { return window.qeliJournal.preview(entry); },
+    eventChangeLabel(change) { return window.qeliJournal.label(change); },
+    eventChangeValue(change, side) { return window.qeliJournal.value(change, side); },
+    eventMissingChanges(entry) { return window.qeliJournal.missing(entry); },
+    eventMoreChanges(entry) {
+      const count = window.qeliJournal.remaining(entry).length;
+      return [count ? qeliTf('More changes: {}', count) : '', entry.details?.truncated === true ? qeliT('Some changes were omitted.') : ''].filter(Boolean).join(' · ');
     },
-    get processCpuLabel() {
-      const value = this.sys.proc && this.sys.proc.cpu_pct;
-      return this.hasMetric(value) ? 'CPU ' + Number(value) + '%' : 'CPU —';
+    get sessionFilterActive() { return Boolean(this.search.trim() || this.filterProfile); },
+    // The incoming tab already displays the total. Show a separate count only
+    // for a meaningful filtered subset, an unavailable tab total or paging.
+    get showSessionRange() {
+      return this.pageCount > 1 || (this.inboundFresh && (this.sessionCountLabel === '—' && !this.loading ||
+        (this.sessionFilterActive && this.matchingCount !== this.totalClients)));
     },
-    get processMemoryLabel() {
-      const value = this.sys.proc && this.sys.proc.rss_bytes;
-      return this.hasMetric(value) ? 'RSS ' + this.fmt(value) : 'RSS —';
+    get showSessionFooter() { return this.loaded && this.matchingCount > 0 && this.showSessionRange; },
+    get pageRangeLabel() {
+      if (this.pageCount > 1) return qeliRange('Showing {}–{} of {} sessions',this.pageFrom-1,this.clients.length,this.matchingCount);
+      return this.sessionFilterActive ? qeliTf('Matching sessions: {}',this.matchingCount) : qeliTf('Sessions: {}',this.matchingCount);
     },
-    get networkRx() {
-      const value = this.sys.net && this.sys.net.rx_mbps;
-      return '↓' + (this.hasMetric(value) ? Number(value) : '—');
+    tablePager(name) {
+      if (name === 'peers') return qeliPeerPager(this.peerData,this.peerLoading,d=>this.peerPage(d));
+      return {page:this.safePage, pages:this.pageCount, busy:this.loading, move:direction=>this.setPage(this.safePage+direction)};
     },
-    get networkTx() {
-      const value = this.sys.net && this.sys.net.tx_mbps;
-      return '↑' + (this.hasMetric(value) ? Number(value) : '—');
-    },
-    get tcpConnections() {
-      const value = this.sys.conns && this.sys.conns.tcp;
-      return this.hasMetric(value) ? Number(value) : '—';
-    },
-    get udpConnections() {
-      const value = this.sys.conns && this.sys.conns.udp;
-      return this.hasMetric(value) ? Number(value) : '—';
-    },
-    get pageRangeLabel() { return 'Showing ' + this.pageFrom + '–' + this.pageTo + ' of ' + this.matchingCount + ' sessions'; },
-    get pageLabel() { return 'Page ' + this.safePage + ' of ' + this.pageCount; },
 
     async init() {
+      this.stopEventFit = mountDashboardEventFit(this.$el?.querySelector('.dash-events-section'));
+      this.selectChart(this.chartView);
+      this.loadMetrics();
       await this.load();
       if (this.destroyed) return;
-      this.loadMetrics();
-      this.refreshTimer = qeliPoll(async () => { await this.load(true); return !this.loadError; }, 10000);
-      this.metricsTimer = qeliPoll(async () => { await this.loadMetrics(true); return !this.metricsErr; }, 2000);
+      this.loadOverview(); this.loadSlow();
+      this.refreshTimer = qeliPoll(async () => { await this.load(true); return !this.statusReadError; }, qeliStatusRefreshMs(), true);
+      this.metricsTimer = qeliPoll(async () => { await this.loadMetrics(true); return !this.systemMetricsErr && (this.historyPeriod !== 300 || !this.metricsErr); }, 2000);
+      this.overviewTimer = qeliPoll(async () => { await this.loadOverview(true); return !this.healthError; }, qeliStatusRefreshMs());
+      this.slowTimer = qeliPoll(async () => { await this.loadSlow(true); return !this.usageError || !this.eventError || !this.outboundError; }, 30000);
       this.visibilityHandler = () => {
-        if (!this.destroyed && !document.hidden && !qeliPolling.paused) { this.load(true); this.loadMetrics(true); }
+        if (this.destroyed) return;
+        this.invalidateDashboard();
+        if (!document.hidden && !qeliPolling.paused) {
+          this.load(); this.loadMetrics(); this.loadOverview(); this.loadSlow();
+        }
       };
       document.addEventListener('visibilitychange', this.visibilityHandler);
     },
-    destroy() {
-      this.destroyed = true;
-      this.loadSequence++; this.metricsSequence++;
-      this.loading = false;
-      qeliStopPoll(this.refreshTimer); qeliStopPoll(this.metricsTimer);
-      if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
-      this.refreshTimer = this.metricsTimer = this.visibilityHandler = null;
+    dashboardPollingChanged(paused) {
+      this.pollingPaused = paused;
+      if (paused) this.invalidateDashboard();
     },
-
-    // Restore /etc/qeli from an uploaded backup .tar.gz (server snapshots first).
-    async restore(ev) {
-      const file = ev.target.files[0];
-      if (!file || this.destroyed || this.restoreBusy) return;
-      this.restoreBusy = true;
-      try {
-        const mode = await qeliConfirm('Restore /etc/qeli',
-          () => qeliTf('Restore /etc/qeli from "{}"?', file.name) + '\n\n' +
-            qeliT('Both modes replace files from the archive, including the entire users database. Accounts added after the backup can be lost. The server saves a snapshot first. Restart to apply.') + '\n\n' +
-            qeliT('Overlay keeps files absent from the archive. Exact removes them, including nested files, and preserves local operational state and routing hook dependencies.'),
-          { danger: true, label: 'Restore exactly', alternateLabel: 'Restore as overlay' });
-        if (this.destroyed || (mode !== true && mode !== 'alternate')) return;
-
-        const buf = await file.arrayBuffer();
-        if (this.destroyed) return;
-        const r = await apiFetch('api/restore' + (mode === true ? '?exact=1' : ''), {
-          method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: buf,
-        });
-        if (this.destroyed) return;
-        if (r.ok) this.restoreIssue = null;
-        else if (r.publication_started) {
-          this.restoreIssue = {message:r.error || 'Restore failed', snapshot:r.rollback_snapshot || ''};
-        }
-        this.$dispatch('notify', { msg: r.ok ? (r.message || 'restored') : (r.error || 'restore failed'), type: r.ok ? 'success' : 'error' });
-      } catch (e) {
-        if (!this.destroyed) this.$dispatch('notify', { msg: qeliT('restore failed: ') + e.message, type: 'error' });
-      } finally {
-        this.restoreBusy = false;
-        ev.target.value = '';
+    get freshnessMs() { return this.statusCadence + 15000; },
+    freshAt(at) {
+      const age = Date.now() - at;
+      return typeof at === 'number' && age >= 0 && age < this.freshnessMs;
+    },
+    invalidateDashboard() {
+      this.loadSequence++; this.metricsSequence++; this.healthSequence++; this.peerSequence++;
+      this.statusFresh = false; this.inboundFresh = false; this.profilesKnown = false;
+      this.statusAt = this.inboundAt = this.healthAt = null;
+      this.healthRecent = false; this.systemMetricsErr = true;
+      this.metricsErr = !this.historyValid;this.historyReadError=this.historyValid;
+      this.healthLoading = false; this.peerLoading = false; this.loading = false;
+      this.peerData = null; clearTimeout(this.healthExpiryTimer); clearTimeout(this.dataExpiryTimer);
+      this.$dispatch?.('qeli-dashboard-stale');
+      this.$dispatch?.('qeli-dashboard-metrics', this.headerResources);
+    },
+    armDataExpiry() {
+      clearTimeout(this.dataExpiryTimer); this.dataExpiryTimer = null;
+      if (this.destroyed) return;
+      if (this.statusFresh && !this.freshAt(this.statusAt)) {
+        this.statusFresh = false; this.profilesKnown = false; this.$dispatch?.('qeli-dashboard-stale');
       }
+      if (this.inboundFresh && !this.freshAt(this.inboundAt)) this.inboundFresh = false;
+      const deadlines = [this.statusFresh ? this.statusAt : null, this.inboundFresh ? this.inboundAt : null]
+        .filter(at=>typeof at === 'number').map(at=>at+this.freshnessMs);
+      if (deadlines.length) this.dataExpiryTimer = setTimeout(()=>this.armDataExpiry(), Math.max(1,Math.min(...deadlines)-Date.now()));
     },
-    async copyRestoreSnapshot() {
-      if (!this.restoreIssue?.snapshot) return;
-      const copied = await qeliCopyText(this.restoreIssue.snapshot);
-      if (!this.destroyed) this.$dispatch('notify', {msg:copied ? 'Copied' : 'Copy failed',type:copied ? 'success' : 'error'});
+    armHealthExpiry() {
+      clearTimeout(this.healthExpiryTimer); this.healthExpiryTimer = null;
+      if (this.destroyed || !this.healthRecent) return;
+      if (!this.freshAt(this.healthAt)) {
+        this.healthRecent = false; this.peerData = null;
+        if (this.connectionView === 'peers') this.peerError = 'Direct peer status is unavailable';
+        return;
+      }
+      this.healthExpiryTimer = setTimeout(()=>this.armHealthExpiry(), Math.max(1,this.healthAt+this.freshnessMs-Date.now()));
+    },
+    statusCadenceChanged(ms) {
+      if (!Number.isFinite(ms) || ms <= 0) return;
+      this.statusCadence = ms;
+      this.refreshTimer?.setCadence(ms); this.overviewTimer?.setCadence(ms);
+      this.armDataExpiry(); this.armHealthExpiry();
+    },
+    get canUseInbound() { return !this.pollingPaused && !document.hidden && this.statusFresh && this.inboundFresh && this.freshAt(this.statusAt) && this.freshAt(this.inboundAt) && this.sessionTotalsAvailable; },
+    destroy() {
+      this.stopEventFit?.(); this.stopEventFit = null;
+      this.destroyed = true;
+      this.resetKick();
+      this.cancelResourceMenuClose();
+      this.loadSequence++; this.metricsSequence++; this.healthSequence++; this.slowSequence++; this.outboundSequence++; this.peerSequence++;
+      this.loading = false;
+      qeliStopPoll(this.refreshTimer); qeliStopPoll(this.metricsTimer); qeliStopPoll(this.overviewTimer); qeliStopPoll(this.slowTimer);
+      for (const timer of this.outboundTimers) clearTimeout(timer);
+      clearTimeout(this.healthExpiryTimer);
+      clearTimeout(this.dataExpiryTimer);
+      this.outboundTimers = [];
+      if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.refreshTimer = this.metricsTimer = this.overviewTimer = this.slowTimer = this.visibilityHandler = null;
     },
 
     // Host + tunnel metrics for the dashboard (host load card + throughput chart).
+    setHistoryPeriod(value){
+      const period=[300,900,3600,21600,86400].includes(Number(value))?Number(value):300;
+      if(period===this.historyPeriod)return;
+      this.historyPeriod=period;this.historyStep=1;this.historyFetchedAt=0;this.historyValid=false;this.historyReadError=false;this.historyEnd=null;this.points=[];
+      this.clearChartHover();
+      if(typeof qeliSetHistoryPeriod==='function')qeliSetHistoryPeriod(period);
+      this.loadMetrics();
+    },
+    refreshStatisticsHistory(){this.historyFetchedAt=0;this.loadMetrics();},
     async loadMetrics(background = false) {
       if (this.destroyed || (background && this.metricsPending)) return;
       const sequence = ++this.metricsSequence;
       this.metricsPending++;
       try {
-        const [s, m] = await Promise.all([
+        const period=this.historyPeriod;
+        const cadence={300:2000,900:5000,3600:10000,21600:30000,86400:60000}[period]||2000;
+        const needHistory=!background||Date.now()-this.historyFetchedAt>=cadence;
+        const [systemResult, historyResult] = await Promise.allSettled([
           apiFetch('api/system'),
-          apiFetch('api/metrics'),
+          needHistory?apiFetch(period===300?'api/metrics':'api/metrics?period='+period):Promise.resolve(null),
         ]);
         if (this.destroyed || sequence !== this.metricsSequence) return;
-        if (s.ok) this.sys = s;
-        const validPoints = m.ok && Array.isArray(m.points || []);
-        if (validPoints) this.points = m.points || [];
-        this.systemMetricsErr = !s.ok;
-        this.metricsErr = !(s.ok && validPoints);
+        const s=systemResult.status==='fulfilled'?systemResult.value:null;
+        const m=historyResult.status==='fulfilled'?historyResult.value:null;
+        if (s?.ok) this.sys = s;
+        if(needHistory){
+          const valid=!!(m?.ok&&Array.isArray(m.points)&&(period===300||m.period_secs===period));
+          this.historyReadError=!valid;
+          this.historyFetchedAt=Date.now();
+          if(valid){
+            this.historyValid=true;
+            this.points=m.points;
+            this.historyStep=period===300?1:Number.isSafeInteger(m.step_secs)&&m.step_secs>0&&m.step_secs<=period?m.step_secs:1;
+            // Use the server sampler's clock, not the browser clock. Keep
+            // the selected window fixed until another history read completes.
+            this.historyEnd=this.validChartTime(m.until)?m.until:(s?.ok&&this.validChartTime(s.t)?s.t:null);
+          }
+        }
+        this.systemMetricsErr = this.pollingPaused || !s?.ok;
+        this.metricsErr = !this.historyValid;
+        this.refreshChartHover();
       } catch {
         if (!this.destroyed && sequence === this.metricsSequence) {
-          this.systemMetricsErr = true; this.metricsErr = true;
+          this.systemMetricsErr = true; this.metricsErr = !this.historyValid; this.historyReadError=true;
         }
       } finally {
         this.metricsPending--;
-        if (!this.destroyed && sequence === this.metricsSequence) this.metricsLoaded = true;
+        if (!this.destroyed && sequence === this.metricsSequence) {
+          this.metricsLoaded = true;
+          this.$dispatch?.('qeli-dashboard-metrics', this.headerResources);
+        }
       }
     },
     get upStr() {
-      if (!this.hasMetric(this.sys.uptime_secs)) return '—';
+      if (this.systemMetricsErr || !this.hasMetric(this.sys.uptime_secs)) return '—';
       const s = Number(this.sys.uptime_secs), d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
       return d ? qeliTf('{}d {}h', d, h) : qeliTf('{}h {}m', h, Math.floor((s % 3600) / 60));
     },
-    // Build the SVG path strings for the throughput chart from the 1 s ring buffer.
-    get chart() {
-      const pts = this.points, W = 334, H = 104;
-      if (!pts.length) return { down: '', up: '', area: '', max: '0' };
-      const max = Math.max(1, ...pts.map(p => Math.max(p.down_mbps, p.up_mbps)));
-      const n = pts.length, xs = i => (n <= 1 ? W : (i / (n - 1)) * W), ys = v => H - (v / max) * H;
-      const line = key => pts.map((p, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(p[key]).toFixed(1)}`).join(' ');
-      const down = line('down_mbps');
-      // Host-load overlays on their own scales: cpu% 0..100, clients 0..maxClients.
-      const maxClients = Math.max(1, ...pts.map(p => p.clients || 0));
-      const path = fn => pts.map((p, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${(H - fn(p) * H).toFixed(1)}`).join(' ');
-      const cpu = path(p => Math.min(100, p.cpu_pct || 0) / 100);
-      const clients = path(p => (p.clients || 0) / maxClients);
-      return { down, up: line('up_mbps'), area: down ? `${down} L${W},${H} L0,${H} Z` : '', max: max.toFixed(0), cpu, clients, maxClients };
+    get serviceUptimeLabel() {
+      const started=this.sys.service_started_at, sampled=this.sys.t;
+      if(this.systemMetricsErr||!this.validChartTime(started)||started<=0||!this.validChartTime(sampled)||sampled<started)return '—';
+      const minutes=Math.floor((sampled-started)/60), d=Math.floor(minutes/1440), h=Math.floor(minutes%1440/60), m=minutes%60;
+      if(d)return qeliTf('{}d {}h {}m',d,h,m);
+      if(h)return qeliTf('{}h {}m',h,m);
+      return qeliTf('{}m',m);
     },
+    validChartTime(t){return Number.isSafeInteger(t)&&t>=0&&t<=8640000000000;},
+    chartTimeLabel(t,showDate,seconds=false,full=false){
+      const options={hour:'2-digit',minute:'2-digit',hourCycle:'h23',...(seconds?{second:'2-digit'}:{})};
+      if(showDate)Object.assign(options,full?{year:'numeric',month:'long',day:'numeric'}:{day:'2-digit',month:'2-digit'});
+      return new Date(t*1000).toLocaleString(window.qeliLang?.(),options);
+    },
+    get chartWindow(){
+      const pts=[...new Map(this.points.filter(p=>p&&this.validChartTime(p.t)).map(p=>[p.t,p])).values()].sort((a,b)=>a.t-b.t);
+      const last=pts.at(-1)?.t;
+      const end=this.validChartTime(this.historyEnd)?Math.max(this.historyEnd,last??0):
+        this.validChartTime(last)?last:this.validChartTime(this.sys.t)?this.sys.t:null;
+      const period=[300,900,3600,21600,86400].includes(this.historyPeriod)?this.historyPeriod:300;
+      const start=end===null?null:end-period;
+      const step=Math.max(1,this.historyStep);
+      if(end===null)return {points:[],start:null,end:null,period,step};
+      // Aggregate timestamps denote bucket starts; position the value at the
+      // centre of the visible part of that bucket, not at a fictitious sample.
+      const points=pts.filter(p=>p.t<=end&&(step>1?p.t+step>start:p.t>=start)).map(p=>{
+        const time=step>1?(Math.max(start,p.t)+Math.min(end,p.t+step))/2:p.t;
+        return {p,t:p.t,x:(time-start)/period};
+      });
+      return {points,start,end,period,step};
+    },
+    setHistoryValueMode(mode){
+      if(!['average','peak'].includes(mode)||mode===this.historyValueMode)return;
+      this.historyValueMode=mode;this.clearChartHover();
+    },
+    chartScale(unit,peak){
+      if(unit==='%')return 100;
+      const floor=unit==='count'?1:unit==='Mbps' ? .01 : 1;
+      const raw=peak>0?peak/4:unit==='count'?1:unit==='bytes'?256*1024:.25;
+      const magnitude=Math.pow(10,Math.floor(Math.log10(Math.max(raw,Number.MIN_VALUE))));
+      let step=Math.max(floor,([1,2,2.5,5,10].find(v=>v*magnitude>=raw)||10)*magnitude);
+      if(unit==='count')step=Math.ceil(step);
+      const max=step*4;
+      return Number.isFinite(max)&&max>0?max:Math.max(floor*4,peak);
+    },
+    // One scale per view and selected statistic. Peak summaries must not
+    // flatten the mean plot; switching to peaks changes both line and scale.
+    get chart() {
+      const defs = {
+        vpn: {label:'VPN', unit:'Mbps', keys:['down_mbps','up_mbps'], labels:['↓ To clients','↑ From clients'], colors:['blue','green'], current:[this.sys.down_mbps,this.sys.up_mbps], available:this.sys.tunnel_available !== false && this.sys.session_totals_available !== false, valid:p=>p.tunnel_available !== false},
+        wan: {label:'WAN', unit:'Mbps', keys:['wan_rx_mbps','wan_tx_mbps'], labels:['↓ Recv','↑ Sent'], colors:['blue','green'], current:[this.sys.net?.rx_mbps,this.sys.net?.tx_mbps], available:this.sys.wan_available !== false, valid:()=>true},
+        cpu:{label:'CPU',unit:'%',keys:['cpu_pct'],labels:['CPU'],colors:['blue'],current:[this.cpuValue],available:true,valid:p=>p.cpu_available !== false},
+        ram:{label:'RAM',unit:'%',keys:['mem_pct'],labels:['RAM'],colors:['amber'],current:[this.ramValue],available:true,valid:p=>p.mem_available !== false},
+        disk:{label:'Disk',unit:'%',keys:['disk_pct'],labels:['Disk'],colors:['blue'],current:[this.diskValue],available:true,valid:()=>true},
+        rss:{label:'RSS',unit:'bytes',keys:['rss_bytes'],labels:['RSS'],colors:['violet'],current:[this.rssValue],available:true,valid:()=>true},
+        sessions:{label:'Sessions',unit:'count',keys:['clients'],labels:['Sessions'],colors:['green'],current:[this.sys.clients],available:this.sys.session_totals_available !== false,valid:p=>p.tunnel_available !== false},
+      };
+      const d = defs[this.chartView] || defs.vpn;
+      const windowData=this.chartWindow;
+      const {start,end,period,step}=windowData;
+      const aggregated=step>1;
+      const peakMode=aggregated&&this.historyValueMode==='peak';
+      const val = (p,key) => d.valid(p) && this.hasMetric(p[key]) && p[key] >= 0 ? p[key] : null;
+      const peakVal=(p,key)=>val(p,key)===null?null:!aggregated?val(p,key):
+        this.hasMetric(p["peak_"+key])&&p["peak_"+key]>=0?Math.max(val(p,key),p["peak_"+key]):null;
+      const points=windowData.points.map(row=>({...row,values:d.keys.map(key=>{
+        const mean=val(row.p,key), peak=peakVal(row.p,key);
+        return {mean,peak,value:peakMode?peak:mean};
+      })}));
+      const values=points.flatMap(p=>p.values.map(v=>v.value)).filter(v=>v!==null);
+      const max=this.chartScale(d.unit,values.length?Math.max(...values):0);
+      const format=v=>!this.hasMetric(v)?'—':d.unit==='bytes'?qeliBytes(v,true):
+        v.toLocaleString(window.qeliLang?.(),{maximumFractionDigits:d.unit==='%'?1:d.unit==='count'?2:3})+
+        (d.unit==='%'?'%':d.unit==='Mbps'?' '+this.qeliT('Mbps'):'');
+      const y=v=>Math.max(0,Math.min(1,1-v/max));
+      const dots=[];
+      const series = d.keys.map((key,index) => {
+        let path='', previousTime=null, highest=null, segmentLength=0, firstDot=null;
+        const finishSegment=()=>{if(segmentLength===1)dots.push(firstDot);segmentLength=0;};
+        for(const row of points){
+          const {value,peak}=row.values[index];
+          if(peak!==null)highest=highest===null?peak:Math.max(highest,peak);
+          if(value===null){finishSegment();previousTime=null;continue;}
+          const gap=previousTime===null||row.t-previousTime>Math.max(5,this.historyStep*1.5)||row.t<previousTime;
+          if(gap){
+            finishSegment();
+            firstDot={key:key+':'+row.t,color:'dash-series-'+d.colors[index],style:'left:'+(row.x*100)+'%;top:'+(y(value)*100)+'%'};
+          }
+          path+=(gap?'M':'L')+(row.x*640).toFixed(2)+','+(y(value)*120).toFixed(2)+' ';
+          segmentLength++;previousTime=row.t;
+        }
+        finishSegment();
+        return {key,label:this.qeliT(d.labels[index]),color:d.colors[index],path:path.trim(),current:format(!this.systemMetricsErr && d.available ? d.current[index] : null),peakLabel:this.qeliT('Peak') + ' ' + format(highest)};
+      });
+      // Tick at natural intervals in the operator's local time zone, rather
+      // than printing equally spaced, arbitrary seconds over a 24-hour chart.
+      const tickStep={300:60,900:180,3600:600,21600:3600,86400:10800}[period];
+      const tickTimes=[];
+      if(end!==null){
+        const offset=new Date(end*1000).getTimezoneOffset()*60;
+        const firstTick=Math.ceil((start-offset)/tickStep)*tickStep+offset;
+        for(let t=firstTick;t<=end;t+=tickStep)tickTimes.push(t);
+      }
+      const acrossDays=end!==null&&new Date(start*1000).toDateString()!==new Date(end*1000).toDateString();
+      const times=tickTimes.map((t,i)=>{
+        const f=(t-start)/period, dayChanged=i>0&&new Date(t*1000).toDateString()!==new Date(tickTimes[i-1]*1000).toDateString();
+        const date=acrossDays&&(i===0||dayChanged);
+        const middle=Math.floor(tickTimes.length/2),edge=i===0||i===tickTimes.length-1;
+        return {key:t,label:this.chartTimeLabel(t,date,false),
+          style:'left:'+(f*100)+'%',className:(f<.04?'dash-time-start':f>.96?'dash-time-end':'')+
+            (!edge&&i%2===1&&tickTimes.length>=7&&!dayChanged?' dash-time-minor':'')+(!edge&&i!==middle?' dash-time-extra':'')};
+      });
+      const inspectable=points.filter(row=>row.values.some(v=>v.value!==null));
+      return { label:this.qeliT(d.label), series, max, aggregated, peakMode, step, period, start,end,format,y,inspectable,dots,
+        ticks:[1,.75,.5,.25,0].map(f=>format(max*f)),times,
+        caption:this.metricsErr ? this.qeliT('Metrics unavailable') : points.length < 2 ? this.qeliT(this.historyPeriod===300?'Collecting metrics…':'No stored history for this period') : qeliTf('History: {}', this.dur(points.at(-1).t-points[0].t)),
+        primaryPath:series[0]?.path || '', secondaryPath:series[1]?.path || '',
+        primaryClass:'dash-plot-line dash-series-' + (series[0]?.color || 'blue'),secondaryClass:'dash-plot-line dash-series-' + (series[1]?.color || 'green')};
+    },
+    get chartTimes(){return this.chart.times;},
+    get chartHoverView(){return this.chartHover||{style:'',dots:[],side:'',time:'',interval:'',rows:[]};},
+    clearChartHover(){this.chartHover=null;},
+    leaveChart(event){if(event.pointerType!=='touch')this.clearChartHover();},
+    setChartHover(chart,row){
+      if(!row||this.metricsErr){this.clearChartHover();return;}
+      const {x,t}=row;
+      const rows=chart.series.map((series,i)=>{
+        const point=row.values[i];
+        return {key:series.key,label:series.label,color:'dash-series-'+series.color,value:chart.format(point.value),
+          detail:chart.aggregated?this.qeliT(chart.peakMode?'Average':'Peak')+' '+chart.format(chart.peakMode?point.mean:point.peak):''};
+      });
+      const dots=rows.flatMap((r,i)=>row.values[i].value===null?[]:[{key:r.key,color:r.color,
+        style:'left:'+(x*100)+'%;top:'+(chart.y(row.values[i].value)*100)+'%'}]);
+      this.chartHover={t,x,style:'--dash-inspect-x:'+(x*100)+'%',side:x>.5?'dash-tooltip-before':'dash-tooltip-after',
+        time:this.chartTimeLabel(t,true,chart.step<60,true),interval:chart.aggregated?qeliTf('Interval: {}',this.dur(chart.step))+' · '+this.qeliT(chart.peakMode?'Peak':'Average'):'',rows,dots};
+    },
+    inspectChart(event){
+      if(event.type==='pointermove'&&event.pointerType==='touch')return;
+      const rect=event.currentTarget.getBoundingClientRect();
+      if(!rect.width||this.metricsErr){this.clearChartHover();return;}
+      const x=Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width));
+      if(this.chartHover&&Math.abs(this.chartHover.x-x)<.4*this.historyStep/this.historyPeriod)return;
+      const chart=this.chart;
+      const nearest=chart.inspectable.reduce((best,row)=>!best||Math.abs(row.x-x)<Math.abs(best.x-x)?row:best,null);
+      // Do not jump across gaps or pretend unrecorded periods contain data.
+      const tolerance=Math.max(chart.step/chart.period*.6,5/rect.width);
+      if(!nearest||Math.abs(nearest.x-x)>tolerance){this.clearChartHover();return;}
+      if(this.chartHover?.t!==nearest.t)this.setChartHover(chart,nearest);
+    },
+    refreshChartHover(){
+      if(!this.chartHover)return;
+      const chart=this.chart;
+      this.setChartHover(chart,chart.inspectable.find(row=>row.t===this.chartHover.t));
+    },
+    inspectChartFocus(event){
+      if(this.chartHover||!event.currentTarget.matches(':focus-visible'))return;
+      const chart=this.chart;this.setChartHover(chart,chart.inspectable.at(-1));
+    },
+    chartKeyboard(event){
+      if(event.key==='Escape'){this.clearChartHover();return;}
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+      event.preventDefault();
+      const chart=this.chart,rows=chart.inspectable;
+      const i=rows.findIndex(row=>row.t===this.chartHover?.t);
+      const next=event.key==='Home'?0:event.key==='End'?rows.length-1:
+        Math.max(0,Math.min(rows.length-1,i<0?rows.length-1:i+(event.key==='ArrowLeft'?-1:1)));
+      this.setChartHover(chart,rows[next]);
+    },
+    async loadOverview(background = false) {
+      if (this.destroyed || (background && this.healthLoading)) return;
+      const sequence = ++this.healthSequence; this.healthLoading = true;
+      try {
+        const reply = await apiFetch('api/transport/health');
+        if (sequence !== this.healthSequence || this.destroyed) return;
+        if (!reply.ok || !Array.isArray(reply.profiles) || !reply.summary ||
+            typeof reply.worker_ok !== 'boolean' || reply.profiles.some(p=>!p || typeof p.name !== 'string' || !Array.isArray(p.alerts))) throw new Error(reply.error || 'Transport health unavailable');
+        this.healthProfiles = reply.profiles; this.healthSummary = reply.summary;
+        this.healthLoaded = true; this.healthError = ''; this.healthWorkerOk = reply.worker_ok;
+        this.healthRecent = !this.pollingPaused && !document.hidden;
+        this.healthAt = Date.now();
+        this.armHealthExpiry();
+        if (this.connectionView === 'peers') {
+          this.syncPeerProfile();
+          await this.loadPeers(true);
+        }
+        if (this.connectionView === 'outbound') await this.loadOutbound(true);
+      } catch (error) {
+        if (sequence === this.healthSequence && !this.destroyed) {
+          this.healthError = error.message; this.healthRecent = false; clearTimeout(this.healthExpiryTimer); this.peerSequence++; this.peerData = null; this.peerLoading = false;
+        }
+      } finally { if (sequence === this.healthSequence && !this.destroyed) this.healthLoading = false; }
+    },
+    async loadRestartAdvisory(force = false) {
+      if (this.destroyed || this.restartAdvisoryPending) return;
+      this.restartAdvisoryPending = true;
+      try {
+        const reply = await apiFetch(force ? 'api/server/restart-advisory?refresh=true' : 'api/server/restart-advisory');
+        if (this.destroyed) return;
+        if (!reply.ok || !['authorized','denied','missing_systemctl','unknown','container','manual'].includes(reply.capability))
+          throw new Error('Restart permission assessment unavailable');
+        this.restartAdvisory = reply; this.restartAdvisoryAt = Date.now(); this.restartAdvisoryError = '';
+      } catch {
+        if (!this.destroyed) this.restartAdvisoryError = 'Restart permission assessment unavailable';
+      } finally { this.restartAdvisoryPending = false; }
+    },
+    async loadSlow(background = false) {
+      if (this.destroyed || (background && this.slowLoading)) return;
+      const sequence = ++this.slowSequence; this.slowLoading = true;
+      // Independent feeds: accounting must remain available if the worker/outgoing client is down.
+      const current = () => !this.destroyed && sequence === this.slowSequence;
+      const read = async (url, apply, errorKey) => {
+        try {
+          const reply = await apiFetch(url);
+          if (!current()) return;
+          if (!reply.ok) throw new Error(reply.error || 'Request failed');
+          apply(reply); this[errorKey] = '';
+        } catch (error) { if (current()) this[errorKey] = error.message; }
+      };
+      try {
+        await Promise.all([
+          read('api/usage/summary', reply => {
+            if (![reply.bytes_sent,reply.bytes_recv].every(v => this.hasMetric(v) && v >= 0)) throw new Error('Usage accounting is unavailable');
+            this.usage = reply;
+          }, 'usageError'),
+          read('api/logs/operations', reply => {
+            if (!Array.isArray(reply.entries)) throw new Error('Operation journal unavailable');
+            this.events = reply.entries; this.eventsLoaded = true;
+            this.eventWriteFailures = Number.isSafeInteger(reply.write_failures) && reply.write_failures >= 0 ? reply.write_failures : 0;
+          }, 'eventError'),
+          this.loadRestartAdvisory(),
+          this.loadOutbound(true),
+        ]);
+      } finally { if (current()) this.slowLoading = false; }
+    },
+    async selectConnections(view) {
+      if (!['inbound','outbound','peers'].includes(view) || this.destroyed) return;
+      this.connectionView = view;
+      if (view === 'inbound') return this.load();
+      if (view === 'outbound') return this.loadOutbound();
+      if (!this.healthFresh) return this.loadOverview();
+      this.syncPeerProfile();
+      return this.resetPeerPage();
+    },
+    get outboundCountLabel() {
+      if (!this.outboundLoaded || this.outboundError || this.outboundListingError || this.pollingPaused) return '—';
+      return String(this.outbound.filter(p=>this.outboundState(p)==='up').length);
+    },
+    get filteredOutbound() {
+      const q = this.outboundSearch.trim().toLowerCase();
+      return this.outbound.filter(p => !q || [p.name,p.user,p.server,p.tun_ip].some(value => String(value || '').toLowerCase().includes(q)));
+    },
+    outboundWire(p) { return p.connected ? (p.running_wire || {}) : p; },
+    outboundProtocol(p) { return window.qeliUi.protocolLabel(this.outboundWire(p).proto); },
+    outboundState(p) { return window.qeliUi.clientState(p, this.outboundError || this.pollingPaused); },
+    outboundLabel(p) { return this.qeliT(window.qeliUi.clientLabel(p, this.outboundState(p))); },
+    outboundTone(p) { return window.qeliUi.clientTone(p, this.outboundState(p)); },
+    outboundAddr(p) { return this.outboundState(p) === 'up' ? p.tun_ip || '—' : '—'; },
+    outboundBytes(p,key) {
+      const value = p.diagnostics?.stats?.[key];
+      return this.outboundState(p) === 'up' && this.hasMetric(value) ? this.fmt(value) : '—';
+    },
+    outboundActionDisabled(p) { return this.outboundPending.includes(p.name) || Boolean(this.outboundError) || this.pollingPaused || (!p.connected && Boolean(this.outboundListingError || p.config_available === false || !p.revision || p.invalid || p.cleanup_error)); },
+    async loadOutbound(background = false) {
+      if (this.destroyed || (background && this.outboundLoading)) return;
+      const sequence = ++this.outboundSequence; this.outboundLoading = true;
+      try {
+        const reply = await apiFetch('api/client/profiles');
+        if (this.destroyed || sequence !== this.outboundSequence) return;
+        if (!reply.ok || !Array.isArray(reply.profiles)) throw new Error(reply.error || 'Request failed');
+        this.outbound = reply.profiles; this.outboundLoaded = true; this.outboundError = ''; this.outboundListingError = reply.listing_error || '';
+      } catch (error) {
+        if (!this.destroyed && sequence === this.outboundSequence) this.outboundError = error.message;
+      } finally { if (!this.destroyed && sequence === this.outboundSequence) this.outboundLoading = false; }
+    },
+    async changeOutbound(p) {
+      if (this.destroyed || this.outboundActionDisabled(p)) return;
+      const {name,connected,revision,gateway} = p;
+      this.outboundPending.push(name);
+      let deferred = false;
+      try {
+        if (!connected && gateway && !await qeliConfirm('Connect full tunnel','All traffic from this host will use the VPN. Connecting can interrupt SSH and access to this panel.',{danger:true,label:'Connect'})) return;
+        if (this.destroyed) return;
+        const action = connected ? 'disconnect' : 'connect';
+        const reply = await apiFetch('api/client/profiles/' + encodeURIComponent(name) + '/' + action, {method:'POST',...(connected ? {} : {headers:{'X-Qeli-Revision':revision}})});
+        if (this.destroyed) return;
+        this.$dispatch('notify',{msg:reply.ok ? reply.message : reply.error,type:reply.ok ? 'success':'error'});
+        if (connected || !reply.ok) await this.loadOutbound();
+        else {
+          const timer = setTimeout(async () => {
+            this.outboundTimers = this.outboundTimers.filter(v=>v!==timer);
+            if (this.destroyed) return;
+            try { await this.loadOutbound(); } finally { this.outboundPending = this.outboundPending.filter(v=>v!==name); }
+          },1500);
+          this.outboundTimers.push(timer); deferred = true;
+        }
+      } catch (error) {
+        if (!this.destroyed) this.$dispatch('notify',{msg:error.message,type:'error'});
+      } finally { if (!this.destroyed && !deferred) this.outboundPending = this.outboundPending.filter(v=>v!==name); }
+    },
+    get peerRows() { return this.peerProfileAvailable ? this.peerData?.pairs || [] : []; },
+    get peerListMessage() {
+      if (this.peerError) return '';
+      if ((this.peerLoading || (!this.peerInventoryKnown && this.healthLoading)) && !this.peerData)
+        return this.qeliT('Loading direct peer status…');
+      if (!this.peerInventoryKnown || (this.peerProfile && !this.peerProfileAvailable) ||
+          (!this.peerProfile && !this.peerInventoryComplete))
+        return this.qeliT('Direct peer status is unavailable');
+      if (!this.peerProfile) return this.qeliT('No eligible direct peer profiles');
+      if (this.peerData?.total === 0)
+        return this.qeliT(this.peerSearch.trim() || this.peerPath ? 'No matching direct peers' : 'No direct peer records in the selected profile');
+      return '';
+    },
+    changePeerProfile() {
+      this.peerProfilePinned = !!this.peerProfile;
+      this.syncPeerProfile();
+      return this.resetPeerPage();
+    },
+    get peerHasNext() { return this.peerData && this.peerData.offset + this.peerData.page_size < this.peerData.total; },
+    get peerHasMultiplePages() { return Boolean(this.peerData && this.peerData.total > this.peerData.page_size); },
+    get peerRange() { return !this.peerData ? '—' : !this.peerHasMultiplePages ? qeliTf('Pairs: {}',this.peerData.total) : qeliPeerRange(this.peerData); },
+    resetPeerPage() { this.peerOffset = 0; this.peerData = null; return this.loadPeers(); },
+    peerPage(direction) {
+      if (!this.peerData || this.peerLoading) return;
+      const next = qeliNextPeerOffset(this.peerData,direction);
+      if (next === null) return;
+      this.peerOffset = next; return this.loadPeers();
+    },
+    async loadPeers(background = false) {
+      if (this.destroyed || this.connectionView !== 'peers') return;
+      if (!this.peerProfileAvailable) {
+        this.peerSequence++; this.peerData = null; this.peerError = ''; this.peerLoading = false; return;
+      }
+      if (background && this.peerLoading) return;
+      const sequence = ++this.peerSequence; this.peerLoading = true; this.peerError = '';
+      const profile = this.peerProfile;
+      try {
+        const v = await qeliReadPeers(profile,this.peerOffset,this.peerSearch,this.peerPath);
+        if (this.destroyed || sequence !== this.peerSequence || this.peerProfile !== profile || this.connectionView !== 'peers') return;
+        this.peerData = v;
+        if (this.peerOffset > 0 && this.peerOffset >= v.total) { this.peerOffset = 0; await this.loadPeers(); }
+      } catch (error) {
+        if (!this.destroyed && sequence === this.peerSequence && this.peerProfile === profile) { this.peerData = null; this.peerError = error.message; }
+      } finally { if (!this.destroyed && sequence === this.peerSequence) this.peerLoading = false; }
+    },
+    peerAccount(pair,index) { return pair.endpoints?.[index]?.user || '—'; },
+    peerAddress(pair,index) { return pair.endpoints?.[index]?.vpn_address || '—'; },
+    peerDirectionKind(pair,index) {
+      const report = pair.endpoints?.[index]?.report;
+      return !report ? 'unreported' : report.stale ? 'stale' : ['udp','tcp','server'].includes(report.path) ? report.path : 'unknown';
+    },
+    peerDirection(pair,index) { return this.qeliT(({udp:'Direct UDP',tcp:'Direct TCP',server:'Via server',unreported:'No reports',stale:'Outdated reports',unknown:'Unknown'})[this.peerDirectionKind(pair,index)]); },
+    peerSharedPath(pair) { const first = this.peerDirectionKind(pair,0); return ['udp','tcp','server'].includes(first) && first === this.peerDirectionKind(pair,1); },
+    peerPathTone(pair,index) { const kind = this.peerDirectionKind(pair,index); return kind === 'udp' || kind === 'tcp' ? 'qeli-tone-success' : kind === 'stale' ? 'qeli-tone-warning' : kind === 'unknown' || kind === 'unreported' ? 'qeli-tone-unknown' : 'qeli-tone-neutral'; },
+    peerPairState(pair) { return this.qeliT(({invited:'Invited',awaiting_ack:'Awaiting acknowledgment',authorized:'Authorized'})[pair.status] || 'Unknown'); },
 
     async load(background = false) {
       if (this.destroyed || (background && this.pendingLoads)) return;
       const sequence = ++this.loadSequence;
       this.pendingLoads++;
-      if (!background) this.loading = true;
+      if (!background) {
+        this.loading = true;
+        if (this.connectionView === 'inbound') this.inboundFresh = false;
+      }
       try {
         const query = new URLSearchParams({
           page: this.requestedPage, per_page: this.pageSize, sort: this.sortMode,
@@ -748,14 +1434,24 @@ function dashboard() {
         const statusRead = Promise.resolve(apiFetch('api/status')).then(st => {
           if (this.destroyed || sequence !== this.loadSequence) return;
           if (!st.ok || !Array.isArray(st.profiles || [])) throw new Error(st.error || qeliT('Request failed'));
-          this.profiles = st.profiles || [];
+          this.profilesKnown = !this.pollingPaused && st.profiles_available !== false;
+          if (this.profilesKnown) this.profiles = st.profiles || [];
           this.warnings = st.warnings || [];
+          this.statusFresh = !this.pollingPaused && !document.hidden;
+          this.statusAt = Date.now();
+          this.statusReadError = '';
+          this.serverHostname = typeof st.hostname === 'string' ? st.hostname : '';
+          this.$dispatch?.('qeli-dashboard-status', st);
+          this.workerOk = typeof st.worker_ok === 'boolean' ? st.worker_ok : null;
+          this.firewall = st.firewall || null;
           this.sessionTotalsAvailable = st.session_totals_available ?? (st.worker_ok !== false);
-          this.clientCount = st.client_count || 0;
-          this.sentBytes = st.bytes_sent || 0;
-          this.recvBytes = st.bytes_recv || 0;
+          this.clientCount = Number.isSafeInteger(st.client_count) && st.client_count >= 0 ? st.client_count : null;
+          this.sentBytes = this.hasMetric(st.bytes_sent) && st.bytes_sent >= 0 ? st.bytes_sent : null;
+          this.recvBytes = this.hasMetric(st.bytes_recv) && st.bytes_recv >= 0 ? st.bytes_recv : null;
+          this.armDataExpiry();
         });
         const clientRead = (async () => {
+          if (this.connectionView !== 'inbound') return;
           let cl = await fetchPage();
           for (const useFirstPage of [false, true]) {
             if (this.destroyed || sequence !== this.loadSequence) return;
@@ -768,66 +1464,107 @@ function dashboard() {
           this.page = cl.pagination.total ? cl.pagination.page : 1;
           this.requestedPage = this.page;
           this.loadedPageSize = cl.pagination.per_page;
+          this.loadedSortMode = query.get('sort');
           this.matchingCount = cl.pagination.total;
           this.clients = cl.clients;
-          this.loaded = true;
+          this.loaded = true; this.inboundFresh = !this.pollingPaused && !document.hidden;
+          this.inboundAt = Date.now(); this.armDataExpiry();
         })();
         const updates = await Promise.allSettled([statusRead, clientRead]);
         if (this.destroyed || sequence !== this.loadSequence) return;
+        if (updates[0].status === 'rejected') {
+          this.statusFresh = false;
+          this.profilesKnown = false;
+          this.statusReadError = updates[0].reason?.message || 'Request failed';
+          this.$dispatch?.('qeli-dashboard-status', {ok:false,error:this.statusReadError});
+        }
+        if (updates[1].status === 'rejected') this.inboundFresh = false;
         const errors = updates.filter(result => result.status === 'rejected')
           .map(result => result.reason?.message || qeliT('Request failed'));
         this.loadError = [...new Set(errors)].join(' · ');
       } catch (e) {
-        if (!this.destroyed && sequence === this.loadSequence) this.loadError = e.message;
+        if (!this.destroyed && sequence === this.loadSequence) {
+          this.inboundFresh = false; this.statusFresh = false; this.statusReadError = e.message; this.loadError = e.message;
+          this.$dispatch?.('qeli-dashboard-status',{ok:false,error:e.message});
+        }
       } finally {
         this.pendingLoads--;
         if (sequence === this.loadSequence) this.loading = false;
       }
     },
 
-    async kick(c) {
-      if (!await qeliConfirm('Kick client',
-                             () => qeliTf('Kick "{}" from "{}"?', c.username, c.profile),
-                             { danger: true, label: 'Kick' })) return;
-      const r = await apiFetch(`api/clients/${encodeURIComponent(c.username)}/kick`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ profile: c.profile }),
-      });
-      if (r.ok) {
-        this.$dispatch('notify', { msg: r.message, type: 'success' });
-        await this.load();
-      } else {
-        this.$dispatch('notify', { msg: r.error, type: 'error' });
-      }
-    },
+    canKick(c) { return !this.destroyed && this.canUseInbound && !this.kickPending.includes(this.kickKey(c)); },
 
-    openBw(c) {
-      this.bwModal = { show: true, username: c.username, profile: c.profile, mbps: c.bandwidth_limit_mbps, saving: false };
+    canOpenBw(c) { return !this.destroyed && this.canUseInbound && !this.bandwidthPending.includes(c.username); },
+    get bwEffectiveLabel() {
+      const limit = this.bwModal.effective;
+      return this.hasMetric(limit) ? (limit > 0 ? qeliTf('{} Mbps',limit) : this.qeliT('Unlimited')) : '—';
+    },
+    get bwValid() { return Number.isInteger(this.bwModal.mbps) && this.bwModal.mbps >= 0 && this.bwModal.mbps <= 4294967295; },
+    get canSaveBw() {
+      const modal = this.bwModal;
+      return !this.destroyed && this.canUseInbound && modal.show && modal.loaded && !modal.loading && !modal.saving &&
+        !this.bandwidthPending.includes(modal.username) && this.bwValid && modal.mbps !== modal.original && !!modal.revision;
+    },
+    bandwidthDraftChanged(){return this.bwModal.show && this.bwModal.loaded && this.bwModal.mbps!==this.bwModal.original;},
+    hasUnsavedChanges(){return this.bandwidthDraftChanged() || this.bwModal.saving;},
+    async closeBw(){
+      const owner=this.bwModal;
+      if(owner.saving)return;
+      if(await qeliMayDiscard(this.bandwidthDraftChanged()) && owner===this.bwModal && !owner.saving)owner.show=false;
+    },
+    async openBw(c) {
+      if (!this.canOpenBw(c)) return;
+      this.bwModal = {show:true,username:c.username,profile:c.profile,effective:c.bandwidth_limit_mbps,
+        mbps:null,original:null,revision:'',loaded:false,loading:false,saving:false,error:''};
+      await this.reloadBw();
+    },
+    async reloadBw() {
+      const modal = this.bwModal;
+      if (this.destroyed || !modal.show || modal.loading || modal.saving || this.bandwidthPending.includes(modal.username)) return;
+      modal.loading = true; modal.loaded = false; modal.error = ''; modal.revision = '';
+      try {
+        const reply = await apiFetch('api/users/' + encodeURIComponent(modal.username), {cache:'no-store'});
+        if (this.destroyed || this.bwModal !== modal || !modal.show) return;
+        const own = reply.user?.bandwidth?.limit_mbps;
+        if (!reply.ok || reply.user?.username !== modal.username || !Number.isInteger(own) || own < 0 || own > 4294967295 ||
+          typeof reply.revision !== 'string' || !/^[0-9a-f]{64}$/.test(reply.revision)) throw new Error(reply.error || 'Could not load individual bandwidth limit.');
+        modal.mbps = own; modal.original = own; modal.revision = reply.revision; modal.loaded = true;
+      } catch (error) {
+        if (!this.destroyed && this.bwModal === modal) modal.error = error.message;
+      } finally { modal.loading = false; }
     },
 
     async saveBw() {
       const modal = this.bwModal;
-      if (this.destroyed || !modal.show || modal.saving) return;
+      if (!this.canSaveBw) return;
       const mbps = modal.mbps;
-      modal.saving = true;
+      modal.saving = true; modal.error = '';
+      this.bandwidthPending.push(modal.username);
       try {
         const r = await apiFetch(`api/clients/${encodeURIComponent(modal.username)}/bandwidth`, {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ profile: modal.profile, mbps: modal.mbps }),
+          method: 'POST', headers: {'Content-Type': 'application/json','X-Qeli-Revision':modal.revision},
+          body: JSON.stringify({ profile: modal.profile, mbps }),
         });
         if (this.destroyed) return;
         if (r.ok) {
           if (this.bwModal === modal && modal.mbps === mbps) modal.show = false;
+          else if (this.bwModal === modal) { modal.loaded = false; modal.revision = ''; modal.error = 'Reload settings before saving again.'; }
           this.$dispatch('notify', { msg: r.message, type: 'success' });
           await this.load();
-        } else this.$dispatch('notify', { msg: r.error, type: 'error' });
+        } else {
+          // A worker-side error may be returned after the disk write. Read
+          // the account again before allowing another mutation.
+          modal.loaded = false; modal.revision = ''; modal.error = r.error || 'Reload settings before saving again.';
+          this.$dispatch('notify', { msg: r.error, type: 'error' });
+        }
       } catch (e) {
+        modal.loaded = false; modal.revision = ''; modal.error = e.message || 'Reload settings before saving again.';
         if (!this.destroyed) this.$dispatch('notify', { msg: e.message, type: 'error' });
-      } finally { modal.saving = false; }
+      } finally { modal.saving = false; this.bandwidthPending = this.bandwidthPending.filter(name=>name!==modal.username); }
     },
 
-  };
+  });
 }
-document.addEventListener('alpine:init', () => Alpine.data('dashboard', dashboard));
+document.addEventListener('alpine:init', () => Alpine.data('dashboard', () => qeliManagedPage('dashboard', dashboard())));
 </script>

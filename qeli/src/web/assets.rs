@@ -16,18 +16,39 @@ const THEME_JS: &str = include_str!("assets/theme.js");
 /// Cache-busting token for the CSS/JS asset URLs. The asset URLs are stable
 /// (`/assets/app.css`), so a stale immutable copy can survive even a hard reload;
 /// appending `?v=<this>` to the links changes the URL whenever any asset's content
-/// changes, forcing browsers to fetch the new version. Derived from the asset
-/// sizes (changes on every rebuild that touches CSS/JS).
+/// changes, forcing browsers to fetch the new version. Hash the contents,
+/// including boundaries, once per process; equal-length edits also invalidate.
 pub fn asset_ver() -> String {
-    format!(
-        "{:x}",
-        APP_CSS
-            .len()
-            .wrapping_mul(1000003)
-            .wrapping_add(ALPINE_JS.len().wrapping_mul(31))
-            .wrapping_add(I18N_JS.len())
-            .wrapping_add(THEME_JS.len().wrapping_mul(17))
-    )
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| content_version(&[APP_CSS, ALPINE_JS, I18N_JS, THEME_JS, FONT_CSS]))
+        .clone()
+}
+
+fn content_version(assets: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for asset in assets {
+        hash.update((asset.len() as u64).to_le_bytes());
+        hash.update(asset.as_bytes());
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn asset_version_changes_for_same_length_edits_and_boundaries() {
+    assert_ne!(
+        content_version(&["ab", "cd"]),
+        content_version(&["ab", "ce"])
+    );
+    assert_ne!(
+        content_version(&["ab", "cd"]),
+        content_version(&["a", "bcd"])
+    );
+    assert_eq!(asset_ver(), asset_ver());
 }
 const INTER_400: &[u8] = include_bytes!("assets/fonts/inter-400.woff2");
 const INTER_500: &[u8] = include_bytes!("assets/fonts/inter-500.woff2");
@@ -131,10 +152,22 @@ mod tests {
     fn panel_grid_controls_and_localized_options_are_embedded() {
         assert!(has_declarations(
             APP_CSS,
-            ".profile-grid",
+            ".transport-detail-stack",
+            &[("display", "grid"), ("align-content", "start")]
+        ));
+        // The dashboard now has a responsive workspace instead of the old
+        // six-column tile grid. Test the shipped layout, including its
+        // narrow-screen single-column rule.
+        assert!(has_declarations(
+            APP_CSS,
+            ".dash-workspace",
             &[("display", "grid")]
         ));
-        assert!(APP_CSS.contains("repeat(6,minmax(0,1fr))"));
+        assert!(has_declarations(
+            APP_CSS,
+            ".dash-workspace",
+            &[("grid-template-columns", "minmax(0,1fr)")]
+        ));
         assert!(has_declarations(
             APP_CSS,
             ".config-profile-nav-body",
@@ -149,7 +182,16 @@ mod tests {
                 ("overflow-wrap", "anywhere")
             ]
         ));
-        assert!(APP_CSS.contains(".transport-kind-udp{"));
+        assert!(has_declarations(
+            APP_CSS,
+            ".badge-tcp,.badge-info,.badge-blue",
+            &[("color", "var(--blue-2)")]
+        ));
+        assert!(has_declarations(
+            APP_CSS,
+            ".badge-udp",
+            &[("color", "#ddd6fe")]
+        ));
         assert!(APP_CSS.contains("select.inp{"));
         assert!(APP_CSS.contains(".inp[type=search]{"));
         assert!(APP_CSS.contains("html[data-theme=light] .badge-udp{"));

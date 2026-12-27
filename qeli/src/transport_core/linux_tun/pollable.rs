@@ -85,16 +85,34 @@ impl Reader {
         self.fd.take();
     }
 
-    pub(super) fn try_recv(&mut self) -> Result<TunPacket, tokio::sync::mpsc::error::TryRecvError> {
+    pub(super) fn try_recv(
+        &mut self,
+        reuse: Option<TunPacket>,
+    ) -> Result<TunPacket, tokio::sync::mpsc::error::TryRecvError> {
         use tokio::sync::mpsc::error::TryRecvError::{Disconnected, Empty};
         if self.stopped() {
             return Err(Disconnected);
         }
-        let buffer = self.available.try_recv().map_err(|e| match e {
-            mpsc::TryRecvError::Empty => Empty,
-            mpsc::TryRecvError::Disconnected => Disconnected,
-        })?;
-        let mut packet = self.packet(buffer);
+        // Only re-read a loan from this raw TUN after its previous bytes have
+        // been consumed synchronously. All exits still recycle through Drop.
+        let mut packet = match reuse {
+            Some(packet)
+                if packet
+                    .on_recycle
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, &self.returned)) =>
+            {
+                packet
+            }
+            other => {
+                drop(other);
+                let buffer = self.available.try_recv().map_err(|e| match e {
+                    mpsc::TryRecvError::Empty => Empty,
+                    mpsc::TryRecvError::Disconnected => Disconnected,
+                })?;
+                self.packet(buffer)
+            }
+        };
         loop {
             match self.read(&mut packet) {
                 Ok(0) => {
@@ -204,6 +222,30 @@ mod tests {
         (input, output, pump)
     }
 
+    #[tokio::test]
+    async fn drain_reuses_the_consumed_loan_and_recycles_on_would_block() {
+        let (input, _output, mut pump) = pump(2);
+        input.send(b"longer").unwrap();
+        input.send(b"two").unwrap();
+        let first = pump.recv_from_tun().await.unwrap();
+        let ptr = first.as_ptr();
+        let second = pump.try_recv_from_tun(Some(first)).unwrap();
+        assert_eq!(second.as_ptr(), ptr);
+        assert_eq!(&*second, b"two");
+        assert!(matches!(
+            pump.try_recv_from_tun(Some(second)),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        input.send(b"a").unwrap();
+        input.send(b"b").unwrap();
+        let a = pump.recv_from_tun().await.unwrap();
+        let b = tokio::time::timeout(Duration::from_secs(1), pump.recv_from_tun())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((&*a, &*b), (&b"a"[..], &b"b"[..]));
+        pump.shutdown().await;
+    }
     #[tokio::test]
     async fn raw_packets_and_writer_preserve_order_and_bytes() {
         let (input, output, mut pump) = pump(2);

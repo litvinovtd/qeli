@@ -1,6 +1,6 @@
 # Qeli documentation — map
 
-[0.8.7 — in development](../../release/RELEASE_NOTES_0.8.7.md) · [Published 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
+[0.8.8 — in development](../../release/RELEASE_NOTES_0.8.8.md) · [Published 0.8.7 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.7).
 
 > Preliminary development performance measurements for 0.8.2 have been withdrawn from publication. Complete original data and reports are retained locally for internal audit. They are not a public release benchmark or a basis for comparing version performance.
 
@@ -88,6 +88,7 @@ Active development direction and implementation plans. These are not end-user in
 | [ROAMING.md](plans/ROAMING.md) | Normative client-roaming implementation plan |
 | [IPV6-IMPLEMENTATION-PLAN.md](plans/IPV6-IMPLEMENTATION-PLAN.md) | IPv6 architecture, stages and release gates |
 | [CLIENT-CONFIG-CORE.md](plans/CLIENT-CONFIG-CORE.md) | Shared Rust INI/URI APIs, removed client duplicates and remaining checks |
+| [MESH-ROUTING-IMPLEMENTATION-PLAN.md](plans/MESH-ROUTING-IMPLEMENTATION-PLAN.md) | Modular three-server routing, vendor-neutral BGP/FRR, primary/backup paths and cross-server Direct Peer |
 
 ## Audits
 
@@ -126,6 +127,9 @@ General analysis, the security model and published benchmarks. Detailed release-
 | [Qeli 0.8.0: 34 VPN modes](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Full dated cross-protocol run, CPU/RSS, and interpretation limits |
 | [Qeli 0.8.6 vs FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP ceilings and CPU on one testbed |
 | [Qeli 0.8.7 Beta: Linux amd64 throughput](reports/benchmarks/qeli_0.8.7_linux_amd64_throughput_68e200b1_2026-12-18.md) | 12 profiles, TCP P1/P4, UDP ceilings, IPv4/IPv6, and tested SHA `68e200b1` |
+| [Qeli dev: Linux amd64 core optimizations](reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md) | Mixed load, UDP ceiling and latency at commit `355321ba`, not a release benchmark |
+| [Qeli 0.8.8: Linux amd64 throughput](reports/benchmarks/qeli_0.8.8_linux_amd64_throughput_1a2d1782_2026-12-27.md) | 12 profiles, TCP P1/P4, UDP ceilings, loss and SHA `1a2d1782` |
+| [Qeli 0.8.8 vs 0.8.7: comparison](reports/benchmarks/qeli_0.8.8_vs_0.8.7_linux_amd64_2026-12-27.md) | Throughput changes, drops per Gbit and comparison limits |
 | [COMPARISON.md](reports/COMPARISON.md) | Comparison with WireGuard, OpenVPN and V2Ray |
 
 ## Technologies and measurements

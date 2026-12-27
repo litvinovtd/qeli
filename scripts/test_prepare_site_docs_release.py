@@ -1,9 +1,12 @@
 """Release preparation must not rewrite history or invent a publication."""
 import copy
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import prepare_site_docs_release as prepare
 
@@ -73,6 +76,16 @@ class PrivateSiteReleaseTests(unittest.TestCase):
         self.assertEqual((self.site / "assets/site.json").read_bytes(), before)
         self.apply()
         self.assertEqual(prepare.plan(self.site, "0.8.4"), {})
+
+    def test_removed_build_option_is_rejected_before_any_write(self):
+        before = (self.site / "assets/site.json").read_bytes()
+        arguments = ["prepare_site_docs_release.py", "--version", "0.8.8",
+                     "--site-root", str(self.site), "--write", "--build"]
+        with mock.patch("sys.argv", arguments), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                prepare.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual((self.site / "assets/site.json").read_bytes(), before)
 
     def test_invalid_version_and_missing_inputs_fail_closed(self):
         for version in ("latest", "0.8.4/path", "0.8"):

@@ -1,6 +1,6 @@
 """⚠️  MAINTAINER-INTERNAL — это НЕ способ собрать qeli под Keenetic самому.
 
-Скрипт кросс-собирает на ПРИВАТНОМ лаб-хосте по SSH (`LAB_SRV`, креды из `QELI_LAB_PASS`)
+Скрипт кросс-собирает на ПРИВАТНОМ лаб-хосте по SSH (`LAB_BUILD`, SSH-ключ из `QELI_LAB_SSH_KEY`)
 — работает только в сети мейнтейнера. Если запустил и получил `Error reading SSH protocol
 banner` / ошибку подключения — причина в этом (ты не в сети того хоста). Чтобы получить
 клиент под Keenetic: возьми готовый per-arch бинарь из GitHub Releases (aarch64/mipsel
@@ -11,13 +11,13 @@ banner` / ошибку подключения — причина в этом (т
   aarch64-unknown-linux-musl  — новые ARM-кинетики (Cortex-A53); Rust1.97.0 + Zig0.13.0.
   mipsel-unknown-linux-musl   — основной парк (MT7621/7628); tier-3 → nightly-2026-06-10 -Zbuild-std.
 
-Линкер/cc для обеих арок — zig (уже стоит на .10) через cargo-zigbuild. Сборка
+Линкер/cc для обеих арок — закреплённый zig на VM302 через cargo-zigbuild. Сборка
 MIPS использует только `client-bin` без `ring`. ARM64 также включает `experimental-peer-client`.
 Скрипт idempotent: ставит недостающие компоненты тулчейна, потом собирает; не падает
 на первой ошибке — печатает оба результата. Готовые бинари тянет в release/keenetic/.
 
-Креды из QELI_LAB_PASS. Запуск:
-    $env:QELI_LAB_PASS="..."; python scripts/build_keenetic.py
+SSH-ключ из QELI_LAB_SSH_KEY. Запуск:
+    python scripts/build_keenetic.py
 """
 import argparse
 import os, sys
@@ -30,7 +30,8 @@ from ssh_command import run_ssh_command
 from router_toolchain import ARCH_TARGETS, ensure_router_toolchain, router_build_command
 from router_source import (sync_router_source, require_router_source_ready,
                            create_router_checkout, restrict_router_crate_types as restrict_crate_types)
-from lab_common import connect, LAB_SRV
+from lab_common import connect, LAB_BUILD
+from native_lab import native_environment
 
 REMOTE_ROOT = None
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,7 @@ def ensure_toolchain(c, targets):
 def build(c, arch, target):
     print(f"### Сборка {arch} ({target})")
     cmd = router_build_command(REMOTE_ROOT, target, BIN)
-    rc, out = run(c, cmd, t=1800)
+    rc, out = run(c, native_environment() + cmd, t=1800)
     print(tail(out, 25))
     print(f"{arch} build rc:", rc)
     print()
@@ -97,10 +98,10 @@ def main():
     check_bundle(REPO_ROOT)
     targets = {args.arch: TARGETS[args.arch]} if args.arch else TARGETS
     try:
-        c = connect(LAB_SRV)
+        c = connect(LAB_BUILD)
     except Exception as e:
         sys.exit(
-            f"\nне достучаться до приватного лаб-хоста мейнтейнера {LAB_SRV[0]}: {type(e).__name__}: {e}\n\n"
+            f"\nне достучаться до приватного лаб-хоста мейнтейнера {LAB_BUILD[0]}: {type(e).__name__}: {e}\n\n"
             "Это ВНУТРЕННИЙ скрипт мейнтейнера — он собирает на приватном лаб-хосте по SSH,\n"
             "это НЕ способ собрать qeli под Keenetic самому. Возьми готовый per-arch бинарь\n"
             "из GitHub Releases (aarch64 / mipsel -unknown-linux-musl); см. docs/*/manuals/KEENETIC-DEPLOY.md.\n"

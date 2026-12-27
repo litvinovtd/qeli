@@ -152,7 +152,7 @@
 "IPv6 bypasses the tunnel" = "IPv6 идёт мимо туннеля";
 "%lld route(s) excluded from the tunnel" = "Маршрутов исключено из туннеля: %lld";
 "Without a pinned key the first connection is trusted blindly" = "Без запиненного ключа первое соединение доверяется на слово";
-"Per-app selection needs MDM on iOS — every app is tunnelled" = "Выбор приложений на iOS требует MDM — в туннель идут все приложения";
+"App selection requires MDM on iOS. The profile’s routes apply to all apps." = "Для выбора приложений в iOS нужен MDM. Маршруты профиля применяются ко всем приложениям.";
 "Server" = "Сервер";
 "Transport" = "Транспорт";
 "Encryption" = "Шифрование";

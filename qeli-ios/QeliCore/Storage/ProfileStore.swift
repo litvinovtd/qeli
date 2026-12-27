@@ -57,7 +57,9 @@ final class ProfileStore: @unchecked Sendable {
         var archive = try JSONDecoder.qeli.decode(ProfileArchive.self, from: plaintext)
         guard !archive.profiles.isEmpty else { throw ProfileStoreError.tooManyProfiles }
         archive.normalize()
-        try Self.validate(archive)
+        // Older local stores used grapheme counts. Keep them readable so the user
+        // can shorten those names without losing access to any saved profile.
+        try Self.validate(archive, readingLegacyStore: true)
         return archive
     }
 
@@ -76,8 +78,8 @@ final class ProfileStore: @unchecked Sendable {
         defaults.set(combined.base64EncodedString(), forKey: blobKey)
     }
 
-    /// Android-compatible plaintext backup schema. Unknown `id` metadata is harmless to
-    /// Android, while retaining it lets two iOS restores preserve profile identity.
+    /// Android and iOS preserve the optional UUID across backup round trips.
+    /// The active row in the portable format is always selected by its index.
     func exportJSON(_ archive: ProfileArchive) throws -> Data {
         var archive = archive
         guard !archive.profiles.isEmpty else { throw ProfileStoreError.tooManyProfiles }
@@ -144,8 +146,7 @@ final class ProfileStore: @unchecked Sendable {
         }
         guard !profiles.isEmpty else { throw ProfileStoreError.notQeliBackup }
         let activeIndex = try Self.readActiveProfileIndex(root, count: profiles.count)
-        var archive = ProfileArchive(activeProfileID: profiles[activeIndex].id, profiles: profiles)
-        archive.normalize()
+        let archive = try ProfileArchive.restoring(profiles, activeIndex: activeIndex)
         try Self.validate(archive)
         return archive
     }
@@ -197,14 +198,15 @@ final class ProfileStore: @unchecked Sendable {
         return result
     }
 
-    static func validate(_ archive: ProfileArchive) throws {
+    static func validate(_ archive: ProfileArchive, readingLegacyStore: Bool = false) throws {
         guard (1...maximumProfiles).contains(archive.profiles.count) else {
             throw ProfileStoreError.tooManyProfiles
         }
         var ids = Set<UUID>()
         for (index, profile) in archive.profiles.enumerated() {
             let name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, profile.name.count <= maximumProfileNameCharacters else {
+            guard !name.isEmpty, ProfileLimits.fitsProfileName(profile.name)
+                || (readingLegacyStore && profile.name.count <= maximumProfileNameCharacters) else {
                 throw ProfileStoreError.invalidProfileName(index + 1)
             }
             guard profile.configText.utf8.count <= maximumConfigBytes else {

@@ -883,6 +883,92 @@ SDK и глобальные настройки не изменялись.
 feed. CI точного среза, проверки архитектур и строгая проверка архива обязательны.
 
 
+### 0.8.8 candidate source pin
+
+The feed pins `f92380b62518a0e67f4bd8e66b9cca601d9903f7`. The client source
+includes adaptive UDP Recordizer behavior, receive-buffer tuning, TUN buffer reuse
+and the updated locked dependencies. Two OpenWrt SDK 24.10.4 Git exports
+using separate empty download directories and different private mirror URLs
+produced identical `qeli-0.8.8.tar.zst` archives (37,762,838 bytes), SHA-256
+`34e122af2a79cd2801fc42df6ab608a942269a043da6489631c352d35010b59c`.
+SDK `prepare` matched all 4,027 tracked files at the pinned commit.
+The public HTTPS URL is unchanged. This check covers source export and
+preparation, not a public clone, SDK compilation, an IPK or router runtime.
+
+В рецепте закреплён коммит `f92380b62518a0e67f4bd8e66b9cca601d9903f7`.
+В клиент вошли изменения UDP Recordizer и автоподбора буферов приёма,
+повторное использование буферов TUN и обновлённые версии зависимостей.
+Два экспорта Git через OpenWrt SDK 24.10.4 с разными адресами приватного
+зеркала и отдельными пустыми каталогами загрузки дали одинаковый архив
+`qeli-0.8.8.tar.zst` (37762838 байт) с указанным выше SHA-256.
+При выполнении `prepare` содержимое всех файлов (4027) совпало с коммитом.
+Публичный HTTPS-адрес не менялся. Проверены экспорт и подготовка исходников,
+но не загрузка с GitHub, компиляция в SDK, сборка IPK или работа на роутере.
+
+### Previous 0.8.8 candidate source pin after scoped license-policy review
+
+The feed previously pinned `f5e4f437401bb07edba8c8d18ff1283902f8c1e2`, adding only the reviewed
+`foldhash 0.2.0` Zlib policy exception and changelog clarification to the previous
+candidate; compiled core inputs are unchanged. Two actual SDK 24.10.4 Git exports
+through distinct private mirror URLs produced the same `qeli-0.8.8.tar.zst`
+(37,615,078 bytes), SHA-256
+`839fc4174d87877ab831032ad9c139d7de9961385cd85f285e783c2fc89a0223`.
+SDK `prepare` matched all 4,014 tracked files with the pinned full commit.
+The public source URL is unchanged. This qualifies source export/prepare only,
+not SDK compilation, an IPK or physical router behavior.
+
+Прежний pin включал только узкое разрешение лицензии `foldhash 0.2.0` и пояснение
+ченджлога; компилируемые исходники ядра не менялись. Два реальных SDK-экспорта
+совпали, `prepare` сверил 4014 файлов с закреплённым коммитом. Публичный URL прежний.
+Это проверка исходного архива, а не SDK/IPK-сборки или физического роутера.
+
+### Previous 0.8.8 candidate source pin after dependency and CI fixes
+
+The feed previously pinned `6bdbd062a590567fb57cd10c30d91a2696070192`, preserving the core
+audit fixes and adding the SQLite update and CI feature-matrix fixes. Two actual
+SDK 24.10.4 Git exports through distinct private mirror URLs produced the same
+`qeli-0.8.8.tar.zst` (37,611,235 bytes), SHA-256
+`af180617bfe63386213a7a4f5b65b137e84a6f893b0868a6e93c070456a72731`.
+SDK `prepare` matched all 4,014 tracked files with the pinned full commit.
+This verifies source export and preparation, not SDK compilation, an IPK or a
+physical router. The public source URL is unchanged; the pinned `qeli/` tree
+must match the release candidate.
+
+Прежний рецепт закреплял срез с обновлением SQLite и исправлениями CI, сохранивший
+доработки ядра. Два реальных экспорта SDK дали одинаковый архив; `prepare`
+сверил 4014 файлов с полным закреплённым коммитом. Это проверка исходного архива,
+а не SDK/IPK-сборки или физического роутера. Публичный URL прежний, дерево `qeli/`
+должно совпадать с кандидатом выпуска.
+
+### Previous 0.8.8 candidate source pin after the core audit
+
+The feed previously pinned `8740796bc3868b0058036593ecf8bdbdec1f91e1`, including the PMTU,
+GSO and statistics fixes. Two SDK 24.10.4 Git exports through distinct private
+mirror URLs produced the same `qeli-0.8.8.tar.zst` (37,585,417 bytes), SHA-256
+`1c93171ea213e29d08ac5586801f12986f7de9713af7d548ea5b4f5ac304ba7a`.
+SDK `prepare` matched all 4,036 tracked files with the pinned commit. The
+committed recipe passed the source gate against the actual archive. This evidence
+covers source export and preparation; SDK compilation and router runtime require
+separate verification. The public source URL is unchanged.
+
+Прежний рецепт закреплял срез после аудита ядра. Два экспорта SDK дали одинаковый
+архив, а `prepare` подтвердил соответствие 4036 файлов закреплённому коммиту.
+Проверка source gate прошла. Отдельно проверяются компиляция SDK и работа на роутере.
+
+### Previous 0.8.8 candidate source pin
+
+The feed previously pinned `9bee388722a2b6fc4024b56f2d1c4e46e1c99667`. Two stock OpenWrt SDK 24.10.4 Git exports with
+empty download directories and distinct private mirror URLs produced the
+same `qeli-0.8.8.tar.zst` (37,407,055 bytes), SHA-256
+`3ecc4c70bf65c96bff0dd22d9d4cdc643a3430141fa0de98081927e2d6cbd9ad`. SDK `prepare` matched all 3,961 tracked
+files. The public source URL is unchanged. This check covers the archive,
+not an IPK build or an in-device update.
+
+Два экспорта SDK дали одинаковый исходный архив, а `prepare` сверил
+3961 файлов с закреплённым коммитом. Публичный URL прежний.
+Это проверка исходников, а не готового IPK или обновления роутера.
+
+
 ### 0.8.7 candidate source pin
 
 The feed pins `7ed5af8d41c908c3922d050aa03f485253e278f0`.

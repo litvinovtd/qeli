@@ -7,7 +7,8 @@ package com.qeli
 internal object ProfileAppsEditor {
     fun replace(ini: String, mode: String, packages: List<String>): String {
         require(mode in setOf("all", "include", "exclude")) { "invalid per-app mode" }
-        val active = mode != "all" && packages.isNotEmpty()
+        val active = mode != "all"
+        require(!active || packages.isNotEmpty()) { "Select at least one app or choose all apps." }
         var inQeli = false
         var foundQeli = false
         return buildString {

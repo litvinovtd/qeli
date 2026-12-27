@@ -13,7 +13,8 @@ commits, but the local jemalloc gate stayed green and nobody looked at CI):
                  32-bit clients compile. Needs `gh` authenticated.
   2. 32-bit    — optional belt-and-suspenders: cross-build the mipsel + armv7
                  router client on the lab, independent of CI. Runs only when
-                 QELI_LAB_PASS is set; host from QELI_LAB_SERVER (default .10).
+                 the build VM SSH key is available; host from QELI_LAB_BUILD
+                 (default VM302, 192.168.50.81).
                  Builds a private immutable Git snapshot with the common pinned
                  router recipe, then verifies artifact SHA256 and static target ELF.
                  Dirty source/recipe inputs fail before SSH; no artifacts are published.
@@ -36,8 +37,8 @@ Exit non-zero if any gate fails, so it can front a release script.
   python scripts/release_preflight.py [branch]      # branch default: current
 
 Environment:
-  QELI_LAB_PASS           enables gate 2 (SSH password for root on the lab host)
-  QELI_LAB_SERVER         lab host (default 10.66.116.10)
+  QELI_LAB_SSH_KEY        SSH key for the build VM (default ~/.ssh/id_ed25519)
+  QELI_LAB_BUILD          build host (default 192.168.50.81)
   QELI_OPENWRT_SOURCE_ARCHIVE
                           local SDK-generated Source archive for mandatory gate 3
   QELI_LAB_SRC            obsolete; private committed-source checkout is always used
@@ -50,7 +51,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-from native_lab import connect_lab
+from native_lab import LAB_BUILD, connect_lab
+from lab_common import lab_ssh_key
 from router_release_gate import verify_router_release
 from release_ci_gate import check_release_ci
 from openwrt_source_gate import check_openwrt_source
@@ -102,8 +104,8 @@ def main(argv=None, root=ROOT):
 
     # ── Gate 2: 32-bit router cross-build on the lab (optional) ──────────────────
     lab_pass = os.environ.get("QELI_LAB_PASS", "")
-    if not lab_pass:
-        print("\n=== Gate 2: 32-bit lab build — SKIPPED (QELI_LAB_PASS unset) ===")
+    if not lab_pass and not os.path.isfile(lab_ssh_key()):
+        print("\n=== Gate 2: 32-bit lab build — SKIPPED (SSH key unavailable) ===")
     else:
         print("\n=== Gate 2: 32-bit router cross-build on the lab ===")
         connection = None
@@ -113,8 +115,7 @@ def main(argv=None, root=ROOT):
             snapshot = committed_crate_archive(ROOT)
             if snapshot[0] != source_commit:
                 raise RuntimeError("router snapshot differs from the preflight commit")
-            host = os.environ.get("QELI_LAB_SERVER", "10.66.116.10")
-            connection = connect_lab(host, "root", lab_pass)
+            connection = connect_lab(*LAB_BUILD, lab_pass)
             if os.environ.get("QELI_LAB_SRC"):
                 print("  QELI_LAB_SRC is obsolete: using a private committed-source checkout")
             report = verify_router_release(connection, ROOT, snapshot=snapshot)

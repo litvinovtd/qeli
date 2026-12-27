@@ -151,4 +151,60 @@ final class VPNConfigTests: XCTestCase {
         XCTAssertTrue(native.contains("gateway = true"))
         XCTAssertFalse(try VPNConfig(parsing: "[qeli]\nserver = vpn.example.com:443\n").allowUnpinnedTofu)
     }
+
+    func testPortableEditsAndMinimalProbe() throws {
+        let base = "[qeli]\nserver = [2001:db8::1]:443\nproto = udp\nuser = demo\npass = demo-pass\nbind_static = false\n"
+        for spelling in ["true", "TRUE", "yes", "on", "1"] {
+            let text = base + "peer_direct = \(spelling)\nroaming = required\n"
+            let cfg = try VPNConfig(parsing: text)
+            XCTAssertTrue(cfg.peerDirectEnabled)
+            XCTAssertEqual(cfg.roamingPolicy, "required")
+            let probe = try cfg.toTransportProbeINI()
+            XCTAssertFalse(probe.contains("demo-pass"))
+            XCTAssertTrue(probe.contains("2001:db8::1"))
+            let updated = try ConfigCore.patchProfileValue(text, key: "roaming", value: "off")
+            XCTAssertEqual(try VPNConfig(parsing: updated).roamingPolicy, "off")
+        }
+    }
+
+    func testMobileProfileIdentityAndNameLimit() {
+        XCTAssertTrue(ProfileLimits.fitsProfileName(String(repeating: "😀", count: 128)))
+        XCTAssertFalse(ProfileLimits.fitsProfileName(String(repeating: "😀", count: 129)))
+        let selected = UUID(), live = UUID()
+        var snapshot = TunnelSnapshot()
+        snapshot.profileID = live
+        snapshot.phase = .connected
+        XCTAssertEqual(snapshot.displayedProfileID(selected: selected), live)
+        snapshot.phase = .disconnected
+        XCTAssertEqual(snapshot.displayedProfileID(selected: selected), selected)
+    }
+
+    func testAppFilterSurvivesEditsWhileIOSReportsActualRoutes() throws {
+        for mode in ["include", "exclude"] {
+            let text = "[qeli]\nserver = example.com:443\ngateway = false\napps_mode = \(mode)\napps = com.example.app\n"
+            let edited = try ConfigCore.patchProfileValue(text, key: "roaming", value: "off")
+            let values = try ConfigCore.readProfileValues(edited)
+            XCTAssertTrue(ProtectionSummary.requestsAppSelection(values["apps_mode"] as? String))
+            let config = try VPNConfig(parsing: edited)
+            XCTAssertEqual(config.apps, ["com.example.app"])
+            XCTAssertEqual(config.appsMode, mode)
+            let summary = ProtectionSummary(config: config)
+            XCTAssertEqual(summary.scope, .splitRoutes)
+            XCTAssertTrue(summary.warnings.contains(.perAppNotApplied))
+            XCTAssertFalse(summary.carriesEverything)
+        }
+        XCTAssertFalse(ProtectionSummary.requestsAppSelection("all"))
+        XCTAssertFalse(ProtectionSummary.requestsAppSelection(nil))
+    }
+
+    func testPortableBackupSelectsTheIntendedRowAfterRepairingDuplicateIDs() throws {
+        let first = Profile(name: "first", configText: "first")
+        let second = Profile(id: first.id, name: "second", configText: "second")
+        let restored = try ProfileArchive.restoring([first, second], activeIndex: 1)
+        XCTAssertEqual(restored.profiles[0].id, first.id)
+        XCTAssertNotEqual(restored.profiles[1].id, first.id)
+        XCTAssertEqual(restored.activeProfileID, restored.profiles[1].id)
+        XCTAssertThrowsError(try ProfileArchive.restoring([first], activeIndex: 1))
+        XCTAssertThrowsError(try ProfileArchive.restoring([], activeIndex: 0))
+    }
 }

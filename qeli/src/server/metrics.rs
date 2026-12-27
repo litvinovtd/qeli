@@ -30,6 +30,13 @@ pub struct Point {
     pub cpu_pct: f64,
     pub mem_pct: f64,
     pub clients: usize,
+    pub wan_rx_mbps: Option<f64>,
+    pub wan_tx_mbps: Option<f64>,
+    pub disk_pct: Option<f64>,
+    pub rss_bytes: Option<u64>,
+    pub tunnel_available: bool,
+    pub cpu_available: bool,
+    pub mem_available: bool,
 }
 
 /// Previous-sample counters needed to turn monotonic totals into rates.
@@ -48,6 +55,8 @@ pub struct MetricsState {
     history: Mutex<VecDeque<Point>>,
     latest: Mutex<Value>,
     prev: Mutex<Prev>,
+    service_started_at: Option<u64>,
+    pub(crate) statistics: Arc<super::statistics::Statistics>,
     /// Data-plane worker pid (set by the supervise loop on each (re)spawn).
     pub worker_pid: AtomicI32,
 }
@@ -58,6 +67,8 @@ impl MetricsState {
             history: Mutex::new(VecDeque::with_capacity(HISTORY_LEN)),
             latest: Mutex::new(json!({"ok": true, "warming_up": true})),
             prev: Mutex::new(Prev::default()),
+            service_started_at: process_started_at_unix(),
+            statistics: Arc::new(super::statistics::Statistics::default()),
             worker_pid: AtomicI32::new(0),
         }
     }
@@ -70,7 +81,53 @@ impl MetricsState {
     /// Throughput / CPU / mem ring buffer (for the dashboard chart).
     pub async fn history_json(&self) -> Value {
         let h = self.history.lock().await;
-        json!({ "ok": true, "points": h.iter().cloned().collect::<Vec<_>>() })
+        json!({ "ok": true, "points": h.iter().cloned().collect::<Vec<_>>(),
+            "until": h.back().map(|p| p.t).unwrap_or_else(|| super::usage::now_unix().max(0) as u64) })
+    }
+}
+
+/// Separate slow I/O task: do not make the 1 Hz sampler wait on SQLite or
+/// the usage sidecar. A delayed or failed write never blocks tunnel traffic.
+pub async fn run_history_writer(
+    metrics: Arc<MetricsState>,
+    usage: Arc<super::usage::UsageStore>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let stats = metrics.statistics.clone();
+    let mut tick = tokio::time::interval(Duration::from_secs(15));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_users = None;
+    while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
+        if !stats.enabled() {
+            last_users = None;
+            continue;
+        }
+        let t = super::usage::now_unix().max(0) as u64;
+        let users = if last_users.is_none_or(|last: u64| t.saturating_sub(last) >= 300) {
+            match usage.reload_snapshot_async().await {
+                Ok(snapshot) => Some(snapshot),
+                Err(e) => {
+                    log::debug!("Statistics usage snapshot unavailable: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let points = metrics
+            .history
+            .lock()
+            .await
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let writer = stats.clone();
+        let sampled_users = users.is_some();
+        match tokio::task::spawn_blocking(move || writer.record(&points, users, t)).await {
+            Ok(Ok(())) if sampled_users => last_users = Some(t),
+            Ok(_) => {}
+            Err(e) => log::warn!("Statistics writer task failed: {e}"),
+        }
     }
 }
 
@@ -87,17 +144,19 @@ impl Default for MetricsState {
 pub async fn run_sampler(
     metrics: Arc<MetricsState>,
     tun_names: Vec<String>,
+    panel_enabled: bool,
+    socket_path: String,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while crate::profile_tasks::worker_tick(&mut tick, &mut shutdown).await {
-        sample_once(&metrics, &tun_names).await;
+        // A slow statistics initialization may finish after supervisor startup.
+        // Headless, opted-out deployments pay only the dormant timer tick.
+        if panel_enabled || metrics.statistics.enabled() {
+            sample_with_socket(&metrics, &tun_names, &socket_path).await;
+        }
     }
-}
-
-async fn sample_once(m: &MetricsState, tun_names: &[String]) -> bool {
-    sample_with_socket(m, tun_names, &crate::server::control::control_socket_path()).await
 }
 
 async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path: &str) -> bool {
@@ -139,6 +198,9 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
     };
     let bytes_now = aggregate.map(|total| (total.bytes_sent, total.bytes_recv));
     let (up_mbps, down_mbps) = tunnel_rates(prev.bytes, bytes_now, dt);
+    let tunnel_available = prev.bytes.is_some() && bytes_now.is_some();
+    let wan_available = prev.net.is_some() && net_now.is_some();
+    let cpu_available = prev.cpu.is_some() && cpu_now.is_some();
 
     prev.cpu = cpu_now;
     prev.proc_cpu = proc_now;
@@ -159,13 +221,22 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
         0.0
     };
 
+    let disk = disk_pct("/").map(round1);
+    let rss = proc_now.map(|sample| sample.rss_bytes);
     let point = Point {
         t,
-        up_mbps: round1(up_mbps),
-        down_mbps: round1(down_mbps),
+        up_mbps,
+        down_mbps,
         cpu_pct: round1(cpu_pct),
         mem_pct: round1(mem_pct),
         clients,
+        wan_rx_mbps: wan_available.then_some(rx_mbps),
+        wan_tx_mbps: wan_available.then_some(tx_mbps),
+        disk_pct: disk,
+        rss_bytes: rss,
+        tunnel_available,
+        cpu_available,
+        mem_available: mem_total > 0,
     };
     {
         let mut h = m.history.lock().await;
@@ -176,23 +247,29 @@ async fn sample_with_socket(m: &MetricsState, tun_names: &[String], socket_path:
     }
 
     let (l1, l5, l15) = load.unwrap_or((0.0, 0.0, 0.0));
-    let proc_rss = proc_now.map(|sample| sample.rss_bytes).unwrap_or(0);
+    let proc_rss = rss.unwrap_or(0);
     let snap = json!({
         "ok": true,
         "t": t,
         "uptime_secs": uptime_secs().unwrap_or(0),
+        "service_started_at": m.service_started_at,
         "cpu_pct": round1(cpu_pct),
         "cores": cores,
         "mem_used": mem_used,
         "mem_total": mem_total,
         "mem_pct": round1(mem_pct),
         "load": [round2(l1), round2(l5), round2(l15)],
-        "disk_pct": disk_pct("/").map(round1),
+        "disk_pct": disk,
+        "cpu_available": cpu_available,
+        "mem_available": mem_total > 0,
+        "rss_available": rss.is_some(),
+        "wan_available": wan_available,
+        "tunnel_available": tunnel_available,
         "proc": { "pid": pid, "cpu_pct": round1(proc_pct), "rss_bytes": proc_rss },
-        "net": { "rx_mbps": round1(rx_mbps), "tx_mbps": round1(tx_mbps) },
+        "net": { "rx_mbps": rx_mbps, "tx_mbps": tx_mbps },
         "conns": { "tcp": tcp, "udp": udp },
-        "up_mbps": round1(up_mbps),
-        "down_mbps": round1(down_mbps),
+        "up_mbps": up_mbps,
+        "down_mbps": down_mbps,
         "clients": clients,
         "worker_responding": live.worker_ok,
         "session_totals_available": aggregate.is_some(),
@@ -333,6 +410,27 @@ fn uptime_secs() -> Option<u64> {
     let l = read_first_line("/proc/uptime")?;
     let f: f64 = l.split_whitespace().next()?.parse().ok()?;
     Some(f as u64)
+}
+
+/// Convert procfs process start ticks to Unix seconds. This is measured once
+/// for the supervisor itself, not the data-plane worker or the host's boot.
+fn process_start_timestamp(boot: u64, ticks: u64, ticks_per_second: i64) -> Option<u64> {
+    let hz = u64::try_from(ticks_per_second).ok().filter(|&hz| hz > 0)?;
+    boot.checked_add(ticks / hz)
+}
+
+fn process_started_at_unix() -> Option<u64> {
+    let pid = i32::try_from(std::process::id()).ok()?;
+    let start_ticks = proc_stat(pid)?.start_ticks;
+    let boot = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("btime ")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })?;
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as i64;
+    process_start_timestamp(boot, start_ticks, hz)
 }
 
 /// Used-space percentage of the filesystem holding `path`, via statvfs(3).
@@ -567,6 +665,19 @@ mod tests {
         assert!(proc_stat(0).is_none());
     }
 
+    #[test]
+    fn service_start_uses_process_ticks_not_host_uptime() {
+        assert_eq!(process_start_timestamp(1000, 2500, 100), Some(1025));
+        assert_eq!(process_start_timestamp(1000, 2500, 0), None);
+        assert_eq!(process_start_timestamp(u64::MAX, 100, 100), None);
+        let started = process_started_at_unix().expect("Linux process start timestamp");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(started > 0 && started <= now);
+    }
+
     #[tokio::test]
     async fn sampler_recovers_from_real_control_disconnect_without_traffic_spike() {
         use std::os::unix::fs::DirBuilderExt;
@@ -594,7 +705,7 @@ mod tests {
             None,
             None,
             Some((1_000_125_000, 2_000_250_000)),
-            Some((1_000_250_000, 2_000_500_000)),
+            Some((1_000_126_250, 2_000_252_500)),
         ];
         let responder = tokio::spawn(async move {
             for (index, reply) in replies.into_iter().enumerate() {
@@ -647,7 +758,7 @@ mod tests {
             (false, false, 0.0, 0.0),
             (true, false, 0.0, 0.0),
             (true, true, 0.0, 0.0),
-            (true, true, 2.0, 1.0),
+            (true, true, 0.02, 0.01),
         ] {
             m.prev.lock().await.at = Some(Instant::now() - Duration::from_secs(1));
             assert_eq!(
@@ -655,15 +766,31 @@ mod tests {
                 responding
             );
             let snapshot = m.latest_json().await;
+            assert_eq!(snapshot["service_started_at"], json!(m.service_started_at));
             assert_eq!(snapshot["worker_responding"], responding);
             assert_eq!(snapshot["session_totals_available"], available);
-            assert_eq!(snapshot["up_mbps"], up);
-            assert_eq!(snapshot["down_mbps"], down);
+            // Real elapsed time includes the fixture RPC; compare raw rates
+            // with a tolerance rather than relying on one-decimal rounding.
+            assert!((snapshot["up_mbps"].as_f64().unwrap() - up).abs() < 0.002);
+            assert!((snapshot["down_mbps"].as_f64().unwrap() - down).abs() < 0.001);
         }
         responder.await.unwrap();
         assert_eq!(
             m.history_json().await["points"].as_array().unwrap().len(),
             5
         );
+        let history = m.history_json().await;
+        let points = history["points"].as_array().unwrap();
+        assert_eq!(points[0]["tunnel_available"], false);
+        assert_eq!(points[1]["tunnel_available"], false);
+        assert_eq!(points[2]["tunnel_available"], false);
+        assert_eq!(points[3]["tunnel_available"], false);
+        assert_eq!(points[4]["tunnel_available"], true);
+        assert!(points[4]["up_mbps"].as_f64().unwrap() > 0.0);
+        assert!(points[4]["down_mbps"].as_f64().unwrap() > 0.0);
+        assert_eq!(history["until"], points[4]["t"]);
+        for key in ["wan_rx_mbps", "wan_tx_mbps", "disk_pct", "rss_bytes"] {
+            assert!(points[4].get(key).is_some());
+        }
     }
 }

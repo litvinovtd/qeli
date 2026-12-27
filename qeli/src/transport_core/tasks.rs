@@ -51,6 +51,14 @@ pub(crate) struct TaskHandle {
 }
 
 impl TaskHandle {
+    /// Observe termination without aborting the task or consuming its completion.
+    #[cfg(feature = "client")]
+    pub(crate) fn is_finished(&self) -> bool {
+        self.abort
+            .as_ref()
+            .is_none_or(tokio::task::AbortHandle::is_finished)
+    }
+
     pub(crate) async fn finish(&mut self) {
         if let Some(abort) = &self.abort {
             abort.abort();

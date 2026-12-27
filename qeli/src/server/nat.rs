@@ -235,6 +235,14 @@ pub(crate) fn resolve_wan_ipv6(configured_iface: &str) -> Option<String> {
     }
 }
 
+/// Preserve the historical IPv4 spelling while allowing any interface to be pinned.
+pub(super) fn nat44_interface(value: &str) -> Option<&str> {
+    match value.trim() {
+        "" | "auto" | "eth0" => None,
+        value => Some(value.strip_prefix("if:").unwrap_or(value)),
+    }
+}
+
 fn resolve_wan_until(
     configured: &str,
     ipv6: bool,
@@ -242,12 +250,16 @@ fn resolve_wan_until(
     budget: Budget,
 ) -> anyhow::Result<Option<String>> {
     budget.check()?;
-    let configured = configured.trim();
-    let selected = if configured.is_empty() || (!ipv6 && configured == "eth0") {
-        detect_wan_until(ipv6, require_default, budget)
+    let configured = if ipv6 {
+        let name = configured.trim();
+        (!name.is_empty()).then_some(name)
     } else {
-        Ok(Some(configured.to_string()))
-    }?;
+        nat44_interface(configured)
+    };
+    let selected = match configured {
+        Some(name) => Some(name.to_string()),
+        None => detect_wan_until(ipv6, require_default, budget)?,
+    };
     if let Some(wan) = selected.as_deref() {
         // iptables -o accepts a name that does not exist yet. Such a rule would
         // silently become active if an unrelated link later acquired that name.
@@ -628,8 +640,7 @@ pub fn setup(
             "`iptables` is not installed (apt install iptables) — required for routing.nat.enabled"
         )
         })?;
-        // WAN: an explicit, non-default interface wins; otherwise auto-detect. The config
-        // default "eth0" is treated as "auto" (it's just a placeholder).
+        // Pin a named uplink or require a unique default route in auto mode.
         let wan = resolve_wan_until(configured_iface, false, true, budget)?.ok_or_else(|| {
             anyhow::anyhow!(
                 "could not auto-detect the WAN interface; set routing.nat.interface explicitly"
@@ -2017,6 +2028,15 @@ mod tests {
             chain_policy_from_output(b"-P FORWARD ACCEPT unexpected\n", "FORWARD"),
             None
         );
+    }
+
+    #[test]
+    fn nat44_distinguishes_the_legacy_placeholder_from_a_pinned_name() {
+        for value in ["", "auto", "eth0"] {
+            assert_eq!(super::nat44_interface(value), None);
+        }
+        assert_eq!(super::nat44_interface("if:eth0"), Some("eth0"));
+        assert_eq!(super::nat44_interface(" ens3 "), Some("ens3"));
     }
 
     #[test]

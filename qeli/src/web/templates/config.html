@@ -4,18 +4,17 @@
   <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3 mb-5">
     <div class="flex flex-wrap items-center gap-3">
       <!-- View toggle -->
-      <div class="segmented dui-join" role="group" aria-label="Configuration editor view">
+      <div class="segmented dui-join qeli-page-segments" role="group" aria-label="Configuration editor view">
         <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :disabled="action || loading || saving || restarting" :aria-pressed="view==='form'"
           @click="switchView('form')">Form</button>
         <button class="dui-btn dui-btn-sm dui-btn-ghost dui-join-item qeli-segment" type="button" :disabled="action || loading || saving || restarting" :aria-pressed="view==='raw'"
           @click="switchView('raw')">INI</button>
       </div>
-      <div x-show="dirty" class="badge dui-badge dui-badge-sm" style="background:#422006;color:#fbbf24">● Unsaved changes</div>
+      <div x-show="dirty" class="badge dui-badge dui-badge-sm badge-warning">● Unsaved changes</div>
       <div x-show="loading" class="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="reloadCurrent()" :disabled="action || loading || saving || restarting" title="Reload the config from disk (discards unsaved edits)">Reload</button>
-      <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="openHistory()" :disabled="action || dirty || hasReservationDraft() || loading || saving || restarting" title="Restore a private snapshot created before a panel save">History</button>
       <button class="btn btn-ghost dui-btn dui-btn-sm dui-btn-ghost" @click="view==='raw' ? saveRaw() : save()" :disabled="action || !loaded || loading || !dirty || saving || restarting">
         <div x-show="saving" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
         <svg x-show="!saving" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/></svg>
@@ -24,23 +23,23 @@
       <button class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="applyRestart()" :disabled="action || !loaded || loading || saving || restarting"
          :title="qeliT(dirty ? 'Save changes and confirm any required restart' : 'Restart the server and disconnect active VPN sessions')">
         <div x-show="restarting" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-        <svg x-show="!restarting" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+        <span x-show="!restarting" class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" aria-hidden="true"></span>
         <span x-text="restarting ? 'Restarting…' : ((dirty || needsFullRestart) ? 'Apply & Restart' : 'Restart server')"></span>
       </button>
     </div>
   </div>
 
-  <div x-show="loadError" x-cloak class="card p-4 mb-5 text-red-300 dui-card" role="alert" x-text="loadError"></div>
-  <div x-show="loaded && defaultsError" x-cloak class="card p-4 mb-5 text-red-300 dui-card" role="alert" x-text="defaultsError"></div>
-  <div x-show="loaded && needsFullRestart" x-cloak class="card p-4 mb-5 text-sm dui-card" role="status">
+  <div x-show="loadError" x-cloak class="qeli-notice" data-kind="error" role="alert" x-text="loadError"></div>
+  <div x-show="loaded && defaultsError" x-cloak class="qeli-notice" data-kind="error" role="alert" x-text="defaultsError"></div>
+  <div x-show="loaded && needsFullRestart" x-cloak class="qeli-notice" data-kind="warning" role="status">
     <strong>Full Qeli restart pending.</strong>
     <span>Use Apply &amp; Restart on systemd, or restart the entire container.</span>
   </div>
 
   <!-- Restart hint -->
-  <div class="flex items-start gap-3 p-4 rounded-xl mb-5 text-sm" style="background:linear-gradient(180deg,rgba(74,158,255,.06),transparent),var(--bg-2);border:1px solid rgba(74,158,255,.22)">
-    <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-    <span style="color:var(--txt-mut)">Saving applies compatible changes immediately. If other changes require a restart, the panel asks before disconnecting active sessions.</span>
+  <div class="qeli-context-note mb-4">
+    <span class="qeli-icon qeli-icon-info w-4 h-4" aria-hidden="true"></span>
+    <span>Saving applies compatible changes immediately. If other changes require a restart, the panel asks before disconnecting active sessions.</span>
   </div>
 
   <!-- ═══ FORM VIEW ═══ -->
@@ -52,28 +51,27 @@
         <div class="config-profile-nav-heading">
           <span class="config-profile-nav-title">Settings</span>
         </div>
-        <button type="button" class="config-profile-add dui-card" @click="addProfile()" :disabled="action || !defaultProfile || loading || saving || restarting" title="Add profile">
-          <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+        <button type="button" class="btn btn-primary btn-sm dui-btn dui-btn-sm dui-btn-primary config-profile-add" @click="addProfile()" :disabled="action || !defaultProfile || loading || saving || restarting" title="Add profile">
+          <span class="qeli-icon qeli-icon-plus w-4 h-4 flex-shrink-0" aria-hidden="true"></span>
           <span>Add profile</span>
         </button>
       </div>
       <div class="config-profile-nav-body" role="group" aria-label="Configuration sections">
-        <button type="button" class="config-profile-tab config-profile-global dui-card"
+        <button type="button" class="config-profile-tab config-profile-global qeli-option"
           :class="activeTab === '__global' ? 'active' : ''"
           :aria-pressed="activeTab === '__global'"
-          @click="activeTab = '__global'">
+          @click="selectProfileTab('__global')">
           <svg class="w-4 h-4 flex-shrink-0" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2" stroke-width="1.8"/><circle cx="9" cy="17" r="2" stroke-width="1.8"/></svg>
           <span class="config-profile-tab-name">General settings</span>
         </button>
         <span class="config-profile-separator" aria-hidden="true" x-show="(cfg.profiles || []).length > 0"></span>
         <template x-for="(p, i) in cfg.profiles || []" :key="i">
-          <button type="button" class="config-profile-tab dui-card"
+          <button type="button" class="config-profile-tab qeli-option"
             :class="activeTab === i ? 'active' : ''"
             :aria-pressed="activeTab === i"
             :title="p.name || qeliTf('Profile {}', i+1)"
-            @click="activeTab = i">
-            <span class="transport-kind" :class="p.bind.transport === 'udp' ? 'transport-kind-udp' : 'transport-kind-tcp'"
-              x-text="p.bind.transport === 'udp' ? 'UDP' : 'TCP'"></span>
+            @click="selectProfileTab(i)">
+            <span class="badge dui-badge dui-badge-sm" :class="protocolBadge(p.bind.transport)" x-text="protocolLabel(p.bind.transport)" data-i18n-skip></span>
             <span class="config-profile-tab-name" x-text="p.name || qeliTf('Profile {}', i+1)" data-i18n-skip></span>
             <span x-show="p.enabled === false" class="badge badge-off dui-badge dui-badge-sm" style="font-size:.6rem">off</span>
           </button>
@@ -82,7 +80,7 @@
     </div>
 
     <!-- ── GLOBAL TAB ── -->
-    <div x-show="activeTab === '__global'" class="space-y-5">
+    <div x-show="activeTab === '__global'" class="config-global-sections">
 
       <div class="card p-5 dui-card">
         <h3 class="text-sm font-semibold text-white mb-4 flex items-center gap-2">
@@ -92,10 +90,14 @@
         <div class="max-w-xl">
           <label for="config-server-firewall" class="field-label">Firewall mode</label>
           <select id="config-server-firewall" class="inp dui-select dui-select-sm" x-model="cfg.firewall" @change="markDirty()"
-            aria-describedby="config-server-firewall-help config-server-firewall-restart">
-            <option value="managed">managed — Qeli (default)</option>
-            <option value="external">external — host or router</option>
+            aria-describedby="config-server-firewall-detail config-server-firewall-help config-server-firewall-restart">
+            <option value="managed" data-i18n-skip>managed</option>
+            <option value="external" data-i18n-skip>external</option>
           </select>
+          <p class="field-desc mt-2" id="config-server-firewall-detail">
+            <span x-show="cfg.firewall === 'managed'">managed — Qeli (default)</span>
+            <span x-show="cfg.firewall === 'external'">external — host or router</span>
+          </p>
           <p id="config-server-firewall-help" class="field-desc mt-2">Applies to all profiles. In external mode, configure firewall, NAT and forwarding outside Qeli.</p>
           <p id="config-server-firewall-restart" class="field-desc">Changing this mode requires a full restart of Qeli, not just of the VPN worker.</p>
         </div>
@@ -170,7 +172,7 @@
                   </label>
                 </div>
                 <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeInterProfilePair(index)"
-                  :disabled="loading || saving || restarting || action" aria-label="Remove item">×</button>
+                  :disabled="loading || saving || restarting || action" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 <p class="config-inter-feedback text-xs text-red-400" role="alert" x-show="interProfileValidationAttempted && interProfilePairIssue(index)"
                   x-text="qeliT(interProfilePairIssue(index))" data-i18n-skip></p>
                 <p class="config-inter-feedback field-desc" x-show="interProfileSelectionUnavailable(index)">A selected profile or user is unavailable. The saved exception is preserved.</p>
@@ -192,23 +194,14 @@
           Authentication
         </h3>
         <div class="space-y-4">
-          <div class="grid grid-cols-2 gap-4">
-            <div>
-              <label for="config-auth-users-file" class="field-label">Users file</label>
-              <p class="field-desc">Path to the users file (INI, used if no inline users)</p>
-              <input id="config-auth-users-file" class="inp dui-input dui-input-sm" type="text" x-model="cfg.auth.users_file" @input="markDirty()" placeholder="/etc/qeli/users.conf">
-            </div>
-            <div>
-              <label for="config-auth-password-hash" class="field-label">Password hash algorithm</label>
-              <p class="field-desc">Algorithm used for password verification</p>
-              <select id="config-auth-password-hash" class="inp dui-select dui-select-sm" x-model="cfg.auth.password_hash" @change="markDirty()">
-                <option value="argon2id">argon2id (recommended)</option>
-              </select>
-            </div>
+          <div>
+            <label for="config-auth-users-file" class="field-label">Users file</label>
+            <p class="field-desc">Path to the users file (INI). Users from this file take precedence over inline users with the same name.</p>
+            <input id="config-auth-users-file" class="inp dui-input dui-input-sm" type="text" x-model="cfg.auth.users_file" @input="markDirty()" placeholder="/etc/qeli/users.conf">
           </div>
 
           <!-- Require pinned server key -->
-          <div class="field-toggle pt-3 border-t border-[#21314e]">
+          <div class="field-toggle pt-3 border-t qeli-divider">
             <button type="button" role="switch" :aria-checked="(cfg.auth.require_client_key_proof) ? 'true' : 'false'" aria-labelledby="config-auth-require-client-key-proof-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.auth.require_client_key_proof = !cfg.auth.require_client_key_proof, markDirty()]"></button>
             <div>
               <div id="config-auth-require-client-key-proof-label" class="text-sm font-medium text-white">Require pinned server key</div>
@@ -216,16 +209,10 @@
             </div>
           </div>
 
-          <!-- Bind static key to session (H-1) -->
-          <div class="field-toggle">
-            <button type="button" role="switch" :aria-checked="(cfg.auth.bind_static_to_session) ? 'true' : 'false'" aria-labelledby="config-auth-bind-static-to-session-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.auth.bind_static_to_session = !cfg.auth.bind_static_to_session, markDirty()]"></button>
-            <div>
-              <div id="config-auth-bind-static-to-session-label" class="text-sm font-medium text-white">Bind identity to session keys <span class="badge badge-on ml-1.5 dui-badge dui-badge-sm">H-1 · default on</span></div>
-              <div class="text-xs text-slate-500"><strong class="text-amber-400">Wire-breaking.</strong> Folds the static-ephemeral DH into the session KDF (Noise-IK), so a failed ephemeral RNG alone can't expose the tunnel. ON (default since 0.7.1) admits only H-1 clients that pin the key. Turn <strong>off</strong> only to interoperate with a legacy 0.7.0 / TOFU fleet until all clients are upgraded.</div>
-            </div>
-          </div>
+          <!-- Preserve the saved value; the form no longer edits this compatibility setting. -->
+          <div x-show="loaded && cfg.auth.bind_static_to_session === false" x-cloak class="qeli-notice" data-kind="warning" role="alert">Binding session keys to the server identity is disabled (auth.bind_static_to_session). Session protection is reduced. Review this setting in the INI editor.</div>
 
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — VPN authentication</div>
             <p class="field-desc mb-3">Locks out source IPs after repeated failed VPN logins. Independent of the web-panel login policy (set in the Web UI card below).</p>
             <div class="field-toggle mb-3">
@@ -312,7 +299,7 @@
               <label for="config-adminpw" class="field-label">Set admin password</label>
               <p class="field-desc">Enter a plaintext password to hash (argon2id) into the field above. <strong class="text-amber-400">Required</strong> for a non-loopback bind — without it the panel refuses to start.</p>
               <div class="config-inline-fields flex gap-2">
-                <input id="config-adminpw" class="inp flex-1 dui-input dui-input-sm" type="password" x-model="adminPw" placeholder="new admin password" autocomplete="new-password">
+                <input id="config-adminpw" class="inp inp-compact flex-1 dui-input dui-input-sm" type="password" x-model="adminPw" placeholder="new admin password" autocomplete="new-password">
                 <button class="btn btn-primary flex-shrink-0 dui-btn dui-btn-sm dui-btn-primary" @click="hashAdminPw()" :disabled="action || adminPwHashing || !adminPw">
                   <div x-show="adminPwHashing" class="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
                   Hash &amp; set
@@ -354,7 +341,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Allowed IP or CIDR" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="ip" placeholder="203.0.113.4 or 10.0.0.0/8"
                       @input="[cfg.web.allowed_ips[i] = $event.target.value, markDirty()]">
-                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.web.allowed_ips.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.web.allowed_ips.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.web.allowed_ips = cfg.web.allowed_ips || []).push(''), markDirty()]">+ Add IP / CIDR</button>
@@ -377,7 +364,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Allowed browser origin" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="o" placeholder="panel.example.com or panel.example.com:8443"
                       @input="[cfg.web.allowed_origins[i] = $event.target.value, markDirty()]">
-                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.web.allowed_origins.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.web.allowed_origins.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.web.allowed_origins = cfg.web.allowed_origins || []).push(''), markDirty()]">+ Add origin</button>
@@ -416,7 +403,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Trusted proxy address" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="p" placeholder="10.0.0.0/8 or 203.0.113.4"
                       @input="[cfg.web.trusted_proxies[i] = $event.target.value, markDirty()]">
-                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.web.trusted_proxies.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.web.trusted_proxies.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.web.trusted_proxies = cfg.web.trusted_proxies || []).push(''), markDirty()]">+ Add proxy</button>
@@ -433,7 +420,7 @@
             </div>
 
             <!-- Panel-login brute-force (independent of the VPN-auth policy) -->
-            <div class="col-span-3 pt-3 mt-1 border-t border-[#21314e]">
+            <div class="col-span-3 pt-3 mt-1 border-t qeli-divider">
               <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Brute-force protection — panel login</div>
               <p class="field-desc mb-3">Locks out source IPs after repeated failed admin logins to this panel. Separate from the VPN-auth policy (Authentication card).</p>
               <div class="field-toggle mb-3">
@@ -475,24 +462,38 @@
           <div>
             <label for="config-logging-level" class="field-label">Log level</label>
             <p class="field-desc">Minimum severity level to record</p>
-            <select id="config-logging-level" class="inp dui-select dui-select-sm" x-model="cfg.logging.level" @change="markDirty()">
-              <option value="error">error — only errors</option>
-              <option value="warn">warn — errors and warnings</option>
-              <option value="info">info — standard (recommended)</option>
-              <option value="debug">debug — verbose</option>
-              <option value="trace">trace — very verbose</option>
+            <select aria-describedby="config-logging-level-detail" id="config-logging-level" class="inp dui-select dui-select-sm" x-model="cfg.logging.level" @change="markDirty()">
+              <option value="error" data-i18n-skip>error</option>
+              <option value="warn" data-i18n-skip>warn</option>
+              <option value="info" data-i18n-skip>info</option>
+              <option value="debug" data-i18n-skip>debug</option>
+              <option value="trace" data-i18n-skip>trace</option>
             </select>
+            <p class="field-desc mt-2" id="config-logging-level-detail">
+              <span x-show="cfg.logging.level === 'error'">error — only errors</span>
+              <span x-show="cfg.logging.level === 'warn'">warn — errors and warnings</span>
+              <span x-show="cfg.logging.level === 'info'">info — standard (recommended)</span>
+              <span x-show="cfg.logging.level === 'debug'">debug — verbose</span>
+              <span x-show="cfg.logging.level === 'trace'">trace — very verbose</span>
+            </p>
           </div>
           <div>
             <label for="config-logging-time-format" class="field-label">Log timestamp</label>
             <p class="field-desc">Shape of the timestamp in front of each line</p>
-            <select id="config-logging-time-format" class="inp dui-select dui-select-sm" x-model="cfg.logging.time_format" @change="markDirty()">
-              <option value="datetime">datetime — 2026-07-18 18:10:03.259 (local)</option>
-              <option value="rfc3339">rfc3339 — 2026-07-18T18:10:03.259Z (UTC)</option>
-              <option value="time">time — 18:10:03.259 (no date)</option>
-              <option value="epoch">epoch — 1782000603.259 (unix)</option>
-              <option value="none">none — journald/syslog stamps it already</option>
+            <select aria-describedby="config-logging-time-format-detail" id="config-logging-time-format" class="inp dui-select dui-select-sm" x-model="cfg.logging.time_format" @change="markDirty()">
+              <option value="datetime" data-i18n-skip>datetime</option>
+              <option value="rfc3339" data-i18n-skip>rfc3339</option>
+              <option value="time" data-i18n-skip>time</option>
+              <option value="epoch" data-i18n-skip>epoch</option>
+              <option value="none" data-i18n-skip>none</option>
             </select>
+            <p class="field-desc mt-2" id="config-logging-time-format-detail">
+              <span x-show="cfg.logging.time_format === 'datetime'">datetime — 2026-07-18 18:10:03.259 (local)</span>
+              <span x-show="cfg.logging.time_format === 'rfc3339'">rfc3339 — 2026-07-18T18:10:03.259Z (UTC)</span>
+              <span x-show="cfg.logging.time_format === 'time'">time — 18:10:03.259 (no date)</span>
+              <span x-show="cfg.logging.time_format === 'epoch'">epoch — 1782000603.259 (unix)</span>
+              <span x-show="cfg.logging.time_format === 'none'">none — journald/syslog stamps it already</span>
+            </p>
           </div>
           <div>
             <label for="config-logging-format" class="field-label">Log format</label>
@@ -512,54 +513,75 @@
 
       <!-- Server identity (pinned keys) -->
       <div class="card p-5 dui-card">
-        <h3 class="text-sm font-semibold text-white mb-1 flex items-center gap-2">
-          <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
-          Server identity keys
-        </h3>
-        <p class="text-xs text-slate-500 mb-4">Each profile has its own pinned public key. Set it as <span class="font-mono">auth.server_public_key</span> on that profile's clients (anti-MITM). Replaces the old "SSH in and run <span class="font-mono">qeli show-identity</span>" step.</p>
-        <div x-show="identityError" role="alert" class="text-xs text-red-300 mb-3" x-text="identityError"></div>
-        <button x-show="identityError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="loadIdentity()" :disabled="action || identityLoading">Reload</button>
-        <div x-show="identityLoading" class="text-xs text-slate-500">Loading keys…</div>
-        <div class="space-y-2" x-show="!identityLoading">
-          <template x-for="id in identity" :key="id.name">
-            <div class="identity-card">
-              <div class="identity-card-head">
-                <div class="identity-card-profile" x-text="id.name"></div>
-                <button class="btn btn-warn btn-sm flex-shrink-0 dui-btn dui-btn-sm dui-btn-warning" @click="rotateIdentity(id.name)" :disabled="action || identityLoading || identityError">
-                  <div x-show="identityRotating === id.name" class="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
-                  Rotate
-                </button>
-              </div>
-              <div class="identity-card-details">
-                <div class="identity-card-field">
-                  <div class="identity-card-label">Listen endpoint</div>
-                  <div class="identity-card-value-row">
-                    <code class="identity-card-endpoint" x-text="id.bind || '—'" :title="id.bind || ''"></code>
-                    <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyText(id.bind)" x-show="id.bind" title="Copy address" aria-label="Copy address"></button>
-                  </div>
-                </div>
-                <div class="identity-card-field">
-                  <div class="identity-card-label">Public key</div>
-                  <div class="identity-card-value-row">
-                    <input aria-label="Public key" class="inp font-mono text-xs identity-card-key dui-input dui-input-sm" readonly :value="id.public_key || id.error || ''" @focus="$event.target.select()">
-                    <button type="button" class="btn btn-ghost btn-copy dui-btn dui-btn-sm dui-btn-ghost" @click="copyText(id.public_key)" x-show="id.public_key" title="Copy key" aria-label="Copy key"></button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </template>
-          <div x-show="identityLoaded && !identityError && identity.length === 0" class="text-xs text-slate-600">No profiles yet.</div>
+        <div class="identity-section-header qeli-section-head">
+          <h3 id="identity-section-title" class="qeli-section-heading flex items-center gap-2">
+            <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
+            Server identity keys
+          </h3>
+          <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadIdentity()" :disabled="action || identityLoading">
+            <span class="qeli-icon qeli-icon-refresh w-3.5 h-3.5" :class="identityLoading ? 'animate-spin' : ''" aria-hidden="true"></span> Refresh
+          </button>
         </div>
+        <p class="text-xs text-slate-500 mb-4">Each profile has its own public key. Use the corresponding key in the client profile to verify the server identity.</p>
+        <div x-show="identityError" role="alert" class="qeli-notice" data-kind="error" x-text="qeliT(identityError)" data-i18n-skip></div>
+        <div x-show="identityLoading" class="text-xs text-slate-500">Loading keys…</div>
+        <div class="identity-table-surface" x-show="!identityLoading && identity.length">
+          <table class="identity-table qeli-table responsive-table dui-table dui-table-sm w-full" role="table" aria-labelledby="identity-section-title">
+            <thead role="rowgroup"><tr role="row">
+              <th class="tbl-th" scope="col">Profile</th><th class="tbl-th" scope="col">Listen endpoint</th><th class="tbl-th" scope="col">State</th><th class="tbl-th" scope="col">Public key</th><th class="tbl-th text-right" scope="col">Actions</th>
+            </tr></thead>
+            <tbody role="rowgroup">
+              <template x-for="id in identity" :key="id.name">
+                <tr role="row">
+                  <td class="tbl-td record-title" role="cell" data-label="Profile"><strong x-text="id.name" data-i18n-skip></strong></td>
+                  <td class="tbl-td record-wide" role="cell" data-label="Listen endpoint">
+                    <div class="identity-inline-value identity-listener">
+                      <code x-text="id.bind || '—'" data-i18n-skip></code>
+                      <button type="button" class="btn btn-ghost btn-copy qeli-row-icon dui-btn dui-btn-sm dui-btn-ghost" @click="copyText(id.bind)" x-show="id.bind" title="Copy address" aria-label="Copy address"></button>
+                    </div>
+                  </td>
+                  <td class="tbl-td identity-state-cell record-selection" role="cell" data-label="State">
+                    <span class="badge identity-state-badge dui-badge dui-badge-sm" :class="identityKeyStatus(id).badge" :title="qeliT(identityKeyStatus(id).title)" x-text="qeliT(identityKeyStatus(id).label)" data-i18n-skip></span>
+                  </td>
+                  <td class="tbl-td record-wide" role="cell" data-label="Public key">
+                    <div class="identity-key-list">
+                      <template x-for="key in identityKeyRows(id)" :key="key.kind">
+                        <div class="identity-key-row">
+                          <span class="identity-key-label" x-show="key.label" x-text="qeliT(key.label)" data-i18n-skip></span>
+                          <div class="identity-inline-value">
+                            <code class="identity-public-key" x-text="key.value" data-i18n-skip></code>
+                            <button type="button" class="btn btn-ghost btn-copy qeli-row-icon dui-btn dui-btn-sm dui-btn-ghost" @click="copyIdentityKey(id, key.active)" :disabled="identityLoading || !!identityError || action" :title="qeliT(key.copyLabel)" :aria-label="qeliT(key.copyLabel)"></button>
+                          </div>
+                        </div>
+                      </template>
+                      <span class="qeli-muted" x-show="!identityKeyRows(id).length">—</span>
+                      <p class="qeli-caption qeli-tone-critical" x-show="id.error" x-text="qeliT(id.error)" data-i18n-skip></p>
+                    </div>
+                  </td>
+                  <td class="tbl-td record-actions text-right" role="cell" data-label="Actions">
+                    <div class="flex justify-end">
+                      <button type="button" class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="rotateIdentity(id.name)" :disabled="!!action || identityLoading || !!identityError" title="Rotate identity key">
+                        <div x-show="identityRotating === id.name" class="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin"></div>
+                        Rotate key
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+        <div x-show="identityLoaded && !identityLoading && !identityError && identity.length === 0" class="text-xs text-slate-600">No profiles yet.</div>
       </div>
 
     </div> <!-- /global tab -->
 
     <!-- ── PROFILE TAB — single page, all sections stacked (no inner tabs) ── -->
     <template x-if="hasActiveProfile">
-      <div class="space-y-4">
+      <div class="config-profile-sections">
 
         <!-- Profile header -->
-        <div class="card p-4 flex items-center justify-between flex-wrap gap-3 dui-card flex-row">
+        <div class="qeli-section-head">
           <div class="flex min-w-0 flex-wrap items-center gap-3">
             <input aria-label="Profile name" class="inp text-base font-bold w-48 dui-input dui-input-sm" type="text"
                    :value="cfg.profiles[activeTab].name" @change="renameProfile(activeTab, $event.target)"
@@ -589,13 +611,10 @@
 
         <!-- In-page jump nav — pinned to the top of the scroll area (stays put
              while the sections scroll under it; opaque so content can't show through). -->
-        <div class="sticky top-0 z-30 -mx-4 px-4 md:-mx-6 md:px-6 py-2.5 flex gap-1 flex-wrap items-center"
-          style="background:var(--bg);border-bottom:1px solid var(--line)">
+        <div x-ref="configJumpNav" class="sticky top-0 z-30 -mx-4 px-4 md:-mx-6 md:px-6 py-2.5 flex gap-1 flex-wrap items-center"
+          style="background:var(--bg-card);border-bottom:1px solid var(--line)">
           <template x-for="j in jumps" :key="j.id">
-            <!-- Explicit scrollIntoView, not native `href="#id"`: the page scrolls inside
-                 <main class="overflow-auto"> while <body> is overflow-hidden, so a fragment
-                 anchor tries to scroll the (unscrollable) document and does nothing. -->
-            <a class="cfg-jump" :href="'#sec-' + j.id" @click.prevent="jumpTo(j.id)" x-text="j.label"></a>
+            <button type="button" class="cfg-jump" @click="jumpTo(j.id)" x-text="j.label"></button>
           </template>
         </div>
 
@@ -629,14 +648,14 @@
           </div>
           <!-- Extra listeners (#12): same profile reachable on more ports/addresses -->
           <div>
-            <label class="field-label">Extra listeners <span class="text-slate-600">(same profile on more ports/addresses)</span></label>
+            <label class="field-label">Extra listeners <span class="field-desc font-normal">(same profile on more ports/addresses)</span></label>
             <p class="field-desc">One <span class="font-mono">addr:port</span> per line — the SAME transport as the profile above. All share this profile's TUN / pool / identity / users. (A profile is one transport; use a separate profile for the other.)</p>
             <div class="space-y-2 mt-1.5">
               <template x-for="(l, i) in (cfg.profiles[activeTab].bind.listen || [])" :key="i">
                 <div class="flex gap-2">
                   <input aria-label="Extra listener" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="l" placeholder="0.0.0.0:8443"
                     @input="[cfg.profiles[activeTab].bind.listen[i] = $event.target.value, markDirty()]">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].bind.listen.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].bind.listen.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].bind.listen = cfg.profiles[activeTab].bind.listen || []).push(''), markDirty()]">+ Add listener</button>
@@ -646,7 +665,7 @@
 
         <!-- ── SESSION ROAMING ── -->
         <div id="sec-roaming" class="card p-5 space-y-4 cfg-anchor dui-card">
-          <div class="flex items-start justify-between gap-4 flex-wrap">
+          <div class="config-roaming-head flex items-start justify-between gap-4 flex-wrap">
             <div>
               <div id="config-profile-roaming-label" class="section-hdr">Session Roaming</div>
               <p class="field-desc mt-1 max-w-3xl">Keep one authenticated session and TUN interface while the client changes network or repairs a dead NAT mapping. The same policy applies to TCP and every UDP camouflage mode.</p>
@@ -760,7 +779,7 @@
                 <div class="flex gap-2">
                   <input aria-label="Excluded IPv6 address" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="ip"
                     @input="[cfg.profiles[activeTab].pool.ipv6.exclude[i] = $event.target.value, markDirty()]">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].pool.ipv6.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].pool.ipv6.exclude.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].pool.ipv6.exclude = cfg.profiles[activeTab].pool.ipv6.exclude || []).push(''), markDirty()]">
@@ -778,7 +797,7 @@
                 <div class="flex gap-2">
                   <input aria-label="Excluded IP" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="ip"
                     @input="[cfg.profiles[activeTab].pool.exclude[i] = $event.target.value, markDirty()]">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].pool.exclude.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].pool.exclude.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].pool.exclude = cfg.profiles[activeTab].pool.exclude || []).push(''), markDirty()]">
@@ -809,7 +828,7 @@
                       :disabled="cfg.profiles[activeTab].tun.ip_mode === 'ipv4'"
                       @change="setProfileReservation(activeTab, 'ipv6', user, $event.target.value)">
                   </label>
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeProfileReservation(activeTab, user)" aria-label="Remove item" title="Remove reservation">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeProfileReservation(activeTab, user)" aria-label="Remove item" title="Remove reservation"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 </div>
               </template>
               <div x-show="isReservationDraftFor(activeTab)" class="grid grid-cols-1 md:grid-cols-3 gap-3 px-3 py-2 rounded-lg border" style="border-color:var(--line)">
@@ -962,7 +981,7 @@
           </div>
 
           <!-- Advertised (pushed) routes -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <label class="field-label">Pushed routes</label>
             <p class="field-desc">Routes advertised to clients — they install them automatically (e.g. reach a LAN behind the server)</p>
             <div class="space-y-2 mt-1.5">
@@ -980,7 +999,7 @@
                   <input aria-label="Route description" class="inp dui-input dui-input-sm" type="text" placeholder="description (optional)"
                     title="Free-text note for this route. Saved to the config; has no effect on routing."
                     :value="r.description" @input="[cfg.profiles[activeTab].routing.advertised_routes[i].description = ($event.target.value || null), markDirty()]">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].routing.advertised_routes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].routing.advertised_routes.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 </div>
               </template>
               <!-- Spell out what an omitted gateway/metric actually becomes, with the profile's
@@ -1011,18 +1030,17 @@
               <div class="text-xs text-slate-500">Forward client DNS queries through the server, prevents DNS leaks</div>
             </div>
           </div>
-          <!-- Push DNS to clients — independent of the local resolver below. Sets the INI
-               `dns.push_servers`; the server hands these to connecting clients. Empty = push
-               nothing (clients keep whatever they configured). Works even with the proxy off. -->
+          <!-- Explicit DNS push works even without a local proxy; with no explicit
+               resolver for the assigned family, the server falls back to its enabled proxy. -->
           <div>
             <label class="field-label">Push DNS to clients</label>
-            <p class="field-desc">DNS servers handed to connecting clients (INI <span class="font-mono">dns.push_servers</span>). Leave empty to push none. Independent of the DNS proxy below.</p>
+            <p class="field-desc">DNS servers handed to connecting clients (INI <span class="font-mono">dns.push_servers</span>). An explicit list works with the proxy off. An empty list uses the proxy if it is enabled.</p>
             <div class="space-y-2 mt-1.5">
               <template x-for="(srv, i) in (cfg.profiles[activeTab].dns.push_servers || [])" :key="i">
                 <div class="flex gap-2">
                   <input aria-label="DNS server pushed to clients" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="srv" placeholder="1.1.1.1"
                     @input="[cfg.profiles[activeTab].dns.push_servers[i] = $event.target.value, markDirty()]">
-                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].dns.push_servers.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                  <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].dns.push_servers.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                 </div>
               </template>
               <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].dns.push_servers = cfg.profiles[activeTab].dns.push_servers || []).push(''), markDirty()]">
@@ -1032,7 +1050,7 @@
           </div>
           <div x-show="cfg.profiles[activeTab].dns.enabled" class="space-y-4">
             <div class="grid grid-cols-3 gap-4">
-              <div>
+              <div x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
                 <label for="config-profile-dns-listen" class="field-label">IPv4 listen address</label>
                 <p class="field-desc">Should match the IPv4 VPN gateway</p>
                 <input id="config-profile-dns-listen" class="inp font-mono dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].dns.listen" @input="markDirty()">
@@ -1075,7 +1093,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Upstream DNS server" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="srv"
                       @input="[cfg.profiles[activeTab].dns.upstream[i] = $event.target.value, markDirty()]">
-                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].dns.upstream.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].dns.upstream.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].dns.upstream = cfg.profiles[activeTab].dns.upstream || []).push('1.1.1.1'), markDirty()]">
@@ -1092,7 +1110,7 @@
                   <div class="flex gap-2">
                     <input aria-label="Blocked domain" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="d" placeholder="ads.example.com"
                       @input="[cfg.profiles[activeTab].dns.blocklist[i] = $event.target.value, markDirty()]">
-                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].dns.blocklist.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                    <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].dns.blocklist.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                   </div>
                 </template>
                 <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].dns.blocklist = cfg.profiles[activeTab].dns.blocklist || []).push(''), markDirty()]">
@@ -1106,8 +1124,8 @@
         <!-- ── DHCP ── -->
         <div id="sec-dhcp" class="card p-5 space-y-4 cfg-anchor dui-card" x-show="cfg.profiles[activeTab].tun.ip_mode !== 'ipv6'">
           <div class="section-hdr">DHCP Server <span class="text-xs font-normal text-slate-500 ml-2">(for a local server-side TAP segment)</span></div>
-          <div class="flex items-start gap-3 p-3 rounded-lg text-xs" style="background:var(--bg-2);border:1px solid var(--line);color:var(--txt-mut)">
-            <svg class="w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <div class="qeli-context-note">
+            <span class="qeli-icon qeli-icon-info w-4 h-4 flex-shrink-0 mt-0.5" style="color:var(--blue-2)" aria-hidden="true"></span>
             <span>qeli sessions receive their authenticated addresses from the built-in <strong class="text-white">IP pool</strong> (the <span class="font-mono">Pool</span> section above — <span class="font-mono">VPN subnet (CIDR)</span> / static reservations), <strong>not</strong> from DHCP. Enable this DHCPv4 server only for other devices on a local server-side TAP segment. It does not turn qeli into a transparent Ethernet bridge between sessions. Leave it off for normal TUN and qeli-client TAP profiles.</span>
           </div>
           <div class="field-toggle mb-2">
@@ -1153,7 +1171,7 @@
           <!-- Wire mode -->
           <div>
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Wire Mode</div>
-            <div class="grid grid-cols-3 gap-4">
+            <div class="grid grid-cols-2 gap-4">
               <div>
                 <label for="config-profile-obfuscation-mode" class="field-label">Mode</label>
                 <p class="field-desc">reality-tls = genuine browser-shaped TLS/HTTP/2; fake-tls = TLS-shaped compatibility framing; obfs = structure-free stream. Must match the client.</p>
@@ -1164,15 +1182,7 @@
                   <option value="plain" :disabled="action || cfg.profiles[activeTab].bind.transport === 'udp'">plain (raw TCP, no masking)</option>
                 </select>
               </div>
-              <div>
-                <label for="config-profile-obfuscation-cipher" class="field-label">Cipher (AEAD)</label>
-                <p class="field-desc">Data-plane authenticated cipher</p>
-                <select id="config-profile-obfuscation-cipher" class="inp dui-select dui-select-sm" x-model="cfg.profiles[activeTab].obfuscation.cipher" @change="markDirty()">
-                  <option value="chacha20-poly1305">chacha20-poly1305 (recommended)</option>
-                  <option value="aes-256-gcm">aes-256-gcm (AES-NI)</option>
-                </select>
-              </div>
-              <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs'">
+              <div x-show="profileUsesTransport('tcp') && cfg.profiles[activeTab].obfuscation.mode === 'obfs'">
                 <label for="config-profile-obfuscation-fronting" class="field-label">obfs fronting</label>
                 <p class="field-desc">websocket wraps the nonce exchange in an HTTP Upgrade (beats "fully-encrypted" DPI). Must match the client.</p>
                 <select id="config-profile-obfuscation-fronting" class="inp dui-select dui-select-sm" x-model="cfg.profiles[activeTab].obfuscation.fronting" @change="markDirty()">
@@ -1185,13 +1195,13 @@
               <label for="config-profile-obfuscation-obfs-key" class="field-label">obfs pre-shared key</label>
               <p class="field-desc">Required for obfs mode — must match the client exactly</p>
               <div class="config-inline-fields flex gap-2">
-                <input id="config-profile-obfuscation-obfs-key" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].obfuscation.obfs_key" @input="markDirty()" placeholder="shared-secret">
+                <input id="config-profile-obfuscation-obfs-key" class="inp inp-compact font-mono flex-1 dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].obfuscation.obfs_key" @input="markDirty()" placeholder="shared-secret">
                 <button class="btn btn-ghost btn-sm flex-shrink-0 dui-btn dui-btn-sm dui-btn-ghost" @click="[cfg.profiles[activeTab].obfuscation.obfs_key = randomHex(32), markDirty()]">Generate</button>
               </div>
             </div>
 
             <!-- AmneziaWG junk: TCP obfs, or any UDP wire mode -->
-            <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs' || cfg.profiles[activeTab].bind.transport === 'udp'" class="mt-4 pt-3 border-t border-[#21314e]">
+            <div x-show="cfg.profiles[activeTab].obfuscation.mode === 'obfs' || cfg.profiles[activeTab].bind.transport === 'udp'" class="mt-4 pt-3 border-t qeli-divider">
               <div class="field-toggle">
                 <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.awg.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-awg-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.awg.enabled = !cfg.profiles[activeTab].obfuscation.awg.enabled, markDirty()]"></button>
                 <div>
@@ -1220,22 +1230,17 @@
           </div>
 
           <!-- TLS masking -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider" x-show="showsFakeTlsName || showsRealitySettings">
             <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">TLS Masking</div>
-            <div class="grid grid-cols-2 gap-4">
+            <div class="grid grid-cols-2 gap-4" x-show="showsFakeTlsName">
               <div>
                 <label for="config-profile-obfuscation-tls-server-name" class="field-label">SNI (Server Name)</label>
                 <p class="field-desc">SNI in generated fake-TLS share links. REALITY links use the proxy target automatically.</p>
                 <input id="config-profile-obfuscation-tls-server-name" class="inp dui-input dui-input-sm" type="text" x-model="cfg.profiles[activeTab].obfuscation.tls.server_name" @input="markDirty()" placeholder="www.cloudflare.com">
               </div>
             </div>
-            <!-- SNI pool -->
-            <div class="mt-4">
-              <label class="field-label">Decoy SNI pool</label>
-              <p class="field-desc">Candidate camouflage hostnames. <strong>Not applied yet</strong> — SNI rotation currently draws from the built-in list in the code, so editing this pool changes nothing at runtime; it is stored for the follow-up that will consume it.</p>
-            </div>
             <!-- REALITY — TCP-only TLS-shaped outer transport; hidden on UDP profiles (#11) -->
-            <div class="mt-4 p-3.5 rounded-lg" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'tcp' && ['fake-tls', 'reality-tls'].includes(cfg.profiles[activeTab].obfuscation.mode)" style="background:linear-gradient(180deg,rgba(0,230,118,.05),transparent),var(--bg-2);border:1px solid rgba(0,230,118,.22)">
+            <div class="mt-4 p-3.5 rounded-lg" x-show="showsRealitySettings" style="background:linear-gradient(180deg,rgba(0,230,118,.05),transparent),var(--bg-2);border:1px solid rgba(0,230,118,.22)">
               <div class="field-toggle mb-2">
                 <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.tls.reality_proxy.enabled) ? 'true' : 'false'" aria-labelledby="config-reality-flagship-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="toggleReality(activeTab)"></button>
                 <div>
@@ -1282,20 +1287,20 @@
 
                 <!-- short_ids -->
                 <div class="pt-1">
-                  <label class="field-label">Accepted short_ids <span class="text-slate-600">(hex, ≤8 bytes / 16 chars)</span></label>
+                  <label class="field-label">Accepted short_ids <span class="field-desc font-normal">(hex, ≤8 bytes / 16 chars)</span></label>
                   <p class="field-desc">REALITY tokens that mark a connection as one of our clients. Each client sets a matching <span class="font-mono">reality_sid</span>. Empty = fall back to ALPN-absence detection.</p>
                   <div class="space-y-2 mt-1.5">
                     <template x-for="(sid, i) in (cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids || [])" :key="i">
                       <div class="flex gap-2">
                         <input aria-label="Accepted short_id" class="inp font-mono flex-1 dui-input dui-input-sm" type="text" :value="sid" placeholder="0123456789abcdef"
                           @input="updateRealityShortId(i, $event.target.value)">
-                        <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                        <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                       </div>
                     </template>
                     <div class="flex flex-wrap gap-2">
                       <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[ensureReality(activeTab), cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.push(''), markDirty()]">+ Add short_id</button>
                       <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[ensureReality(activeTab), cfg.profiles[activeTab].obfuscation.tls.reality_proxy.short_ids.push(randomHex(16)), markDirty()]">
-                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                        <span class="qeli-icon qeli-icon-bolt w-3 h-3" aria-hidden="true"></span>
                         Generate
                       </button>
                     </div>
@@ -1306,7 +1311,7 @@
           </div>
 
           <!-- Padding -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.padding.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-padding-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.padding.enabled = !cfg.profiles[activeTab].obfuscation.padding.enabled, markDirty()]"></button>
               <div>
@@ -1339,7 +1344,7 @@
           </div>
 
           <!-- Heartbeat -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.heartbeat.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-heartbeat-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.heartbeat.enabled = !cfg.profiles[activeTab].obfuscation.heartbeat.enabled, markDirty()]"></button>
               <div>
@@ -1367,7 +1372,7 @@
           </div>
 
           <!-- Fragmentation -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider" x-show="showsTlsFragmentation">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.fragmentation.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-fragmentation-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.fragmentation.enabled = !cfg.profiles[activeTab].obfuscation.fragmentation.enabled, markDirty()]"></button>
               <div>
@@ -1392,17 +1397,17 @@
           </div>
 
           <!-- Reality HTTP/2 carrier -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider" x-show="showsRealityHttp2">
             <div class="field-toggle mb-3">
               <div>
                 <div class="text-sm font-medium text-white">Reality HTTP/2 carrier</div>
-                <div class="text-xs text-slate-500">Automatic for <code>reality-tls</code>: genuine H2, one streaming POST and randomized batching. There is no separate setting; retired synthetic <code>http2_masking</code> keys are ignored.</div>
+                <div class="text-xs text-slate-500">HTTP/2 is used automatically in reality-tls. No additional setting is required.</div>
               </div>
             </div>
           </div>
 
           <!-- Traffic normalization -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-normalization-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled = !cfg.profiles[activeTab].obfuscation.traffic_normalization.enabled, markDirty()]"></button>
               <div>
@@ -1425,7 +1430,7 @@
                     <div class="flex gap-2">
                       <input aria-label="Round size (bytes)" class="inp w-40 dui-input dui-input-sm" type="number" min="1" :value="sz"
                         @input="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes[i] = toInteger($event.target.value)||0, markDirty()]">
-                      <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes.splice(i,1), markDirty()]" aria-label="Remove item">×</button>
+                      <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="[cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes.splice(i,1), markDirty()]" aria-label="Remove item"><span class="qeli-icon qeli-icon-close" aria-hidden="true"></span></button>
                     </div>
                   </template>
                   <button class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="[(cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes = cfg.profiles[activeTab].obfuscation.traffic_normalization.round_sizes || []).push(1500), markDirty()]">+ Add round size</button>
@@ -1435,7 +1440,7 @@
           </div>
 
           <!-- Traffic shaping (idle cover traffic) -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled = !cfg.profiles[activeTab].obfuscation.traffic_shaping.enabled, markDirty()]"></button>
               <div>
@@ -1470,7 +1475,7 @@
                 <label for="config-profile-obfuscation-traffic-shaping-max-size" class="field-label">Cover size max (bytes)</label>
                 <input id="config-profile-obfuscation-traffic-shaping-max-size" class="inp dui-input dui-input-sm" type="number" min="1" x-model.number="cfg.profiles[activeTab].obfuscation.traffic_shaping.max_size" @input="markDirty()">
               </div>
-              <div class="col-span-2 flex items-start gap-3 pt-2 border-t border-[#21314e]">
+              <div class="col-span-2 flex items-start gap-3 pt-2 border-t qeli-divider">
                 <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-traffic-shaping-stealth-label" class="toggle-wrap mt-0.5 dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth = !cfg.profiles[activeTab].obfuscation.traffic_shaping.stealth, markDirty()]"></button>
                 <div>
                   <div id="config-profile-obfuscation-traffic-shaping-stealth-label" class="text-sm font-medium text-white">Stealth — trade speed for DPI cover</div>
@@ -1533,8 +1538,7 @@
                 <div class="grid config-tuning-fields">
                   <div>
                     <label for="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="field-label">Max payload bytes</label>
-                    <p class="field-desc">0 = automatic carrier/path-safe budget</p>
-                    <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp dui-input dui-input-sm" type="number" min="0" max="65535" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
+                    <input id="config-profile-obfuscation-recordizer-record-max-payload-bytes" class="inp dui-input dui-input-sm" type="number" min="0" max="65535" aria-describedby="recordizer-payload-help" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.max_payload_bytes" @input="markDirty()">
                   </div>
                   <div>
                     <label for="config-profile-obfuscation-recordizer-record-small-min-ratio" class="field-label">Small target min ratio</label>
@@ -1544,9 +1548,28 @@
                     <label for="config-profile-obfuscation-recordizer-record-small-max-ratio" class="field-label">Small target max ratio</label>
                     <input id="config-profile-obfuscation-recordizer-record-small-max-ratio" class="inp dui-input dui-input-sm" type="number" min="0.001" max="1" step="0.001" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.small_max_ratio" @input="markDirty()">
                   </div>
+                </div>
+                <p class="config-tuning-help mt-2" id="recordizer-payload-help">0 selects a safe payload size for the transport and path automatically.</p>
+              </div>
+              <div class="config-tuning-group flex flex-wrap items-center justify-between gap-3">
+                <div class="field-toggle" x-show="cfg.profiles[activeTab].bind.transport === 'udp'">
+                  <button type="button" role="switch" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch"
+                    :aria-checked="automaticFullProbability() ? 'true' : 'false'" aria-labelledby="recordizer-auto-label"
+                    aria-describedby="recordizer-probability-help" aria-controls="config-profile-obfuscation-recordizer-record-full-probability"
+                    @click="toggleFullProbability()"></button>
                   <div>
-                    <label for="config-profile-obfuscation-recordizer-record-full-probability" class="field-label">Full target probability</label>
-                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number" min="0" max="1" step="0.01" x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability" @input="markDirty()">
+                    <div class="text-sm font-medium text-white" id="recordizer-auto-label">Adaptive probability</div>
+                    <div class="config-tuning-help" id="recordizer-probability-help" x-text="fullProbabilityHelp()" data-i18n-skip></div>
+                  </div>
+                </div>
+                <div class="flex items-center flex-wrap gap-2" :class="cfg.profiles[activeTab].bind.transport === 'udp' ? 'ml-auto' : ''">
+                  <label for="config-profile-obfuscation-recordizer-record-full-probability" class="config-tuning-help"
+                    x-text="qeliT(cfg.profiles[activeTab].bind.transport !== 'udp' ? 'Full target probability' : automaticFullProbability() ? 'Base value' : 'Manual value')" data-i18n-skip></label>
+                  <div class="w-24">
+                    <input id="config-profile-obfuscation-recordizer-record-full-probability" class="inp dui-input dui-input-sm" type="number"
+                      min="0" max="1" step="0.01" :readonly="automaticFullProbability()"
+                      x-model.number="cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability"
+                      @input="[cfg.profiles[activeTab].obfuscation.recordizer.record.full_probability_auto = false, markDirty()]">
                   </div>
                 </div>
               </div>
@@ -1555,7 +1578,7 @@
                   <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-recordizer-fragment-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled = !cfg.profiles[activeTab].obfuscation.recordizer.fragment.enabled, markDirty()]"></button>
                   <div>
                     <div id="config-profile-obfuscation-recordizer-fragment-enabled-label" class="text-sm font-medium text-white">Inner packet fragmentation</div>
-                    <div class="text-xs text-slate-500">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
+                    <div class="config-tuning-help">Allow one IP packet to cross encrypted-record boundaries. This is different from carrier/handshake fragmentation.</div>
                   </div>
                 </div>
                 <div class="grid config-tuning-fields">
@@ -1582,7 +1605,7 @@
           </section>
 
           <!-- Anti-fingerprinting -->
-          <div class="pt-3 border-t border-[#21314e]">
+          <div class="pt-3 border-t qeli-divider">
             <div class="field-toggle mb-3">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-anti-fingerprinting-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled = !cfg.profiles[activeTab].obfuscation.anti_fingerprinting.enabled, markDirty()]"></button>
               <div>
@@ -1604,7 +1627,7 @@
           </div>
 
           <!-- QUIC (UDP-only masking — hidden on TCP profiles, #11) -->
-          <div class="pt-3 border-t border-[#21314e]" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') === 'udp'">
+          <div class="pt-3 border-t qeli-divider" x-show="profileUsesTransport('udp')">
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.quic.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-quic-enabled-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.quic.enabled = !cfg.profiles[activeTab].obfuscation.quic.enabled, markDirty()]"></button>
               <div>
@@ -1617,7 +1640,7 @@
           </div>
 
           <!-- Multipath (stream bonding) — TCP-only, hidden on UDP profiles (#11) -->
-          <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="(cfg.profiles[activeTab].bind.transport || 'tcp') !== 'udp'">
+          <section class="config-tuning-panel" aria-labelledby="config-profile-obfuscation-multipath-label" x-show="profileUsesTransport('tcp')">
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].obfuscation.multipath.enabled) ? 'true' : 'false'" aria-labelledby="config-profile-obfuscation-multipath-label" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].obfuscation.multipath = cfg.profiles[activeTab].obfuscation.multipath || {}, cfg.profiles[activeTab].obfuscation.multipath.enabled = !cfg.profiles[activeTab].obfuscation.multipath.enabled, markDirty()]"></button>
               <div>
@@ -1678,7 +1701,7 @@
             </div>
           </section>
 
-          <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title">
+          <section class="config-tuning-panel" aria-labelledby="config-tcp-settings-title" x-show="profileUsesTransport('tcp')">
             <h3 id="config-tcp-settings-title" class="config-tuning-title">TCP Settings</h3>
             <div class="field-toggle">
               <button type="button" role="switch" :aria-checked="(cfg.profiles[activeTab].performance.tcp.nodelay) ? 'true' : 'false'" aria-labelledby="config-profile-performance-tcp-nodelay-label" class="toggle-wrap mt-0.5 dui-toggle dui-toggle-primary qeli-switch" @click="[cfg.profiles[activeTab].performance.tcp.nodelay = !cfg.profiles[activeTab].performance.tcp.nodelay, markDirty()]"></button>
@@ -1720,15 +1743,15 @@
   </div> <!-- /form view -->
 
   <!-- ═══ RAW INI VIEW ═══ -->
-  <div x-show="view === 'raw'" x-cloak class="card overflow-hidden dui-card">
-    <div class="flex items-center justify-between px-5 py-3 border-b border-[#21314e]">
+  <div x-show="view === 'raw'" x-cloak class="qeli-code-surface">
+    <div class="qeli-section-head px-4 py-2 border-b qeli-divider">
       <span id="config-ini-label" class="text-xs font-medium text-slate-400 font-mono">on-disk INI — verbatim, comments preserved</span>
       <span class="text-xs text-slate-600 font-mono" x-text="rawPath"></span>
     </div>
-    <div class="px-4 py-2 text-xs text-blue-200" style="background:#0c1f33;border-bottom:1px solid #1e3a5f">
-      Saved to the file <strong>verbatim</strong> — keeps your hand-written comments. Validated by parsing before write. Restart the server to apply.
+    <div class="qeli-context-note px-4 py-2 border-b qeli-divider">
+      <span>Saved to the file <strong>verbatim</strong> — keeps your hand-written comments. Validated by parsing before write. Restart the server to apply.</span>
     </div>
-    <div x-show="rawError" class="px-4 py-2 bg-red-900/30 border-b border-red-700 text-xs text-red-300 font-mono" x-text="rawError"></div>
+    <div x-show="rawError" class="qeli-notice" data-kind="error" role="alert" x-text="rawError"></div>
     <textarea aria-labelledby="config-ini-label"
       class="code-editor dui-textarea dui-textarea-sm"
       :disabled="action || !loaded || loading"
@@ -1738,44 +1761,13 @@
     ></textarea>
   </div>
 
-  <!-- Private, bounded pre-save config history. -->
-  <div x-cloak x-show="historyOpen" class="modal-bg" @click.self="closeHistory()" @keydown.escape.window="closeHistory()">
-    <div class="modal dui-card" @click.stop style="max-width:680px" role="dialog" aria-modal="true" aria-labelledby="config-history-title">
-      <div class="flex items-center justify-between gap-3 px-6 pt-5 pb-4" style="border-bottom:1px solid var(--line)">
-        <div>
-          <h3 id="config-history-title" class="text-base font-semibold text-white">Configuration history</h3>
-          <p class="text-xs mt-1" style="color:var(--txt-dim)">Private snapshots created before panel writes; newest ten are retained.</p>
-        </div>
-        <button type="button" class="btn btn-ghost btn-sm modal-close dui-btn dui-btn-sm dui-btn-ghost" @click="closeHistory()" :disabled="action" :aria-label="qeliT('Close')">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="p-6 max-h-[70vh] overflow-y-auto">
-        <div x-show="historyError" role="alert" class="text-sm text-red-300 mb-3" x-text="historyError"></div>
-        <button x-show="historyError" class="btn btn-ghost btn-sm mb-3 dui-btn dui-btn-sm dui-btn-ghost" @click="openHistory()" :disabled="action || historyLoading">Reload</button>
-        <div x-show="historyLoading" class="text-sm" style="color:var(--txt-mut)">Loading history…</div>
-        <div x-show="historyLoaded && !historyLoading && !historyError && history.length===0" class="text-sm py-8 text-center" style="color:var(--txt-dim)">No snapshots yet.</div>
-        <div class="space-y-2" x-show="!historyLoading && history.length">
-          <template x-for="entry in history" :key="entry.id">
-            <div class="flex items-center justify-between gap-4 p-3 rounded-lg" style="background:var(--bg-2);border:1px solid var(--line)">
-              <div class="min-w-0">
-                <div class="text-sm text-white" x-text="historyTime(entry.created)"></div>
-                <div class="text-[11px] font-mono truncate" style="color:var(--txt-dim)" x-text="entry.revision.slice(0,12) + ' · ' + fmt(entry.bytes)"></div>
-              </div>
-              <button class="btn btn-warn btn-sm dui-btn dui-btn-sm dui-btn-warning" @click="restoreHistory(entry)" :disabled="action || dirty || hasReservationDraft() || historyRestoring===entry.id">
-                <span x-text="qeliT(historyRestoring===entry.id ? 'Restoring…' : 'Restore')"></span>
-              </button>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-  </div>
 
 </div>
 
 <script>
 function configPage() {
+  // Keep the manual draft per record, outside the serialized configuration.
+  const manualProbabilities = new WeakMap();
   return {
     cfg: { profiles: [], isolate_profiles: false, inter_profile_allow: [], auth: { brute_force: {} }, logging: {}, web: { brute_force: {} } },
     defaultProfile: null,   // canonical new-profile template from /api/config/defaults
@@ -1790,7 +1782,7 @@ function configPage() {
     dirty: false,
     revision: '',
     view: 'form',
-    activeTab: '__global',
+    activeTab: '__global', preferredProfile:'',
     interProfileAccounts: [], interProfileUsersLoading: false, interProfileUsersLoaded: false,
     interProfileUsersError: '', interProfileUsersSequence: 0, interProfileValidationAttempted: false,
     _original: '',
@@ -1806,13 +1798,8 @@ function configPage() {
     adminPwHashing: false,
     adminPwStatus: '',
     adminPwError: '',
-    historyOpen: false,
-    historyLoading: false,
-    historyRestoring: null,
-    history: [],
-    _beforeUnload: null,
-    destroyed: false, action: null, readSequence: 0, identitySequence: 0, historySequence: 0,
-    identityLoaded: false, identityError: '', historyLoaded: false, historyError: '',
+    destroyed: false, action: null, readSequence: 0, identitySequence: 0,
+    identityLoaded: false, identityError: '',
     jumps: [
       { id: 'bind', label: 'Bind' }, { id: 'roaming', label: 'Roaming' },
       { id: 'tun', label: 'TUN' }, { id: 'pool', label: 'Pool' }, { id: 'routing', label: 'Routing' },
@@ -1846,27 +1833,26 @@ function configPage() {
       this.markDirty();
     },
 
-    // Scroll a section into view. scrollIntoView walks up to the real scroll container
-    // (<main>), unlike a native fragment anchor; the .cfg-anchor scroll-margin-top offsets
-    // the sticky jump-nav so the section header isn't hidden under it.
+    // The configuration scrolls inside main; the sticky navigation can wrap
+    // into multiple lines at narrow window widths.
+    selectProfileTab(tab){this.activeTab=tab;this.preferredProfile=typeof tab==='number'?this.cfg.profiles[tab]?.name||'':'';},
     jumpTo(id) {
-      document.getElementById('sec-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const target = document.getElementById('sec-' + id);
+      if (!target || !target.getClientRects().length) return;
+      const main = target.closest('main');
+      const sticky = this.$refs?.configJumpNav;
+      const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+      if (!main || !sticky) { target.scrollIntoView({behavior, block:'start'}); return; }
+      const top = main.scrollTop + target.getBoundingClientRect().top -
+        main.getBoundingClientRect().top - main.clientTop - sticky.getBoundingClientRect().height - 8;
+      main.scrollTo({top:Math.max(0,top),behavior});
     },
 
-    init() {
-      this._beforeUnload = (event) => {
-        if (!this.dirty && !this.hasReservationDraft()) return;
-        event.preventDefault();
-        event.returnValue = '';
-      };
-      window.addEventListener('beforeunload', this._beforeUnload);
-      this.load();
-    },
+    hasUnsavedChanges() { return this.dirty || this.hasReservationDraft() || this.saving || this.restarting; },
+    init() { this.load(); },
 
     destroy() {
-      this.destroyed = true; this.readSequence++; this.identitySequence++; this.historySequence++; this.interProfileUsersSequence++;
-      if (this._beforeUnload) window.removeEventListener('beforeunload', this._beforeUnload);
-      this._beforeUnload = null;
+      this.destroyed = true; this.readSequence++; this.identitySequence++; this.interProfileUsersSequence++;
     },
     beginAction(name) {
       if (this.destroyed || this.action || this.loading || this.saving || this.restarting) return false;
@@ -1888,7 +1874,7 @@ function configPage() {
     },
     reloadCurrent() { return this.changeEditor(this.view, true); },
     switchView(next) { return this.changeEditor(next); },
-    load() { return this.readConfig('form'); },
+    load() { return this.readConfig(this.view); },
 
     async readConfig(kind, internal = false) {
       if (this.destroyed || this.loading || this.saving || this.restarting || (!internal && (this.action || this.dirty))) return false;
@@ -1924,6 +1910,8 @@ function configPage() {
           next.web.brute_force = Object.assign({enabled:true,max_attempts:5,window_secs:300,lockout_secs:900}, next.web.brute_force);
           this.normalizeProfiles(next);
            this.cfg = next; this._original = JSON.stringify(next);
+           const preferred=next.profiles.findIndex(profile=>profile.name===this.preferredProfile);
+           this.activeTab=preferred>=0?preferred:'__global';
            this.rememberProfileNames();
           if (def?.ok === true && def.profile && typeof def.profile === 'object' && !Array.isArray(def.profile)) this.defaultProfile = JSON.parse(JSON.stringify(def.profile));
           else this.defaultsError = 'New profile defaults were not loaded. Reload before adding a profile.';
@@ -1947,6 +1935,28 @@ function configPage() {
       return success;
     },
 
+    identityKeyValues(id) {
+      const saved = typeof id?.public_key === 'string' ? id.public_key : '';
+      const active = id?.active_state === 'active' && typeof id.active_public_key === 'string' ? id.active_public_key : '';
+      return {saved, active, same: !!(saved && active && saved.toLowerCase() === active.toLowerCase())};
+    },
+    identityKeyRows(id) {
+      const {saved,active,same}=this.identityKeyValues(id);
+      if (same) return [{kind:'shared',label:'',value:active,active:true,copyLabel:'Copy public key'}];
+      return [
+        ...(active ? [{kind:'active',label:'Active public key',value:active,active:true,copyLabel:'Copy active key'}] : []),
+        ...(saved ? [{kind:'saved',label:'Saved public key',value:saved,active:false,copyLabel:'Copy saved key'}] : []),
+      ];
+    },
+    identityKeyStatus(id) {
+      const {saved,active,same}=this.identityKeyValues(id);
+      if (!this.identityLoaded || this.identityError) return {label:'Unknown',badge:'badge-off',title:'Active key unconfirmed'};
+      if (id?.error || !saved) return {label:'Read error',badge:'badge-red',title:'Saved key unavailable'};
+      if (same) return {label:'Active',badge:'badge-on',title:'Saved and active keys match.'};
+      if (active) return {label:'Restart required',badge:'badge-warning',title:'Saved key differs from the active key. Restart required.'};
+      if (id?.active_state === 'inactive') return {label:'Not running',badge:'badge-off',title:'Profile not running'};
+      return {label:'Unconfirmed',badge:'badge-warning',title:'Active key unconfirmed'};
+    },
     async loadIdentity() {
       if (this.destroyed) return false;
       const sequence = ++this.identitySequence;
@@ -1957,7 +1967,8 @@ function configPage() {
         if (!d || d.ok !== true) throw new Error(d?.error || 'Load failed');
         if (!Array.isArray(d.profiles) || d.profiles.some(p => !p || typeof p.name !== 'string')) throw new Error('Invalid configuration response');
         // Identity responses contain public information only; retain that explicit contract.
-        this.identity = d.profiles.map(p => ({name:p.name,bind:p.bind || '',public_key:p.public_key || '',error:p.error || ''}));
+        this.identity = d.profiles.map(p => ({name:p.name,bind:p.bind || '',public_key:p.public_key || '',error:p.error || '',
+          active_state:p.active_state || 'unknown',active_public_key:p.active_state === 'active' ? (p.active_public_key || '') : ''}));
         this.identityLoaded = true; this.identityError = ''; return true;
       } catch (e) {
         if (!this.destroyed && sequence === this.identitySequence) this.identityError = e.message;
@@ -1976,11 +1987,23 @@ function configPage() {
         this.identityRotating = name;
         const r = await apiFetch('api/identity/' + encodeURIComponent(name) + '/rotate', {method:'POST'});
         if (this.destroyed) return false;
-        if (!r || r.ok !== true) throw new Error(r?.error || 'Rotate failed');
+        if (!r || r.ok !== true) {
+          if (r?.confirmation_unknown) {
+            this.identityError = qeliT('Identity rotation unconfirmed. Reload keys before copying or rotating again.');
+            this.identityLoaded = false;
+          }
+          throw new Error(r?.error || 'Rotate failed');
+        }
         this.$dispatch('notify', {msg:r.message || 'Identity rotated',type:'warn'});
         await this.loadIdentity(); return true;
       } catch (e) {
-        if (!this.destroyed) this.$dispatch('notify', {msg:qeliT(e.message),type:'error'});
+        if (!this.destroyed) {
+          if (this.identityRotating && !this.identityError) {
+            this.identityError = qeliT(e.message);
+            this.identityLoaded = false;
+          }
+          this.$dispatch('notify', {msg:qeliT(e.message),type:'error'});
+        }
         return false;
       } finally { this.identityRotating = null; this.action = null; }
     },
@@ -1988,6 +2011,11 @@ function configPage() {
     async copyText(text) {
       const copied = await qeliCopyText(text);
       if (!this.destroyed) this.$dispatch('notify', {msg:copied ? 'Copied' : 'Copy failed',type:copied ? 'success' : 'error'});
+    },
+    async copyIdentityKey(id, active) {
+      if (this.destroyed || this.identityLoading || this.identityError || this.action || !this.identity.includes(id)) return;
+      const key = active ? id.active_public_key : id.public_key;
+      if (key) await this.copyText(key);
     },
 
     async hashAdminPw() {
@@ -2006,6 +2034,33 @@ function configPage() {
       } finally { this.adminPwHashing = false; this.action = null; }
     },
 
+    automaticFullProbability() {
+      const profile = this.cfg.profiles[this.activeTab];
+      const record = profile.obfuscation.recordizer.record;
+      return profile.bind.transport === 'udp' && record.full_probability_auto === true && record.full_probability === 0.72;
+    },
+    fullProbabilityHelp() {
+      if (!this.automaticFullProbability()) return this.qeliT('Set a fixed probability between 0 and 1.');
+      const { batch, fragment } = this.cfg.profiles[this.activeTab].obfuscation.recordizer;
+      if (batch.mode !== 'opportunistic' || !fragment.enabled)
+        return this.qeliT('Adaptive sizing requires batching without waiting and inner packet fragmentation.');
+      return this.qeliT('The probability of a full-size record adjusts automatically.');
+    },
+    toggleFullProbability() {
+      const profile = this.cfg.profiles[this.activeTab];
+      if (profile.bind.transport !== 'udp') return;
+      const record = profile.obfuscation.recordizer.record;
+      if (this.automaticFullProbability()) {
+        record.full_probability_auto = false;
+        record.full_probability = manualProbabilities.get(record) ?? 0.72;
+      } else {
+        const value = record.full_probability;
+        if (Number.isFinite(value) && value >= 0 && value <= 1) manualProbabilities.set(record, value);
+        record.full_probability = 0.72;
+        record.full_probability_auto = true;
+      }
+      this.markDirty();
+    },
     markDirty() {
       this.dirty = true;
     },
@@ -2072,6 +2127,27 @@ function configPage() {
       this.markDirty();
     },
 
+    profileUsesTransport(transport) {
+      const profile = this.cfg.profiles?.[this.activeTab];
+      return !!profile && (profile.bind?.transport || 'tcp') === transport;
+    },
+    get showsRealitySettings() {
+      return this.profileUsesTransport('tcp') &&
+        ['fake-tls', 'reality-tls'].includes(this.cfg.profiles[this.activeTab].obfuscation?.mode);
+    },
+    get showsFakeTlsName() {
+      const obf = this.cfg.profiles?.[this.activeTab]?.obfuscation;
+      const proxy = obf?.tls?.reality_proxy;
+      return obf?.mode === 'fake-tls' &&
+        !(this.showsRealitySettings && proxy?.enabled && proxy.short_ids?.length);
+    },
+    get showsRealityHttp2() {
+      const proxy = this.cfg.profiles?.[this.activeTab]?.obfuscation?.tls?.reality_proxy;
+      return this.showsRealitySettings && proxy?.enabled === true && proxy.real_tls === true;
+    },
+    get showsTlsFragmentation() {
+      return this.showsRealitySettings && !this.showsRealityHttp2;
+    },
     onTransportChange(pi) {
       const p = this.cfg.profiles?.[pi];
       if (!p) return;
@@ -2160,7 +2236,7 @@ function configPage() {
           recordizer: {
             policy: 'prefer',
             batch: { mode: 'opportunistic', delay_min_ms: 2, delay_max_ms: 8, max_packets: 16, max_queue_bytes: 262144 },
-            record: { max_payload_bytes: 0, small_min_ratio: 0.25, small_max_ratio: 0.875, full_probability: 0.72 },
+            record: { max_payload_bytes: 0, small_min_ratio: 0.25, small_max_ratio: 0.875, full_probability: 0.72, full_probability_auto: true },
             fragment: { enabled: true, reassembly_timeout_ms: 3000, max_inflight_packets: 64, max_reassembly_bytes: 4194304, max_fragments_per_packet: 64 },
           },
           anti_fingerprinting: {}, quic: {}, multipath: {},
@@ -2183,16 +2259,7 @@ function configPage() {
 
     save() { return this.writeConfig('form'); },
     saveRaw() { return this.writeConfig('raw'); },
-    async sendConfigWrite(url, method, body) {
-      const signal = AbortSignal.timeout(30000);
-      const result = await apiFetch(url, {
-        method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal, confirmWrite:true,
-      });
-      if (signal.aborted || result?.confirmation_unknown || result?.error === 'Network error — the server may be restarting') {
-        return {ok:false, confirmation_unknown:true, error:'Configuration save was not confirmed. Reload the current configuration before retrying.'};
-      }
-      return result;
-    },
+    sendConfigWrite(url, method, body) { return qeliConfigWrite(url, method, body); },
 
     async writeConfig(kind, forRestart = false) {
       if (!this.loaded || this.destroyed || this.loading || this.saving || kind !== this.view) return false;
@@ -2289,57 +2356,6 @@ function configPage() {
       return out;
     },
 
-    async openHistory() {
-      if (this.destroyed || !this.loaded || this.dirty || this.hasReservationDraft() || this.action || this.loading || this.historyLoading) return false;
-      const sequence = ++this.historySequence;
-      this.historyOpen = true; this.historyLoading = true;
-      try {
-        const r = await apiFetch('api/config/history', {cache:'no-store'});
-        if (this.destroyed || sequence !== this.historySequence || !this.historyOpen) return false;
-        if (!r || r.ok !== true) throw new Error(r?.error || 'Failed to load history');
-        if (!Array.isArray(r.entries) || r.entries.some(e => !e || typeof e.id !== 'string' || typeof e.revision !== 'string')) throw new Error('Invalid configuration response');
-        this.history = r.entries; this.historyLoaded = true; this.historyError = ''; return true;
-      } catch (e) {
-        if (!this.destroyed && sequence === this.historySequence) this.historyError = e.message;
-        return false;
-      } finally { if (sequence === this.historySequence) this.historyLoading = false; }
-    },
-    closeHistory() {
-      if (this.action === 'restore') return;
-      this.historyOpen = false; this.historySequence++; this.historyLoading = false;
-    },
-    historyTime(seconds) {
-      if (!seconds) return qeliT('Unknown time');
-      return new Date(seconds*1000).toLocaleString(window.qeliLang?.()==='ru' ? 'ru-RU' : 'en-US');
-    },
-    async restoreHistory(entry) {
-      if (!this.loaded || this.dirty || this.hasReservationDraft() || this.historyError || !this.historyOpen || !this.history.includes(entry) || !this.beginAction('restore')) return false;
-      const stamp = this.editorStamp(), revision = this.revision, sequence = this.historySequence, id = entry.id;
-      try {
-        if (typeof revision !== 'string' || !revision.trim()) throw new Error('Settings revision unavailable. Reload before saving.');
-        if (!await qeliConfirm('Restore configuration snapshot',
-            () => qeliTf('Restore the snapshot from {}?\n\nThe current config will be snapshotted first. Compatible changes are applied without restarting.',this.historyTime(entry.created)),
-            {danger:true,label:'Restore snapshot'})) return false;
-        if (this.destroyed || this.editorStamp() !== stamp || sequence !== this.historySequence || entry.id !== id) return false;
-        this.historyRestoring = id;
-        const r = await this.sendConfigWrite(`api/config/history/${encodeURIComponent(id)}/restore`, 'POST', {expected_revision:revision});
-        if (this.destroyed) return false;
-        if (r?.confirmation_unknown) {
-          this.loaded = false;
-          this.loadError = qeliT(r.error);
-        }
-        if (!r || r.ok !== true) throw new Error(r?.error || 'Restore failed');
-        if (this.editorStamp() !== stamp || typeof r.revision !== 'string' || !r.revision.trim()) {
-          this.loaded = false; this.loadError = 'Settings changed while loading. Retry to reload.'; return false;
-        }
-        this.historyOpen = false; this.revision = r.revision;
-        this.$dispatch('notify', {msg:r.message || 'Snapshot restored',type:r.requires_restart === false && !r.warning ? 'success' : 'warn'});
-        return await this.readConfig(this.view,true);
-      } catch (e) {
-        if (!this.destroyed) this.$dispatch('notify', {msg:qeliT(e.message),type:'error'});
-        return false;
-      } finally { this.historyRestoring = null; this.action = null; }
-    },
 
     async applyRestart() {
       if (!this.loaded || !this.beginAction('restart')) return false;
@@ -2468,7 +2484,7 @@ function configPage() {
       if (!this.cfg.profiles) this.cfg.profiles = [];
       this.cfg.profiles.push(base);
       this.normalizeProfiles();
-      this.activeTab = this.cfg.profiles.length - 1;
+      this.selectProfileTab(this.cfg.profiles.length - 1);
       this.markDirty();
     },
 
@@ -2503,7 +2519,7 @@ function configPage() {
       }
       this.cfg.profiles.push(c);
       this.normalizeProfiles();
-      this.activeTab = this.cfg.profiles.length - 1;
+      this.selectProfileTab(this.cfg.profiles.length - 1);
       this.markDirty();
     },
 
@@ -2879,5 +2895,5 @@ function configPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('configPage', configPage));
+document.addEventListener('alpine:init', () => Alpine.data('configPage', () => qeliManagedPage('config', configPage())));
 </script>

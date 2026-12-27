@@ -222,7 +222,7 @@ impl PacketTunPump {
     ) -> io::Result<(PacketTunBridge, Self)> {
         let slot = downlink_record_bytes.clamp(MIN_SLOT_BYTES, MAX_PACKET_BYTES);
         let uplink_pool = BufferPool::new(FROM_PLATFORM_CAPACITY, slot)?;
-        let downlink_pool = BufferPool::new(TO_PLATFORM_CAPACITY, slot)?;
+        let downlink_pool = BufferPool::new_downlink(TO_PLATFORM_CAPACITY, slot)?;
         let (from_platform_tx, from_platform) = mpsc::channel(FROM_PLATFORM_CAPACITY);
         let (to_platform, to_platform_rx) = std_mpsc::sync_channel(TO_PLATFORM_CAPACITY);
         let active = Arc::new(AtomicBool::new(true));

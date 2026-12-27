@@ -25,7 +25,7 @@ impl PathController for TestController {
     fn bind_candidate_socket(
         &self,
         _: &PreparedPathCandidate,
-        _: i64,
+        _: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture> {
         panic!("a legacy UDP session must not attempt handover")
     }

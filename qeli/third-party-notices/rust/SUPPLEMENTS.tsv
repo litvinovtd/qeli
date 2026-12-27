@@ -1,5 +1,9 @@
 name	version	vcs_commit	upstream_path	url	sha256
 asn1-rs-impl	0.2.0	a20e5f7319c896737ad0f2557037817b91ad854f	LICENSE-APACHE	https://raw.githubusercontent.com/rusticata/asn1-rs/a20e5f7319c896737ad0f2557037817b91ad854f/LICENSE-APACHE	a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 asn1-rs-impl	0.2.0	a20e5f7319c896737ad0f2557037817b91ad854f	LICENSE-MIT	https://raw.githubusercontent.com/rusticata/asn1-rs/a20e5f7319c896737ad0f2557037817b91ad854f/LICENSE-MIT	a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513
+jni	0.22.5	f396f5a9d21583e62df38d78bb66b705167bdde3	LICENSE-APACHE	https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE	a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+jni	0.22.5	f396f5a9d21583e62df38d78bb66b705167bdde3	LICENSE-MIT	https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT	fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960
+jni-macros	0.22.5	f396f5a9d21583e62df38d78bb66b705167bdde3	LICENSE-APACHE	https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE	a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+jni-macros	0.22.5	f396f5a9d21583e62df38d78bb66b705167bdde3	LICENSE-MIT	https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT	fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960
 jni-sys-macros	0.4.1	64d77b7a5f119d7b55b4e2c169a4668067ff59e6	LICENSE-APACHE	https://raw.githubusercontent.com/jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-APACHE	c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08
 jni-sys-macros	0.4.1	64d77b7a5f119d7b55b4e2c169a4668067ff59e6	LICENSE-MIT	https://raw.githubusercontent.com/jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-MIT	1d85bd754b04ceec93e98e890edd1fa3c6a22e81bcb32135806beeccefa51cd1

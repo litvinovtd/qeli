@@ -75,16 +75,6 @@ internal sealed class WinDivertDestinationPolicy
         return !_fullTunnel;
     }
 
-    public static bool IsRfc1918(IPAddress ip)
-    {
-        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
-        var b = ip.GetAddressBytes();
-        if (b[0] == 10) return true;
-        if (b[0] == 172 && b[1] is >= 16 and <= 31) return true;
-        if (b[0] == 192 && b[1] == 168) return true;
-        return false;
-    }
-
     public static bool IsIpv4LoopbackOrLinkLocal(IPAddress ip)
     {
         if (ip.AddressFamily != AddressFamily.InterNetwork) return false;

@@ -147,6 +147,7 @@ use crate::transport_core::network::is_full_tunnel;
 use crate::transport_core::network::{build_network_plan, server_push_log_lines, HandshakeNetwork};
 #[cfg(feature = "experimental-roaming")]
 use crate::transport_core::path::PathCommandFailure;
+#[cfg(feature = "experimental-roaming")]
 use crate::transport_core::path::PreparedPathCandidate;
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 use crate::transport_core::path::{PathCommand, PathCommandAction, PathCommandOutcome};
@@ -184,10 +185,6 @@ const UDP_RECORD_PROBE_OVERHEAD: usize = crate::protocol::udp_frag::UDP_RECORD_P
 /// Confirmation catches same-endpoint PMTU shrink; discovery remains sparse.
 const UDP_MTU_REPROBE_INTERVAL: Duration = crate::protocol::pmtu::CONFIRM_INTERVAL;
 const UDP_MTU_REPROBE_TICK: Duration = crate::protocol::pmtu::TICK;
-#[cfg(test)]
-const UDP_MTU_REPROBE_REPLY_TIMEOUT: Duration = crate::protocol::pmtu::INITIAL_TIMEOUT;
-#[cfg(test)]
-const UDP_MTU_REPROBE_SENDS: u8 = 2;
 /// Kept equal to the server's experimental grace. The attempt itself is bounded by the
 /// remaining budget; expiry falls back to the ordinary full reconnect and NetworkPlan cycle.
 const TCP_RESUME_GRACE: Duration = Duration::from_secs(30);
@@ -210,49 +207,97 @@ struct LiveUdpMtuProbe {
     search: crate::protocol::pmtu::ProbeSearch,
     path_epoch: u64,
     budget_revision: u64,
-    confirmation: bool,
-    // Keep the lowest kernel observation within a search. A later growth search
-    // starts from a fresh observation, so a temporary route exception can expire.
+    // A live search can refresh a kernel hint. A bound proven by EMSGSIZE
+    // survives that refresh for the active physical path.
     path_mtu_ceiling: Option<u32>,
+    pmtu_policy: crate::protocol::pmtu::PathMtuPolicy,
 }
 
 impl LiveUdpMtuProbe {
+    fn cap_socket_mtu(&self, observed: Option<u32>) -> Option<u32> {
+        self.pmtu_policy.cap_mtu(observed)
+    }
+
+    fn remember_emsgsize(
+        &mut self,
+        previous_payload: usize,
+        observed_mtu: Option<u32>,
+        outer_ipv6: bool,
+    ) {
+        self.pmtu_policy
+            .note_size_error(previous_payload, observed_mtu, outer_ipv6);
+        self.remember_path_mtu(None);
+        self.pmtu_policy.log_event(format_args!(
+            "direction=uplink event=size_error previous_payload={previous_payload} kernel_mtu={observed_mtu:?} path_epoch={} budget_revision={}",
+            self.path_epoch, self.budget_revision,
+        ));
+    }
+
+    fn remember_probe_error(
+        &mut self,
+        socket: &crate::protocol::obfs::ObfsUdp,
+        attempted_payload: usize,
+        phase: &str,
+    ) {
+        let mtu = socket.observed_path_mtu();
+        // EMSGSIZE may belong to a larger preceding probe. Retain the kernel
+        // evidence even when the current (smaller) attempt already fits it.
+        socket.retain_pmtu_error_mtu(mtu);
+        self.pmtu_policy
+            .note_size_error(attempted_payload, mtu, socket.peer_is_ipv6());
+        self.observe_socket_mtu(socket);
+        self.pmtu_policy.log_event(format_args!(
+            "direction=uplink event=probe_size_error phase={phase} attempted_payload={attempted_payload} kernel_mtu={mtu:?} path_epoch={} budget_revision={}",
+            self.path_epoch, self.budget_revision,
+        ));
+    }
+
     fn remember_path_mtu(&mut self, observed: Option<u32>) -> Option<u32> {
-        if let Some(mtu) = observed {
+        if let Some(mtu) = self.cap_socket_mtu(observed) {
             self.path_mtu_ceiling = Some(self.path_mtu_ceiling.map_or(mtu, |saved| saved.min(mtu)));
         }
         self.path_mtu_ceiling
     }
 
-    fn observe_socket_mtu(&mut self, socket: &crate::protocol::obfs::ObfsUdp) -> Option<u32> {
-        self.remember_path_mtu(crate::protocol::pmtu::socket_path_mtu(
-            socket.raw_socket(),
-            socket.peer_is_ipv6(),
-        ))
+    fn absorb_socket_advisory(&mut self, socket: &crate::protocol::obfs::ObfsUdp) {
+        if let Some(mtu) = socket.pmtu_error_mtu() {
+            let before = self.pmtu_policy.cap_mtu(None);
+            self.pmtu_policy
+                .note_kernel_size_error(mtu, socket.peer_is_ipv6());
+            if self.pmtu_policy.cap_mtu(None) != before {
+                self.pmtu_policy.log_event(format_args!(
+                    "direction=uplink event=retained_size_evidence kernel_mtu={mtu} path_epoch={} budget_revision={}",
+                    self.path_epoch, self.budget_revision,
+                ));
+            }
+        }
     }
 
-    fn reset_path(&mut self) {
-        *self = Self::default();
+    fn observe_socket_mtu(&mut self, socket: &crate::protocol::obfs::ObfsUdp) -> Option<u32> {
+        self.absorb_socket_advisory(socket);
+        self.remember_path_mtu(socket.observed_path_mtu())
+    }
+
+    #[cfg(any(test, feature = "experimental-roaming"))]
+    fn reset_after_handover(&mut self, path_changed: bool) {
+        self.pmtu_policy.log_event(format_args!(
+            "direction=uplink event=handover path_changed={path_changed} evidence_reset={path_changed} path_epoch={} budget_revision={}",
+            self.path_epoch, self.budget_revision,
+        ));
+        let pmtu_policy = if path_changed {
+            Default::default()
+        } else {
+            self.pmtu_policy
+        };
+        *self = Self {
+            path_mtu_ceiling: pmtu_policy.cap_mtu(None),
+            pmtu_policy,
+            ..Self::default()
+        };
     }
 
     fn refresh_growth_ceiling(&mut self, observed: Option<u32>) {
-        self.path_mtu_ceiling = observed;
-    }
-
-    fn start(&mut self, candidates: impl IntoIterator<Item = i32>) {
-        let mut candidates = candidates
-            .into_iter()
-            .filter_map(|value| usize::try_from(value).ok());
-        if self.confirmation {
-            if let Some(current) = candidates.next() {
-                self.search
-                    .start_confirmation(current, candidates.next().unwrap_or(current));
-            } else {
-                self.search.clear();
-            }
-        } else {
-            self.search.start_discovery(candidates);
-        }
+        self.path_mtu_ceiling = self.cap_socket_mtu(observed);
     }
 
     fn is_active(&self) -> bool {
@@ -263,25 +308,12 @@ impl LiveUdpMtuProbe {
         self.search.clear();
     }
 
-    fn next_send(&mut self, now: tokio::time::Instant) -> Option<(u128, i32)> {
-        let challenge = self.search.next_send(now)?;
-        Some((challenge.token, i32::try_from(challenge.budget).ok()?))
-    }
-
-    fn matches(&self, token: u128, size: u16, epoch: u64, revision: u64) -> bool {
+    fn matches(&self, token: u128, udp_payload: usize, epoch: u64, revision: u64) -> bool {
         self.path_epoch == epoch
             && self.budget_revision == revision
             && self.search.challenge.is_some_and(|challenge| {
-                challenge.token == token
-                    && challenge.budget + UDP_RECORD_PROBE_OVERHEAD == usize::from(size)
+                challenge.token == token && challenge.budget == udp_payload
             })
-    }
-
-    fn acknowledge(&mut self, token: u128, probe_payload_size: u16) -> Option<i32> {
-        let candidate = usize::from(probe_payload_size).checked_sub(UDP_RECORD_PROBE_OVERHEAD)?;
-        self.search
-            .acknowledge(token, candidate, tokio::time::Instant::now())
-            .and_then(|value| i32::try_from(value).ok())
     }
 }
 
@@ -1440,13 +1472,13 @@ impl CorePathController {
     pub(crate) fn bind_candidate_socket(
         &self,
         candidate: &PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture> {
         let (_, receiver) = self.with_core(|core| {
-            core.request_candidate_socket_binding(
+            core.request_owned_candidate_socket_binding(
                 candidate.update.generation,
                 candidate.candidate_id,
-                socket_fd,
+                socket,
             )
         })?;
         Ok(path_ack_future(receiver, "BIND_SOCKET"))
@@ -1511,6 +1543,7 @@ impl Drop for CandidateRpfLease {
 
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 struct PreparedLinuxPath {
+    connected_peer: Option<std::net::SocketAddr>,
     routes: route::LinuxPreparedPathRoutes,
     // Held only while the old /32 carrier bypass can make the new path asymmetric.
     _rpf: Option<CandidateRpfLease>,
@@ -1521,7 +1554,6 @@ pub(crate) struct LinuxPathController {
     core: Arc<std::sync::Mutex<ClientCore>>,
     shared: CorePathController,
     tunnel_interface: String,
-    server_port: u16,
     prepared_routes: std::sync::Mutex<Option<PreparedLinuxPath>>,
     route_owner: std::sync::Mutex<Option<route::RouteScope>>,
     same_network_nat_failure_tx: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
@@ -1530,16 +1562,11 @@ pub(crate) struct LinuxPathController {
 
 #[cfg(all(feature = "experimental-roaming", target_os = "linux"))]
 impl LinuxPathController {
-    fn new(
-        core: Arc<std::sync::Mutex<ClientCore>>,
-        tunnel_interface: String,
-        server_port: u16,
-    ) -> Self {
+    fn new(core: Arc<std::sync::Mutex<ClientCore>>, tunnel_interface: String) -> Self {
         Self {
             shared: CorePathController::new(core.clone()),
             core,
             tunnel_interface,
-            server_port,
             prepared_routes: std::sync::Mutex::new(None),
             route_owner: std::sync::Mutex::new(None),
             same_network_nat_failure_tx: std::sync::Mutex::new(None),
@@ -1625,6 +1652,7 @@ impl LinuxPathController {
                 };
                 *current = Some(PreparedLinuxPath {
                     routes: prepared,
+                    connected_peer: None,
                     _rpf: rpf,
                 });
                 Ok(())
@@ -1667,14 +1695,9 @@ impl LinuxPathController {
                 {
                     anyhow::bail!("COMMIT_PATH does not match the prepared Linux candidate");
                 }
-                let address = command
-                    .path
-                    .compatible_resolved_addresses()
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("COMMIT_PATH has no compatible carrier address")
-                    })?;
+                let peer = prepared.connected_peer.ok_or_else(|| {
+                    anyhow::anyhow!("COMMIT_PATH has no connected carrier socket")
+                })?;
                 let previous_carriers = active_carrier_ips();
                 // Exit-node forwarding is WAN-dependent, unlike the qeli carrier itself.
                 // Refresh each active inner family's current default uplink before publishing
@@ -1684,9 +1707,9 @@ impl LinuxPathController {
                 prepared.routes.commit_with(&previous_carriers, || {
                     gateway::refresh_exit_paths_if_active(&self.tunnel_interface)
                 })?;
-                mark_carrier_candidates_pinned(&[address]);
+                mark_carrier_candidates_pinned(&[peer.ip()]);
                 // Fresh Direct Peer reservations need the UDP observer on the committed path.
-                note_connected_socket(std::net::SocketAddr::new(address, self.server_port));
+                note_connected_socket(peer);
                 #[cfg(feature = "experimental-peer-client")]
                 peer_socket::primary_path_committed();
                 *current = None;
@@ -1846,13 +1869,41 @@ impl PathController for LinuxPathController {
     fn bind_candidate_socket(
         &self,
         candidate: &PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture> {
         let _dispatch =
             crate::util::lock_or_recover(&self.dispatch_lock, "client::linux_path_dispatch");
-        let result = self.shared.bind_candidate_socket(candidate, socket_fd)?;
+        let result = self.shared.bind_candidate_socket(candidate, socket)?;
         self.dispatch_pending(PathCommandAction::BindSocket, candidate.candidate_id)?;
         Ok(result)
+    }
+
+    fn note_candidate_connected(
+        &self,
+        candidate: &PreparedPathCandidate,
+        peer: std::net::SocketAddr,
+    ) -> anyhow::Result<()> {
+        let mut current =
+            crate::util::lock_or_recover(&self.prepared_routes, "client::linux_prepared_routes");
+        let prepared = current
+            .as_mut()
+            .filter(|prepared| {
+                prepared.routes.candidate_id == candidate.candidate_id
+                    && prepared.routes.generation == candidate.update.generation
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!("candidate disappeared before recording its connected peer")
+            })?;
+        anyhow::ensure!(
+            prepared
+                .routes
+                .routes
+                .iter()
+                .any(|route| route.remote == peer.ip()),
+            "connected carrier {peer} has no prepared bypass"
+        );
+        prepared.connected_peer = Some(peer);
+        Ok(())
     }
 
     fn commit_candidate_path(
@@ -1900,8 +1951,15 @@ pub(crate) trait PathController: Send + Sync {
     fn bind_candidate_socket(
         &self,
         candidate: &PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture>;
+    fn note_candidate_connected(
+        &self,
+        _candidate: &PreparedPathCandidate,
+        _peer: std::net::SocketAddr,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn commit_candidate_path(
         &self,
         candidate: &PreparedPathCandidate,
@@ -2305,6 +2363,7 @@ impl ClientStatusReporter {
                 "rx_packets": counters.rx_packets.load(portable_atomic::Ordering::Relaxed),
                 "rx_bytes": counters.rx_bytes.load(portable_atomic::Ordering::Relaxed),
                 "udp_kernel_drops": udp.kernel_drops,
+                "udp_mux_inplace_records": udp.mux_inplace_records,
                 "udp_internal_drops": udp.internal_drops,
                 "udp_drops_pool_exhausted": udp.pool_exhausted_drops,
                 "udp_drops_queue_full": udp.queue_full_drops,
@@ -2316,8 +2375,10 @@ impl ClientStatusReporter {
                 "udp_socket_buffers": counters.udp.socket_diagnostics(),
                 "udp_receive_queue": udp.receive_queue,
                 "udp_data_fragmentation": udp.path,
+                "udp_recordizer_reassembly": udp.recordizer,
                 "tcp_uplink_drops": counters.tcp_uplink.snapshot(),
                 "tcp_downlink_drops": counters.tcp_downlink.snapshot(),
+                "tcp_downlink_pool": counters.tcp_downlink.pool.snapshot(),
                 "tcp_carriers": serde_json::from_slice::<serde_json::Value>(
                     &counters.tcp_carriers.diagnostics_json()).ok(),
             },
@@ -2463,7 +2524,6 @@ impl LinuxCoreAdapter {
         let path_controller = Arc::new(LinuxPathController::new(
             core.clone(),
             config.tun.name.clone(),
-            config.server.port,
         ));
         let counters = Arc::new(RuntimeCounters::default());
         let (identity_verifier, identity_worker) = if config.auth.server_public_key.is_none() {
@@ -2945,6 +3005,30 @@ mod terminal_lifecycle_tests {
             message: "Session replaced".into(),
             reconnect_allowed: false,
         })
+    }
+
+    #[tokio::test]
+    async fn kick_allowing_reconnect_preserves_the_client_retry_policy() {
+        let ManagementEvent::Kick(mut event) = kick() else {
+            unreachable!()
+        };
+        event.reconnect_allowed = true;
+        let (sender, mut receiver) = tokio::sync::watch::channel(None);
+        let (dead_tx, mut dead_rx) = mpsc::channel(1);
+        sender.send(Some(ManagementEvent::Kick(event))).unwrap();
+        dead_tx.send(()).await.unwrap();
+        let TcpLifecycleEvent::Management(Some(event)) =
+            next_tcp_lifecycle_event(&mut receiver, &mut dead_rx).await
+        else {
+            panic!("EOF discarded the reconnect policy")
+        };
+        let error = management_result(event, Ok(())).unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<ServerKickError>()
+                .unwrap()
+                .reconnect_allowed
+        );
     }
 
     #[tokio::test]
@@ -4044,96 +4128,15 @@ fn tcp_carrier_bind_address(
     ))
 }
 
-#[cfg(all(target_os = "linux", feature = "experimental-roaming"))]
-async fn connect_tcp_path_candidate(
-    config: &crate::config::client::ClientConfig,
-    total: Duration,
-    label: &str,
-    candidate: &PreparedPathCandidate,
-    path_controller: &dyn PathController,
-) -> anyhow::Result<TcpStream> {
-    let deadline = tokio::time::Instant::now() + total;
-    // The core accepts one BIND_SOCKET for one prepared candidate. Use the first validated,
-    // family-compatible address exactly as native adapters do; another address needs a fresh
-    // PathUpdate/candidate rather than silently binding a different fd outside the transaction.
-    let remote_ip = candidate
-        .update
-        .compatible_resolved_addresses()
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("candidate path has no compatible carrier address"))?;
-    let remote = std::net::SocketAddr::new(remote_ip, config.server.port);
-    let socket = crate::transport_core::carrier::open_candidate_for(config, remote_ip)?;
-    let binding = path_controller.bind_candidate_socket(
-        candidate,
-        crate::transport_core::carrier::candidate_socket_handle(&socket)?,
-    )?;
-    tokio::time::timeout(total.min(PATH_ACK_TIMEOUT), binding)
-        .await
-        .map_err(|_| anyhow::anyhow!("BIND_SOCKET acknowledgement timed out"))??;
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        anyhow::bail!("{label} candidate connect deadline expired after BIND_SOCKET");
-    }
-    match crate::transport_core::carrier::connect_to(socket, config, remote, remaining).await? {
-        crate::transport_core::carrier::ConnectedCarrier::Tcp(stream) => {
-            log::info!(
-                "{label} connected candidate {} through {}",
-                candidate.candidate_id,
-                remote
-            );
-            Ok(stream)
-        }
-        crate::transport_core::carrier::ConnectedCarrier::Udp(_) => {
-            anyhow::bail!("{label} candidate unexpectedly produced a UDP carrier")
-        }
-    }
-}
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+mod roaming_dial;
+#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+mod udp_handover;
 
 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-pub(crate) async fn connect_udp_path_candidate(
-    config: &crate::config::client::ClientConfig,
-    total: Duration,
-    candidate: &PreparedPathCandidate,
-    path_controller: &dyn PathController,
-) -> anyhow::Result<UdpSocket> {
-    let deadline = tokio::time::Instant::now() + total;
-    // PREPARE_PATH supplied addresses resolved through this exact physical network. Like TCP,
-    // one candidate owns one BIND_SOCKET transaction, so do not silently try a second address
-    // with an fd the platform already bound to the first network generation.
-    let remote_ip = candidate
-        .update
-        .compatible_resolved_addresses()
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("candidate path has no compatible carrier address"))?;
-    let remote = std::net::SocketAddr::new(remote_ip, config.server.port);
-    let socket = crate::transport_core::carrier::open_candidate_for(config, remote_ip)?;
-    let binding = path_controller.bind_candidate_socket(
-        candidate,
-        crate::transport_core::carrier::candidate_socket_handle(&socket)?,
-    )?;
-    tokio::time::timeout(total.min(PATH_ACK_TIMEOUT), binding)
-        .await
-        .map_err(|_| anyhow::anyhow!("BIND_SOCKET acknowledgement timed out"))??;
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if remaining.is_zero() {
-        anyhow::bail!("UDP candidate connect deadline expired after BIND_SOCKET");
-    }
-    match crate::transport_core::carrier::connect_to(socket, config, remote, remaining).await? {
-        crate::transport_core::carrier::ConnectedCarrier::Udp(socket) => {
-            log::info!(
-                "UDP connected candidate {} through {}",
-                candidate.candidate_id,
-                remote
-            );
-            Ok(socket)
-        }
-        crate::transport_core::carrier::ConnectedCarrier::Tcp(_) => {
-            anyhow::bail!("UDP candidate unexpectedly produced a TCP carrier")
-        }
-    }
-}
+pub(crate) use roaming_dial::connect_tcp_path_candidate;
+#[cfg(all(test, feature = "experimental-roaming", any(unix, windows)))]
+use roaming_dial::connect_udp_path_candidate;
 
 #[cfg(target_os = "linux")]
 async fn connect_tcp_candidates(
@@ -4282,6 +4285,7 @@ mod linux_candidate_dialer_tests {
 
     struct RecordingPathController {
         bound: Arc<AtomicBool>,
+        binds: std::sync::atomic::AtomicUsize,
     }
 
     impl PathController for RecordingPathController {
@@ -4296,9 +4300,10 @@ mod linux_candidate_dialer_tests {
         fn bind_candidate_socket(
             &self,
             _candidate: &PreparedPathCandidate,
-            socket_fd: i64,
+            socket: &socket2::Socket,
         ) -> anyhow::Result<PathAckFuture> {
-            assert!(socket_fd >= 0);
+            assert!(crate::transport_core::carrier::candidate_socket_handle(socket)? >= 0);
+            self.binds.fetch_add(1, Ordering::Relaxed);
             self.bound.store(true, Ordering::Release);
             Ok(Box::pin(async { Ok(()) }))
         }
@@ -4347,6 +4352,7 @@ mod linux_candidate_dialer_tests {
         let bound = Arc::new(AtomicBool::new(false));
         let controller = RecordingPathController {
             bound: bound.clone(),
+            binds: Default::default(),
         };
         let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
 
@@ -4360,6 +4366,62 @@ mod linux_candidate_dialer_tests {
         .await
         .unwrap();
         assert!(bound.load(Ordering::Acquire));
+        assert_eq!(
+            stream.peer_addr().unwrap().ip(),
+            "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
+        );
+        accept.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_candidate_dials_the_second_address_with_a_fresh_binding() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = crate::config::parse_client_config_strict(&format!(
+            "[qeli]\nserver = 198.51.100.99:{port}\nproto = tcp\nuser = test\npass = secret\nkey = 1111111111111111111111111111111111111111111111111111111111111111\nmode = fake-tls\n"
+        ))
+        .unwrap();
+        let candidate = PreparedPathCandidate {
+            candidate_id: 9,
+            update: PathUpdate {
+                generation: 7,
+                update_id: 3,
+                platform_path_id: "test-loopback".into(),
+                reason: PathUpdateReason::ManualProbe,
+                network_token: None,
+                interface_index: Some(1),
+                local_addresses: vec!["127.0.0.1".into()],
+                resolved_addresses: vec![
+                    PathResolution {
+                        address: "127.0.0.2".into(),
+                        ttl_secs: 10,
+                    },
+                    PathResolution {
+                        address: "127.0.0.1".into(),
+                        ttl_secs: 10,
+                    },
+                ],
+                flags: PathUpdateFlags::default(),
+            },
+        };
+        let bound = Arc::new(AtomicBool::new(false));
+        let controller = RecordingPathController {
+            bound: bound.clone(),
+            binds: Default::default(),
+        };
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+
+        let stream = connect_tcp_path_candidate(
+            &config,
+            Duration::from_secs(2),
+            "test TCP",
+            &candidate,
+            &controller,
+        )
+        .await
+        .unwrap();
+        assert!(bound.load(Ordering::Acquire));
+        assert_eq!(controller.binds.load(Ordering::Relaxed), 2);
         assert_eq!(
             stream.peer_addr().unwrap().ip(),
             "127.0.0.1".parse::<std::net::IpAddr>().unwrap()
@@ -4395,6 +4457,7 @@ mod linux_candidate_dialer_tests {
         let bound = Arc::new(AtomicBool::new(false));
         let controller = RecordingPathController {
             bound: bound.clone(),
+            binds: Default::default(),
         };
 
         let socket =
@@ -4823,6 +4886,13 @@ fn split_tracked_tcp<S: crate::protocol::obfs::SplitStream>(
 struct ClientStreamSender {
     logical_slot_id: u32,
     sender: mpsc::Sender<QueuedUplink>,
+    #[cfg_attr(
+        not(feature = "experimental-roaming"),
+        expect(
+            dead_code,
+            reason = "The TCP writer exits when all control senders are dropped"
+        )
+    )]
     terminal_sender: mpsc::Sender<ClientTerminalControl>,
     metrics: Option<Arc<CarrierMetrics>>,
     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
@@ -4932,8 +5002,10 @@ fn select_tcp_stream_index(
     flow_hash: u64,
     stable_width: Option<u32>,
 ) -> Option<usize> {
-    if streams.is_empty() {
-        return None;
+    match streams.len() {
+        0 => return None,
+        1 => return Some(0),
+        _ => {}
     }
     let Some(width) = stable_width.map(|width| width.max(1)) else {
         return Some((flow_hash % streams.len() as u64) as usize);
@@ -4969,10 +5041,17 @@ fn prepare_bonded_uplink(
 fn queue_tcp_uplink(
     streams: &mut Vec<ClientStreamSender>,
     mut packet: ClientUplink,
-    flow: u64,
+    flow_hash: impl FnOnce(&[u8]) -> u64,
     stable_width: Option<u32>,
     counters: &UplinkCounters,
 ) {
+    // The caller holds the output lock. A retry can only remove senders,
+    // so a sole carrier never needs a hash, regardless of negotiated width.
+    let flow = if streams.len() > 1 {
+        flow_hash(packet.as_ref())
+    } else {
+        0
+    };
     while let Some(index) = select_tcp_stream_index(streams, flow, stable_width) {
         match streams[index].try_send(packet) {
             Ok(()) => return,
@@ -5122,7 +5201,7 @@ mod tcp_uplink_tests {
             queue_tcp_uplink(
                 &mut streams,
                 ClientUplink::Bonded(packet),
-                0,
+                |_| 0,
                 Some(2),
                 &counters,
             );
@@ -5181,7 +5260,7 @@ mod tcp_uplink_tests {
         queue_tcp_uplink(
             &mut streams,
             ClientUplink::Bonded(packet),
-            0,
+            |_| 0,
             Some(2),
             &counters,
         );
@@ -5199,6 +5278,31 @@ mod tcp_uplink_tests {
     }
 
     #[test]
+    fn one_bonded_survivor_never_hashes_even_when_full_or_closed() {
+        for width in [None, Some(4)] {
+            let (live, mut rx) = stream(3);
+            let mut streams = vec![live];
+            let counters = UplinkCounters::default();
+            let send = |outputs: &mut Vec<_>| {
+                queue_tcp_uplink(
+                    outputs,
+                    ClientUplink::Owned(vec![42]),
+                    |_| panic!("no choice of carrier"),
+                    width,
+                    &counters,
+                );
+            };
+            send(&mut streams);
+            send(&mut streams);
+            assert!(rx.try_recv().is_ok());
+            assert_eq!(counters.snapshot().queue_full, 1);
+            drop(rx);
+            send(&mut streams);
+            assert!(streams.is_empty());
+            assert_eq!(counters.snapshot().no_carrier, 1);
+        }
+    }
+    #[test]
     fn closed_carrier_retries_a_live_slot_without_counting_a_packet_drop() {
         for stable_width in [None, Some(2)] {
             let (closed, closed_rx) = stream(0);
@@ -5209,7 +5313,7 @@ mod tcp_uplink_tests {
             queue_tcp_uplink(
                 &mut streams,
                 ClientUplink::Owned(b"delivered".to_vec()),
-                0,
+                |_| 0,
                 stable_width,
                 &counters,
             );
@@ -5228,7 +5332,7 @@ mod tcp_uplink_tests {
         queue_tcp_uplink(
             &mut vec![],
             ClientUplink::Owned(vec![1]),
-            0,
+            |_| panic!("empty output set"),
             None,
             &counters,
         );
@@ -5240,7 +5344,7 @@ mod tcp_uplink_tests {
         queue_tcp_uplink(
             &mut streams,
             ClientUplink::Owned(vec![2]),
-            0,
+            |_| 0,
             Some(2),
             &counters,
         );
@@ -5710,13 +5814,14 @@ struct ClientManagementRx<'a> {
     terminal_sender: &'a mpsc::Sender<ClientTerminalControl>,
 }
 
-fn deliver_client_tcp_plaintext(
-    record: PooledBuffer,
+async fn deliver_client_tcp_plaintext(
+    mut record: PooledBuffer,
     mux: &mut Option<crate::protocol::recordizer::Reassembler>,
     tun: &TunWriter,
     family_mode: crate::transport_core::NetworkFamilyMode,
     management: ClientManagementRx<'_>,
     metrics: ClientTcpRxMetrics<'_>,
+    stop: &tokio::sync::watch::Receiver<bool>,
 ) -> bool {
     metrics
         .last_rx
@@ -5737,110 +5842,37 @@ fn deliver_client_tcp_plaintext(
     // Terminal management bypasses the recordizer's morphology queue. Consume that direct,
     // authenticated record before asking the mux decoder to interpret it as PACKET_MUX_V1.
     // Recordized NOTICE/legacy management is still handled inside the decoded packet loop.
-    #[cfg(all(
-        feature = "experimental-peer-client",
-        any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "ios"
-        )
-    ))]
-    if receive_peer_control(management.peer_consent, record.as_ref()) {
-        return true;
-    }
-    if consume_authenticated_management(
-        record.as_ref(),
-        management.negotiated,
-        management.reassembler,
-        management.sender,
-        Some(management.terminal_sender),
-    )
-    .consumed
-    {
-        return true;
-    }
-
-    if let Some(mux) = mux.as_mut() {
-        let packets = match mux.decode(record.as_ref()) {
-            Ok(packets) => packets,
-            Err(error) => {
-                log::debug!("TCP recordizer decode error: {error}");
-                return true;
-            }
-        };
-        drop(record);
-        for bytes in packets {
-            #[cfg(all(
-                feature = "experimental-peer-client",
-                any(
-                    target_os = "linux",
-                    target_os = "android",
-                    target_os = "windows",
-                    target_os = "macos",
-                    target_os = "ios"
-                )
-            ))]
-            if receive_peer_control(management.peer_consent, &bytes) {
-                continue;
-            }
-            if consume_authenticated_management(
-                &bytes,
-                management.negotiated,
-                management.reassembler,
-                management.sender,
-                Some(management.terminal_sender),
+    let is_control = |bytes: &[u8]| {
+        #[cfg(all(
+            feature = "experimental-peer-client",
+            any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
             )
-            .consumed
-            {
-                continue;
-            }
-            if !is_supported_inner_packet(&bytes, family_mode) {
-                *metrics.unsupported_drops = metrics.unsupported_drops.saturating_add(1);
-                if metrics.unsupported_drops.is_power_of_two() {
-                    log::debug!(
-                        "TCP client dropped invalid or non-negotiated-family downlink packet (total {})",
-                        metrics.unsupported_drops
-                    );
-                }
-                continue;
-            }
-            let Some(mut packet) = tun.try_acquire() else {
-                metrics
-                    .runtime
-                    .tcp_downlink
-                    .note(DownlinkDrop::PoolExhausted);
-                continue;
-            };
-            packet.as_vec_mut().extend_from_slice(&bytes);
-            metrics
-                .total_rx
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            metrics.runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
-            metrics
-                .runtime
-                .rx_bytes
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-            trace::record(trace::Dir::Rx, "client.tcp", bytes.len(), 0);
-            match tun.try_send(packet) {
-                Ok(()) => {}
-                Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                    metrics.runtime.tcp_downlink.note(DownlinkDrop::QueueFull);
-                }
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                    metrics
-                        .runtime
-                        .tcp_downlink
-                        .note(DownlinkDrop::Disconnected);
-                    return false;
-                }
-            }
+        ))]
+        if receive_peer_control(management.peer_consent, bytes) {
+            return true;
         }
+        consume_authenticated_management(
+            bytes,
+            management.negotiated,
+            management.reassembler,
+            management.sender,
+            Some(management.terminal_sender),
+        )
+        .consumed
+    };
+    if is_control(&record) {
         return true;
     }
 
-    if !is_supported_inner_packet(record.as_ref(), family_mode) {
+    let mut supported = |bytes: &[u8]| {
+        if is_supported_inner_packet(bytes, family_mode) {
+            return true;
+        }
         *metrics.unsupported_drops = metrics.unsupported_drops.saturating_add(1);
         if metrics.unsupported_drops.is_power_of_two() {
             log::debug!(
@@ -5848,31 +5880,153 @@ fn deliver_client_tcp_plaintext(
                 metrics.unsupported_drops
             );
         }
+        false
+    };
+    let send = |packet: PooledBuffer| {
+        let len = packet.len();
+        metrics.total_rx.fetch_add(len as u64, Ordering::Relaxed);
+        metrics.runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .runtime
+            .rx_bytes
+            .fetch_add(len as u64, Ordering::Relaxed);
+        trace::record(trace::Dir::Rx, "client.tcp", len, 0);
+        match tun.try_send(packet) {
+            Ok(()) => true,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                metrics.runtime.tcp_downlink.note(DownlinkDrop::QueueFull);
+                true
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                metrics
+                    .runtime
+                    .tcp_downlink
+                    .note(DownlinkDrop::Disconnected);
+                false
+            }
+        }
+    };
+    let Some(mux) = mux.as_mut() else {
+        return !supported(&record) || send(record);
+    };
+    match mux.decode_single_whole_in_place(record.as_vec_mut()) {
+        Ok(true) => return is_control(&record) || !supported(&record) || send(record),
+        Ok(false) => {}
+        Err(error) => {
+            log::debug!("TCP recordizer decode error: {error}");
+            return true;
+        }
+    }
+
+    // decode_with validates the complete envelope before exposing its first packet.
+    // The TCP reader and TUN writer share a pool. If it fills, keep only the
+    // undelivered suffix, release the input slot, then retry in wire order.
+    let mut deferred = Vec::new();
+    let mut keep_reading = true;
+    if let Err(error) = mux.decode_with(&record, |bytes| {
+        if !keep_reading {
+            return;
+        }
+        if !deferred.is_empty() {
+            deferred.push(bytes.to_vec());
+            return;
+        }
+        if is_control(bytes) || !supported(bytes) {
+            return;
+        }
+        if let Some(mut packet) = tun.try_acquire() {
+            packet.as_vec_mut().extend_from_slice(bytes);
+            keep_reading = send(packet);
+        } else {
+            deferred.push(bytes.to_vec());
+        }
+    }) {
+        log::debug!("TCP recordizer decode error: {error}");
         return true;
     }
-    metrics
-        .total_rx
-        .fetch_add(record.len() as u64, Ordering::Relaxed);
-    metrics.runtime.rx_packets.fetch_add(1, Ordering::Relaxed);
-    metrics
-        .runtime
-        .rx_bytes
-        .fetch_add(record.len() as u64, Ordering::Relaxed);
-    trace::record(trace::Dir::Rx, "client.tcp", record.len(), 0);
-    match tun.try_send(record) {
-        Ok(()) => true,
-        Err(std::sync::mpsc::TrySendError::Full(_)) => {
-            metrics.runtime.tcp_downlink.note(DownlinkDrop::QueueFull);
-            true
+    drop(record);
+    if deferred.is_empty() {
+        return keep_reading;
+    }
+    deliver_deferred_tcp_packets(
+        deferred,
+        tun,
+        stop,
+        metrics.runtime,
+        |bytes| !is_control(bytes) && supported(bytes),
+        send,
+    )
+    .await
+}
+
+// Bound the entire suffix, including Reality-TLS where queued input records may
+// themselves hold pool permits. Never wait with the decoded input slot held.
+const TCP_DOWNLINK_WAIT: Duration = Duration::from_millis(2);
+
+#[cold]
+async fn deliver_deferred_tcp_packets(
+    deferred: Vec<Vec<u8>>,
+    tun: &TunWriter,
+    stop: &tokio::sync::watch::Receiver<bool>,
+    runtime: &RuntimeCounters,
+    mut accept: impl FnMut(&[u8]) -> bool,
+    send: impl Fn(PooledBuffer) -> bool,
+) -> bool {
+    use tokio::time::{timeout_at, Instant};
+
+    let pressure = &runtime.tcp_downlink.pool;
+    let mut deadline = None;
+    let mut wait_done = false;
+    for (index, bytes) in deferred.into_iter().enumerate() {
+        // Only the first packet was checked and refused during decode.
+        if index != 0 && !accept(&bytes) {
+            continue;
         }
-        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-            metrics
-                .runtime
-                .tcp_downlink
-                .note(DownlinkDrop::Disconnected);
-            false
+        let mut slot = tun.try_acquire();
+        let missed = index == 0 || slot.is_none();
+        if missed {
+            pressure.miss();
+        }
+        if slot.is_none() && !wait_done {
+            let start = Instant::now();
+            let until = *deadline.get_or_insert(start + TCP_DOWNLINK_WAIT);
+            if start >= until {
+                pressure.timeout();
+                wait_done = true;
+            } else {
+                // A separate receiver preserves the reader's stop notification.
+                // On shutdown, drain already received control records without waiting.
+                let mut cancel = stop.clone();
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|stopped| *stopped) => {
+                        pressure.cancel();
+                        wait_done = true;
+                    }
+                    result = timeout_at(until, tun.acquire()) => match result {
+                        Ok(buffer) => slot = buffer,
+                        Err(_) => {
+                            pressure.timeout();
+                            wait_done = true;
+                        }
+                    },
+                }
+                pressure.waited(start.elapsed());
+            }
+        }
+        let Some(mut packet) = slot else {
+            runtime.tcp_downlink.note(DownlinkDrop::PoolExhausted);
+            continue;
+        };
+        if missed {
+            pressure.recover();
+        }
+        packet.as_vec_mut().extend_from_slice(&bytes);
+        if !send(packet) {
+            return false;
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -5887,7 +6041,7 @@ mod tcp_downlink_tests {
         bytes
     }
 
-    fn deliver(
+    async fn deliver(
         bytes: &[u8],
         muxed: bool,
         tun: &TunWriter,
@@ -5897,7 +6051,7 @@ mod tcp_downlink_tests {
         let runtime =
             RuntimeConfig::from_config(&crate::config::RecordizerConfig::default(), 512, 128)
                 .unwrap();
-        let mut mux = muxed.then(|| Reassembler::new(runtime.clone()));
+        let mux = muxed.then(|| Reassembler::new(runtime.clone()));
         let payload = if muxed {
             let mut encoder = Recordizer::new(runtime);
             let mut ready = encoder.push(bytes, std::time::Instant::now()).unwrap();
@@ -5907,14 +6061,25 @@ mod tcp_downlink_tests {
         } else {
             bytes.to_vec()
         };
+        deliver_record(&payload, mux, tun, records, counters).await
+    }
+
+    async fn deliver_record(
+        payload: &[u8],
+        mut mux: Option<Reassembler>,
+        tun: &TunWriter,
+        records: &BufferPool,
+        counters: &RuntimeCounters,
+    ) -> bool {
         let mut record = records.try_acquire().unwrap();
-        record.as_vec_mut().extend_from_slice(&payload);
+        record.as_vec_mut().extend_from_slice(payload);
         let reassembler = std::sync::Mutex::new(crate::protocol::control_v2::Reassembler::new());
         let (sender, _) = tokio::sync::watch::channel(None);
         let (terminal_sender, _) = mpsc::channel(1);
         let last_rx = AtomicU64::new(0);
         let total_rx = AtomicU64::new(0);
         let mut unsupported = 0;
+        let (_shutdown, stop) = tokio::sync::watch::channel(false);
         deliver_client_tcp_plaintext(
             record,
             &mut mux,
@@ -5946,19 +6111,21 @@ mod tcp_downlink_tests {
                 runtime: counters,
                 unsupported_drops: &mut unsupported,
             },
+            &stop,
         )
+        .await
     }
 
-    #[test]
-    fn raw_and_mux_full_queue_count_once_continue_and_return_buffers() {
+    #[tokio::test(start_paused = true)]
+    async fn raw_and_mux_full_queue_count_once_continue_and_return_buffers() {
         for muxed in [false, true] {
             let pool = BufferPool::new(2, 512).unwrap();
             let records = BufferPool::new(2, 512).unwrap();
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
             let tun = TunWriter::from_parts(sender, pool.clone());
             let counters = RuntimeCounters::default();
-            assert!(deliver(&packet(), muxed, &tun, &records, &counters));
-            assert!(deliver(&packet(), muxed, &tun, &records, &counters));
+            assert!(deliver(&packet(), muxed, &tun, &records, &counters).await);
+            assert!(deliver(&packet(), muxed, &tun, &records, &counters).await);
             assert_eq!(
                 (
                     counters.tcp_downlink.snapshot().total,
@@ -5982,8 +6149,8 @@ mod tcp_downlink_tests {
         }
     }
 
-    #[test]
-    fn raw_and_mux_disconnected_queue_count_once_stop_and_return_buffers() {
+    #[tokio::test(start_paused = true)]
+    async fn raw_and_mux_disconnected_queue_count_once_stop_and_return_buffers() {
         for muxed in [false, true] {
             let pool = BufferPool::new(1, 512).unwrap();
             let records = BufferPool::new(1, 512).unwrap();
@@ -5991,7 +6158,7 @@ mod tcp_downlink_tests {
             drop(receiver);
             let tun = TunWriter::from_parts(sender, pool.clone());
             let counters = RuntimeCounters::default();
-            assert!(!deliver(&packet(), muxed, &tun, &records, &counters));
+            assert!(!deliver(&packet(), muxed, &tun, &records, &counters).await);
             assert_eq!(
                 (
                     counters.tcp_downlink.snapshot().total,
@@ -6004,15 +6171,203 @@ mod tcp_downlink_tests {
         }
     }
 
-    #[test]
-    fn mux_pool_refusal_counts_one_packet_then_recovers_without_rx_overcount() {
+    async fn deliver_batch(
+        payloads: &[&[u8]],
+        malformed: bool,
+        tun: &TunWriter,
+        records: &BufferPool,
+        counters: &RuntimeCounters,
+    ) -> bool {
+        let runtime =
+            RuntimeConfig::from_config(&crate::config::RecordizerConfig::default(), 512, 128)
+                .unwrap();
+        let mut encoder = Recordizer::new(runtime.clone());
+        for packet in payloads {
+            assert!(encoder
+                .push(packet, std::time::Instant::now())
+                .unwrap()
+                .is_empty());
+        }
+        let mut payload = encoder.flush().unwrap();
+        if malformed {
+            payload.push(0);
+        }
+        deliver_record(
+            &payload,
+            Some(Reassembler::new(runtime)),
+            tun,
+            records,
+            counters,
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_single_hands_off_the_input_slot_without_a_second_permit() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        assert!(deliver(&packet(), true, &tun, &pool, &counters).await);
+        assert!(pool.try_acquire().is_none());
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), packet());
+        assert!(pool.try_acquire().is_some());
+        assert_eq!(counters.tcp_downlink.snapshot().total, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_shared_pool_retries_only_the_unsent_suffix_in_order() {
+        let pool = BufferPool::new(2, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let first = packet();
+        let mut second = first.clone();
+        second[8] = 42;
+        assert!(
+            deliver_batch(
+                &[&first, &second, &[0], &first],
+                false,
+                &tun,
+                &pool,
+                &counters
+            )
+            .await
+        );
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), first);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), second);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 2);
+        assert_eq!(counters.tcp_downlink.snapshot().pool_exhausted, 1);
+        assert!(deliver_batch(&[&first, &second], false, &tun, &pool, &counters).await);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), first);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), second);
+        assert_eq!(counters.tcp_downlink.snapshot().total, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_wait_reuses_writer_slot_and_preserves_order() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let first = packet();
+        let mut second = first.clone();
+        second[8] = 77;
+        let batch = [&first[..], &second[..]];
+        let (ok, ()) = tokio::join!(
+            biased;
+            deliver_batch(&batch, false, &tun, &pool, &counters),
+            async {
+                let one = receiver.try_recv().unwrap();
+                assert_eq!(one.as_ref(), first);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                drop(one);
+            }
+        );
+        assert!(ok);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), second);
+        assert!(pool.try_acquire().is_some());
+        let stats = counters.tcp_downlink.pool.snapshot();
+        assert_eq!(
+            (stats.initial_misses, stats.recovered, stats.waits),
+            (2, 2, 1)
+        );
+        assert_eq!(
+            (stats.wait_us, stats.timeouts, stats.cancelled_waits),
+            (1000, 0, 0)
+        );
+        assert_eq!(counters.tcp_downlink.snapshot().total, 0);
+        assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_wait_deadline_is_shared_by_the_whole_suffix() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let ip = packet();
+        let batch = [&ip[..]; 4];
+        let start = tokio::time::Instant::now();
+        let (ok, ()) = tokio::join!(
+            biased;
+            deliver_batch(&batch, false, &tun, &pool, &counters),
+            async {
+                let one = receiver.try_recv().unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                drop(one);
+            }
+        );
+        assert!(ok);
+        assert_eq!(start.elapsed(), TCP_DOWNLINK_WAIT);
+        assert_eq!(receiver.try_recv().unwrap().as_ref(), ip);
+        let stats = counters.tcp_downlink.pool.snapshot();
+        assert_eq!((stats.initial_misses, stats.recovered), (4, 2));
+        assert_eq!((stats.waits, stats.timeouts, stats.wait_us), (2, 1, 2000));
+        assert_eq!(counters.tcp_downlink.snapshot().pool_exhausted, 2);
+        assert!(pool.try_acquire().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_stop_interrupts_wait_but_still_checks_later_frames() {
+        let pool = BufferPool::new(1, 512).unwrap();
+        let held = pool.try_acquire().unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        let (shutdown, stop) = tokio::sync::watch::channel(false);
+        let mut checked = Vec::new();
+        let start = tokio::time::Instant::now();
+        let (ok, ()) = tokio::join!(
+            biased;
+            deliver_deferred_tcp_packets(
+                vec![packet(), vec![7], vec![8]],
+                &tun,
+                &stop,
+                &counters,
+                |bytes| {
+                    checked.push(bytes[0]);
+                    false
+                },
+                |_| panic!("no slot available"),
+            ),
+            async { shutdown.send(true).unwrap() }
+        );
+        assert!(ok && stop.has_changed().unwrap());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert_eq!(checked, [7, 8]);
+        let stats = counters.tcp_downlink.pool.snapshot();
+        assert_eq!(
+            (stats.waits, stats.cancelled_waits, stats.timeouts),
+            (1, 1, 0)
+        );
+        assert_eq!(counters.tcp_downlink.snapshot().pool_exhausted, 1);
+        drop(held);
+        assert!(pool.try_acquire().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_bad_tail_does_not_forward_a_valid_prefix() {
+        let pool = BufferPool::new(2, 512).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(2);
+        let tun = TunWriter::from_parts(sender, pool.clone());
+        let counters = RuntimeCounters::default();
+        assert!(deliver_batch(&[&packet(), &packet()], true, &tun, &pool, &counters).await);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 0);
+        assert_eq!(counters.tcp_downlink.snapshot().total, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mux_pool_refusal_counts_one_packet_then_recovers_without_rx_overcount() {
         let pool = BufferPool::new(1, 512).unwrap();
         let records = BufferPool::new(1, 512).unwrap();
         let held = pool.try_acquire().unwrap();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let tun = TunWriter::from_parts(sender, pool.clone());
         let counters = RuntimeCounters::default();
-        assert!(deliver(&packet(), true, &tun, &records, &counters));
+        assert!(deliver_batch(&[&packet(), &[0]], false, &tun, &records, &counters).await);
         assert_eq!(
             (
                 counters.tcp_downlink.snapshot().total,
@@ -6024,22 +6379,22 @@ mod tcp_downlink_tests {
         assert!(receiver.try_recv().is_err());
         assert!(records.try_acquire().is_some());
         drop(held);
-        assert!(deliver(&packet(), true, &tun, &records, &counters));
+        assert!(deliver_batch(&[&packet(), &[0]], false, &tun, &records, &counters).await);
         assert_eq!(receiver.try_recv().unwrap().as_ref(), packet());
         assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 1);
         assert_eq!(counters.tcp_downlink.snapshot().total, 1);
     }
 
-    #[test]
-    fn empty_and_unsupported_plaintext_are_not_tun_handoff_losses() {
+    #[tokio::test(start_paused = true)]
+    async fn empty_and_unsupported_plaintext_are_not_tun_handoff_losses() {
         let pool = BufferPool::new(1, 512).unwrap();
         let records = BufferPool::new(1, 512).unwrap();
         let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
         let tun = TunWriter::from_parts(sender, pool.clone());
         let counters = RuntimeCounters::default();
-        assert!(deliver(&[], false, &tun, &records, &counters));
+        assert!(deliver(&[], false, &tun, &records, &counters).await);
         for muxed in [false, true] {
-            assert!(deliver(&[0], muxed, &tun, &records, &counters));
+            assert!(deliver(&[0], muxed, &tun, &records, &counters).await);
         }
         assert_eq!(counters.tcp_downlink.snapshot().total, 0);
         assert_eq!(counters.rx_packets.load(Ordering::Relaxed), 0);
@@ -6317,12 +6672,11 @@ where
             let inner_peer_consent = peer_consent.clone();
             let inner_management_tx = management_tx.clone();
             let inner_management_terminal_tx = management_terminal_tx.clone();
-            // Stage B: inner ChaCha decrypt → TUN. Ends when the reader drops
-            // `rec_tx`. Never blocks (the TUN send is drop-on-full), so it always
             #[cfg(feature = "experimental-roaming")]
             let inner_slot_probe = cfg.slot_probe.clone();
-            // drains the FIFO — the reader's backpressure send can therefore
-            // always make progress (no deadlock).
+            // Stage B drains records in order. Even if the input FIFO holds
+            // all other slots, each suffix has a bounded, cancellable wait.
+            let inner_stop = stream_stop_rx.clone();
             tasks.spawn(async move {
                 let mut unsupported_downlink_drops = 0u64;
                 while let Some(mut record) = rec_rx.recv().await {
@@ -6359,7 +6713,10 @@ where
                                     runtime: &inner_runtime,
                                     unsupported_drops: &mut unsupported_downlink_drops,
                                 },
-                            ) {
+                                &inner_stop,
+                            )
+                            .await
+                            {
                                 break;
                             }
                         }
@@ -6423,7 +6780,8 @@ where
                                                 runtime: &runtime,
                                                 unsupported_drops: &mut unsupported_downlink_drops,
                                             },
-                                        ) {
+                                            &stream_stop_rx,
+                                        ).await {
                                             break;
                                         }
                                     }
@@ -6950,6 +7308,93 @@ where
     stream_sender
 }
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+fn effective_data_obfuscation(
+    local: &crate::config::client::ClientObfuscationConfig,
+    pushed: Option<&crate::config::PushedObf>,
+) -> crate::config::client::ClientObfuscationConfig {
+    let mut selected = local.clone();
+    if let Some(pushed) = pushed {
+        selected.padding = pushed.padding.clone();
+        selected.heartbeat = pushed.heartbeat.clone();
+        selected.traffic_normalization = pushed.traffic_normalization.clone();
+        selected.traffic_shaping = pushed.traffic_shaping.clone();
+    }
+    selected
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+struct TcpBonding {
+    target: usize,
+    stable_stream_width: Option<u32>,
+    token_bytes: Vec<u8>,
+    bonding: bool,
+    bonded_uplink_pool: Option<crate::transport_core::buffer_pool::BufferPool>,
+    uplink_queue_capacity: usize,
+}
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+fn prepare_tcp_bonding(
+    max_streams: u32,
+    resume: bool,
+    session_token: &str,
+    recordizer: Option<&crate::protocol::recordizer::RuntimeConfig>,
+) -> anyhow::Result<TcpBonding> {
+    // Stream-bonding plan. `max_streams` is the server's hard ceiling.
+    let target = if max_streams > 1 {
+        max_streams as usize
+    } else {
+        1
+    };
+    // TCP_RESUME_V2 gives both peers the same stable logical-slot namespace. Keep that fixed
+    // width for flow placement even while the live carrier set temporarily shrinks or grows.
+    let stable_stream_width = resume.then(|| u32::try_from(target).unwrap_or(u32::MAX).max(1));
+    let token_bytes = hex_to_bytes(session_token);
+    let bonding = target > 1 && !token_bytes.is_empty();
+    // Snapshot bonded packets into one fixed pool before queuing them. Queues must
+    // release TUN buffers (and FIFO Wintun ring reservations) even when one writer
+    // is blocked. One 4 MiB budget serves all streams; there is no fallback allocation.
+    let bonded_uplink_pool = if bonding {
+        let (buffer_count, slot_bytes) = bonded_uplink_pool_layout(recordizer);
+        Some(crate::transport_core::buffer_pool::BufferPool::new(
+            buffer_count,
+            slot_bytes,
+        )?)
+    } else {
+        None
+    };
+    let uplink_queue_capacity = bonded_uplink_pool.as_ref().map_or(4096, |pool| {
+        crate::transport_core::buffer_pool::bonded_queue_capacity(pool.buffer_count(), max_streams)
+    });
+
+    Ok(TcpBonding {
+        target,
+        stable_stream_width,
+        token_bytes,
+        bonding,
+        bonded_uplink_pool,
+        uplink_queue_capacity,
+    })
+}
+
 pub(crate) async fn run_tcp_tunnel<S>(
     mut stream: S,
     connector: StreamConnector<S>,
@@ -7098,13 +7543,7 @@ where
     // (padding / heartbeat / traffic-normalization) overridden by whatever the
     // server pushed, so the two ends always agree without the client carrying
     // them in its config.
-    let mut eff_obf = config.obfuscation.clone();
-    if let Some(po) = pushed_obf.as_ref() {
-        eff_obf.padding = po.padding.clone();
-        eff_obf.heartbeat = po.heartbeat.clone();
-        eff_obf.traffic_normalization = po.traffic_normalization.clone();
-        eff_obf.traffic_shaping = po.traffic_shaping.clone();
-    }
+    let eff_obf = effective_data_obfuscation(&config.obfuscation, pushed_obf.as_ref());
 
     // Bound once: the TUN is brought up with it, and it is reported to the server below so
     // the server's downlink respects it too (#13).
@@ -7139,34 +7578,19 @@ where
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid negotiated recordizer: {error}"))?;
-    // Stream-bonding plan. `max_streams` is the server's hard ceiling.
-    let target = if max_streams > 1 {
-        max_streams as usize
-    } else {
-        1
-    };
-    // TCP_RESUME_V2 gives both peers the same stable logical-slot namespace. Keep that fixed
-    // width for flow placement even while the live carrier set temporarily shrinks or grows.
-    let stable_stream_width = tcp_resume
-        .as_ref()
-        .map(|_| u32::try_from(target).unwrap_or(u32::MAX).max(1));
-    let token_bytes = hex_to_bytes(&session_token);
-    let bonding = target > 1 && !token_bytes.is_empty();
-    // Snapshot bonded packets into one fixed pool before queuing them. Queues must
-    // release TUN buffers (and FIFO Wintun ring reservations) even when one writer
-    // is blocked. One 4 MiB budget serves all streams; there is no fallback allocation.
-    let bonded_uplink_pool = if bonding {
-        let (buffer_count, slot_bytes) = bonded_uplink_pool_layout(recordizer.as_ref());
-        Some(crate::transport_core::buffer_pool::BufferPool::new(
-            buffer_count,
-            slot_bytes,
-        )?)
-    } else {
-        None
-    };
-    let uplink_queue_capacity = bonded_uplink_pool.as_ref().map_or(4096, |pool| {
-        crate::transport_core::buffer_pool::bonded_queue_capacity(pool.buffer_count(), max_streams)
-    });
+    let TcpBonding {
+        target,
+        stable_stream_width,
+        token_bytes,
+        bonding,
+        bonded_uplink_pool,
+        uplink_queue_capacity,
+    } = prepare_tcp_bonding(
+        max_streams,
+        tcp_resume.is_some(),
+        &session_token,
+        recordizer.as_ref(),
+    )?;
 
     let mut plan = build_network_plan(config, core.next_generation(), &network)?;
     #[cfg(target_os = "linux")]
@@ -7904,6 +8328,7 @@ where
                     next_recovery_attempt = tokio::time::Instant::now() + tcp_ack_recovery::RETRY_INTERVAL;
                 }
                 let attempt = async {
+                    #[cfg(feature = "experimental-roaming")]
                     let timeout = Duration::from_secs(cfg_m.server.connection_timeout_secs.max(1));
                     #[cfg(all(target_os = "linux", feature = "experimental-peer-client"))]
                     if let Some(ticket) = &recovery {
@@ -8347,7 +8772,6 @@ where
                 // negotiated stable slot namespace, so losing/restoring another carrier does
                 // not reorder healthy flows. Legacy sessions retain modulo-live-width.
                 let mut g = crate::util::lock_or_recover(&outs, "client::outs");
-                let h = crate::protocol::flow_hash(ip_packet.as_ref());
                 let pkt = if let Some(pool) = &bonded_uplink_pool {
                     let Some(packet) = prepare_bonded_uplink(ip_packet.as_ref(), pool, &runtime_counters.tcp_uplink) else {
                         continue;
@@ -8357,7 +8781,7 @@ where
                 } else {
                     ip_packet
                 };
-                queue_tcp_uplink(&mut g, pkt, h, stable_stream_width, &runtime_counters.tcp_uplink);
+                queue_tcp_uplink(&mut g, pkt, crate::protocol::flow_hash, stable_stream_width, &runtime_counters.tcp_uplink);
             }
 
             else => break,
@@ -9244,8 +9668,8 @@ fn finish_mtu_probe(socket: &crate::protocol::obfs::ObfsUdp, success: bool) {
 /// Active path-MTU discovery on a UDP transport. Sends DF-marked probe datagrams from
 /// `ceiling` down a small ladder; each rung is expressed in inner-packet units but the actual
 /// datagram includes every active outer wrapper. Returns the largest certified rung. The
-/// caller converts it into a complete outer UDP-payload budget; only a legacy peer without
-/// DATA_FRAG also uses it to lower an IPv4 TUN MTU. `None` keeps the pushed/effective inner
+/// caller converts it into a complete outer UDP-payload budget and can select a smaller
+/// automatic inner MTU. `None` keeps the pushed/effective inner
 /// MTU and selects the conservative DATA_FRAG budget (or legacy IP-fragmentation fallback).
 // The probe owns the session's codecs, framing counter, and management-control state while it
 // is the sole UDP receiver during startup. Keeping those dependencies explicit prevents hidden
@@ -9341,6 +9765,15 @@ async fn probe_udp_mtu(
                         // Keep PMTU learned during startup, including an asynchronous
                         // ICMP update delivered while waiting for the probe echo.
                         let sent = tokio::time::timeout_at(deadline, socket.send(pkt)).await;
+                        if let Ok(Err(error)) = &sent {
+                            if udp_message_too_large(error) {
+                                probe_state.remember_probe_error(
+                                    socket,
+                                    pkt.len() + socket.seal_overhead(),
+                                    "startup_send",
+                                );
+                            }
+                        }
                         probe_state.observe_socket_mtu(socket);
                         if !matches!(sent, Ok(Ok(_))) {
                             break;
@@ -9419,6 +9852,14 @@ async fn probe_udp_mtu(
                                     }
                                 }
                                 Ok(Ok(_)) => continue,
+                                Ok(Err(error)) if udp_message_too_large(&error) => {
+                                    probe_state.remember_probe_error(
+                                        socket,
+                                        pkt.len() + socket.seal_overhead(),
+                                        "startup_receive",
+                                    );
+                                    break;
+                                }
                                 _ => break,
                             }
                         }
@@ -9501,27 +9942,44 @@ async fn probe_udp_mtu(
     Ok(found)
 }
 
+/// The owner of an attached TUN may still be applying the published plan.
+/// The kernel bounds actual packets by the device MTU. Never admit more than
+/// the authenticated base MTU, or rely on outer IP fragmentation.
+fn udp_tun_input_mtu(plan: i32, base: i32, attached: bool, fragmentable: bool) -> i32 {
+    if attached && fragmentable {
+        base
+    } else {
+        plan
+    }
+}
+
 /// Select the inner MTU after a successful UDP path probe.
 ///
-/// With DATA_FRAG_V1 the inner interface and the outer datagram budget are independent. For a
-/// legacy peer an automatic IPv4 TUN can use the certified record size to avoid oversized
-/// sends. An explicit inner MTU always wins; legacy sockets retain IP fragmentation. IPv6
-/// interfaces may not advertise less than 1280, so automatic dual/IPv6 sessions keep that floor.
+/// For automatic PACKET_MUX sessions use the certified whole-packet capacity at startup.
+/// A legacy peer can also use its probe rung. Explicit MTUs, non-mux DATA_FRAG sessions and
+/// later live path changes keep a stable inner interface. IPv6 retains its 1280-byte floor.
 fn udp_inner_mtu_after_probe(
     base_mtu: i32,
     probed_mtu: i32,
     data_frag_enabled: bool,
+    mux_whole_packet: Option<usize>,
     family_mode: crate::transport_core::NetworkFamilyMode,
     explicit_inner_mtu: bool,
 ) -> i32 {
-    if explicit_inner_mtu || data_frag_enabled {
+    if explicit_inner_mtu {
         return base_mtu;
     }
-    match family_mode {
-        crate::transport_core::NetworkFamilyMode::Ipv4 => probed_mtu.min(base_mtu),
+    let path_mtu = match mux_whole_packet {
+        Some(size) => i32::try_from(size).unwrap_or(i32::MAX),
+        None if data_frag_enabled => return base_mtu,
+        None => probed_mtu,
+    };
+    let floor = match family_mode {
+        crate::transport_core::NetworkFamilyMode::Ipv4 => crate::config::server::MTU_MIN as i32,
         crate::transport_core::NetworkFamilyMode::Ipv6
-        | crate::transport_core::NetworkFamilyMode::Dual => probed_mtu.max(1280).min(base_mtu),
-    }
+        | crate::transport_core::NetworkFamilyMode::Dual => 1280,
+    };
+    path_mtu.max(floor).min(base_mtu)
 }
 
 /// Certify the largest working byte instead of leaving a 256-byte gap (#69).
@@ -9764,30 +10222,105 @@ mod mtu_ladder_tests {
     }
 
     #[test]
-    fn negotiated_record_fragmentation_keeps_inner_and_outer_mtu_independent() {
+    fn negotiated_record_fragmentation_keeps_inner_and_outer_mtu_independent_without_mux() {
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1160, true, NetworkFamilyMode::Dual, false),
+            udp_inner_mtu_after_probe(1400, 1160, true, None, NetworkFamilyMode::Dual, false),
             1400
         );
     }
 
     #[test]
+    fn attached_udp_tun_can_use_the_fragmentable_base_without_changing_the_plan() {
+        use super::udp_tun_input_mtu;
+        for (attached, frag, limit) in [
+            (true, true, 1400),
+            (false, true, 1382),
+            (true, false, 1382),
+            (false, false, 1382),
+        ] {
+            assert_eq!(udp_tun_input_mtu(1382, 1400, attached, frag), limit);
+            assert_eq!(udp_tun_input_mtu(1380, 1380, attached, frag), 1380);
+        }
+    }
+
+    #[test]
+    fn automatic_mux_mtu_respects_whole_record_capacity_and_family_floor() {
+        for data_frag in [false, true] {
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1391,
+                    data_frag,
+                    Some(1382),
+                    NetworkFamilyMode::Ipv4,
+                    false
+                ),
+                1382
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1391,
+                    data_frag,
+                    Some(1402),
+                    NetworkFamilyMode::Dual,
+                    false
+                ),
+                1400
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1160,
+                    data_frag,
+                    Some(1150),
+                    NetworkFamilyMode::Dual,
+                    false
+                ),
+                1280
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    576,
+                    data_frag,
+                    Some(500),
+                    NetworkFamilyMode::Ipv4,
+                    false
+                ),
+                576
+            );
+            assert_eq!(
+                udp_inner_mtu_after_probe(
+                    1400,
+                    1391,
+                    data_frag,
+                    Some(1382),
+                    NetworkFamilyMode::Ipv4,
+                    true
+                ),
+                1400
+            );
+        }
+    }
+
+    #[test]
     fn legacy_udp_peer_uses_probe_without_breaking_ipv6_minimum_mtu() {
         assert_eq!(
-            udp_inner_mtu_after_probe(1365, 1403, false, NetworkFamilyMode::Ipv4, false),
+            udp_inner_mtu_after_probe(1365, 1403, false, None, NetworkFamilyMode::Ipv4, false),
             1365,
             "a wider outer path must never raise the server-pushed inner MTU"
         );
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1160, false, NetworkFamilyMode::Ipv4, false),
+            udp_inner_mtu_after_probe(1400, 1160, false, None, NetworkFamilyMode::Ipv4, false),
             1160
         );
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1160, false, NetworkFamilyMode::Ipv6, false),
+            udp_inner_mtu_after_probe(1400, 1160, false, None, NetworkFamilyMode::Ipv6, false),
             1280
         );
         assert_eq!(
-            udp_inner_mtu_after_probe(1400, 1320, false, NetworkFamilyMode::Dual, false),
+            udp_inner_mtu_after_probe(1400, 1320, false, None, NetworkFamilyMode::Dual, false),
             1320
         );
     }
@@ -9802,60 +10335,15 @@ mod mtu_ladder_tests {
             for data_frag in [false, true] {
                 for (configured, probed) in [(1400, 1160), (9000, 1400), (1280, 576)] {
                     assert_eq!(
-                        udp_inner_mtu_after_probe(configured, probed, data_frag, family, true),
+                        udp_inner_mtu_after_probe(
+                            configured, probed, data_frag, None, family, true
+                        ),
                         configured,
                         "an explicit inner MTU must not become the probed outer-path size"
                     );
                 }
             }
         }
-    }
-
-    #[test]
-    fn live_probe_requires_three_independent_exact_echoes() {
-        use super::{LiveUdpMtuProbe, UDP_RECORD_PROBE_OVERHEAD};
-
-        let mut probe = LiveUdpMtuProbe::default();
-        probe.start([1400]);
-        for confirmation in 0..3 {
-            let (id, candidate) = probe
-                .next_send(tokio::time::Instant::now())
-                .expect("fresh challenge must send immediately");
-            assert_eq!(candidate, 1400);
-            let size = (candidate as usize + UDP_RECORD_PROBE_OVERHEAD) as u16;
-            assert_eq!(
-                probe.acknowledge(id.wrapping_add(1), size),
-                None,
-                "wrong token must not advance confirmation"
-            );
-            let result = probe.acknowledge(id, size);
-            if confirmation < 2 {
-                assert_eq!(result, None);
-                assert!(probe.is_active());
-            } else {
-                assert_eq!(result, Some(1400));
-                assert!(!probe.is_active());
-            }
-        }
-    }
-
-    #[test]
-    fn live_probe_descends_after_two_unanswered_sends() {
-        use super::{LiveUdpMtuProbe, UDP_MTU_REPROBE_REPLY_TIMEOUT, UDP_MTU_REPROBE_SENDS};
-
-        let mut probe = LiveUdpMtuProbe::default();
-        probe.start([1500, 1400]);
-        let start = tokio::time::Instant::now();
-        for send in 0..UDP_MTU_REPROBE_SENDS {
-            let (_, candidate) = probe
-                .next_send(start + UDP_MTU_REPROBE_REPLY_TIMEOUT * u32::from(send))
-                .expect("retry must be emitted");
-            assert_eq!(candidate, 1500);
-        }
-        let (_, next_candidate) = probe
-            .next_send(start + UDP_MTU_REPROBE_REPLY_TIMEOUT * u32::from(UDP_MTU_REPROBE_SENDS))
-            .expect("lower rung must start after timeout");
-        assert_eq!(next_candidate, 1400);
     }
 
     #[test]
@@ -9882,6 +10370,7 @@ mod mtu_ladder_tests {
                 1365,
                 certified,
                 true,
+                None,
                 crate::transport_core::NetworkFamilyMode::Ipv4,
                 false
             ),
@@ -9962,16 +10451,78 @@ mod mtu_ladder_tests {
             budget_revision: 4,
             ..Default::default()
         };
-        probe.start([1400]);
-        let (token, _) = probe.next_send(tokio::time::Instant::now()).unwrap();
-        let size = (1400 + super::UDP_RECORD_PROBE_OVERHEAD) as u16;
-        assert!(probe.matches(token, size, 7, 4));
-        assert!(!probe.matches(token, size, 8, 4));
-        assert!(!probe.matches(token, size, 7, 5));
+        probe.search.start_discovery([1472]);
+        let challenge = probe.search.next_send(tokio::time::Instant::now()).unwrap();
+        assert!(probe.matches(challenge.token, 1472, 7, 4));
+        assert!(!probe.matches(challenge.token, 1471, 7, 4));
+        assert!(!probe.matches(challenge.token, 1472, 8, 4));
+        assert!(!probe.matches(challenge.token, 1472, 7, 5));
         probe.clear();
-        probe.start([500]);
-        probe.next_send(tokio::time::Instant::now()).unwrap();
-        assert!(!probe.matches(token, size, 7, 4));
+        probe.search.start_discovery([548]);
+        probe.search.next_send(tokio::time::Instant::now()).unwrap();
+        assert!(!probe.matches(challenge.token, 1472, 7, 4));
+    }
+
+    #[test]
+    fn live_probe_recovers_a_temporary_floor_and_retains_only_kernel_evidence_on_handover() {
+        let mut probe = super::LiveUdpMtuProbe::default();
+        probe.remember_emsgsize(1472, None, false);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(probe.path_mtu_ceiling, Some(1500));
+        assert_eq!(
+            probe.pmtu_policy.growth_interval(548, false),
+            super::UDP_MTU_REPROBE_INTERVAL
+        );
+        probe.reset_after_handover(false);
+        assert_eq!(probe.cap_socket_mtu(None), None);
+        probe.remember_emsgsize(1472, Some(1480), false);
+        probe.reset_after_handover(false);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(probe.path_mtu_ceiling, Some(1480));
+        probe.reset_after_handover(true);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(probe.path_mtu_ceiling, Some(1500));
+        assert_eq!(
+            probe.pmtu_policy.growth_interval(548, false),
+            crate::protocol::pmtu::GROW_INTERVAL
+        );
+    }
+
+    #[tokio::test]
+    async fn receive_mtu_evidence_is_socket_owned_connected_and_monotonic() {
+        for ipv6 in [false, true] {
+            let bind = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
+            let receiver = tokio::net::UdpSocket::bind(bind).await.unwrap();
+            let socket = crate::protocol::obfs::ObfsUdp::new(
+                tokio::net::UdpSocket::bind(bind).await.unwrap(),
+                None,
+            );
+            socket.retain_pmtu_error_mtu(Some(1480));
+            assert_eq!(socket.pmtu_error_mtu(), None);
+            socket
+                .raw_socket()
+                .connect(receiver.local_addr().unwrap())
+                .await
+                .unwrap();
+            socket.retain_pmtu_error_mtu(Some(0));
+            assert_eq!(socket.pmtu_error_mtu(), None);
+            socket.retain_pmtu_error_mtu(Some(1480));
+            socket.retain_pmtu_error_mtu(Some(1500));
+            let mut probe = super::LiveUdpMtuProbe::default();
+            probe.absorb_socket_advisory(&socket);
+            probe.reset_after_handover(false);
+            probe.refresh_growth_ceiling(Some(1500));
+            assert_eq!(probe.path_mtu_ceiling, Some(1480));
+            socket.retain_pmtu_error_mtu(Some(1460));
+            probe.absorb_socket_advisory(&socket);
+            probe.refresh_growth_ceiling(Some(1500));
+            assert_eq!(probe.path_mtu_ceiling, Some(1460));
+            let fresh = crate::protocol::obfs::ObfsUdp::new(
+                tokio::net::UdpSocket::bind(bind).await.unwrap(),
+                None,
+            );
+            assert_eq!(fresh.pmtu_error_mtu(), None);
+        }
     }
 
     #[test]
@@ -9985,20 +10536,34 @@ mod mtu_ladder_tests {
         };
 
         assert_eq!(payload(probe.remember_path_mtu(Some(1480))), 1452);
-        probe.start([1391]);
+        probe.search.start_discovery([1452]);
         probe.clear();
         assert_eq!(payload(probe.remember_path_mtu(None)), 1452);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
         probe.refresh_growth_ceiling(Some(1500));
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
 
-        probe.reset_path();
+        probe.remember_emsgsize(1472, Some(1480), false);
+        assert_eq!(probe.cap_socket_mtu(Some(1500)), Some(1480));
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
+        probe.refresh_growth_ceiling(None);
+        assert_eq!(payload(probe.remember_path_mtu(None)), 1452);
+
+        probe.remember_emsgsize(1452, Some(1460), false);
+        probe.reset_after_handover(false);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(payload(probe.remember_path_mtu(None)), 1432);
+
+        probe.reset_after_handover(true);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1472);
         assert_eq!(payload(probe.remember_path_mtu(Some(1480))), 1452);
         assert_eq!(payload(probe.remember_path_mtu(Some(1500))), 1452);
 
-        probe.reset_path();
-        assert_eq!(payload(probe.remember_path_mtu(Some(1480))), 1452);
+        probe.reset_after_handover(true);
+        probe.remember_emsgsize(1452, Some(1480), true);
+        probe.refresh_growth_ceiling(Some(1500));
+        assert_eq!(probe.path_mtu_ceiling, Some(1480));
     }
 }
 
@@ -10649,14 +11214,14 @@ async fn flush_client_udp_datagrams_with_progress(
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
+        let mut views = [&[] as &[u8]; crate::transport_core::udp_batch::MAX_BATCH];
         let mut offset = 0;
         while offset < datagrams.len() {
-            let chunk: Vec<&[u8]> = datagrams[offset..]
-                .iter()
-                .take(crate::transport_core::udp_batch::MAX_BATCH)
-                .map(Vec::as_slice)
-                .collect();
-            let error = match socket.send_batch(&chunk, scratch).await {
+            let chunk = crate::transport_core::udp_batch::udp_datagram_views(
+                &datagrams[offset..],
+                &mut views,
+            );
+            let error = match socket.send_batch(chunk, scratch).await {
                 Ok(0) => std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
                     "UDP socket accepted no datagram from a writable batch",
@@ -10707,6 +11272,7 @@ fn lower_client_udp_record_budget(
     socket: &crate::protocol::obfs::ObfsUdp,
     framing: crate::transport_core::udp_client_framing::UdpClientFraming,
     failed_datagram_bytes: usize,
+    path_mtu: Option<u32>,
     counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> bool {
     let wrapper = socket.seal_overhead() + framing.wrapper_len();
@@ -10714,11 +11280,9 @@ fn lower_client_udp_record_budget(
     let floor = manual_ceiling.unwrap_or(current).min(
         crate::protocol::data_frag::conservative_udp_payload_budget(socket.peer_is_ipv6()),
     );
-    let path_mtu =
-        crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
     let candidate = if manual_ceiling.is_none() {
         path_mtu
-            .and_then(|mtu| (mtu as usize).checked_sub(if socket.peer_is_ipv6() { 48 } else { 28 }))
+            .and_then(|mtu| crate::protocol::pmtu::udp_payload_from_mtu(mtu, socket.peer_is_ipv6()))
             .filter(|budget| *budget >= floor && *budget < current)
             .unwrap_or(floor)
     } else {
@@ -10763,9 +11327,10 @@ fn prepare_client_udp_size_retry(
     counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> bool {
     let current = *record_budget + socket.seal_overhead() + framing.wrapper_len();
-    let mtu = crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
+    let mtu = socket.observed_path_mtu();
+    socket.retain_pmtu_error_mtu(mtu);
     let hint = mtu.and_then(|value| {
-        (value as usize).checked_sub(if socket.peer_is_ipv6() { 48 } else { 28 })
+        crate::protocol::pmtu::udp_payload_from_mtu(value, socket.peer_is_ipv6())
     });
     if failed_datagram_bytes <= current
         && hint.is_some_and(|budget| failed_datagram_bytes <= budget)
@@ -10779,6 +11344,7 @@ fn prepare_client_udp_size_retry(
         socket,
         framing,
         failed_datagram_bytes,
+        mtu,
         counters,
     ) {
         return true;
@@ -10887,7 +11453,7 @@ async fn send_client_udp_record(
 #[allow(clippy::too_many_arguments)]
 async fn flush_client_udp_records(
     datagrams: &mut Vec<Vec<u8>>,
-    records: &mut Vec<(usize, Vec<u8>)>,
+    records: &mut Vec<(usize, Option<Vec<u8>>)>,
     record_budget: &mut usize,
     data_frag_enabled: bool,
     key: &[u8; 32],
@@ -10919,7 +11485,11 @@ async fn flush_client_udp_records(
                 return Err(failure.error);
             }
             let first_pending = records.partition_point(|(end, _)| *end <= failure.sent);
-            for (_, record) in &records[first_pending..] {
+            for (end, record) in &records[first_pending..] {
+                // On error the unsent datagrams still own unwrapped, complete records.
+                let record = record
+                    .as_deref()
+                    .unwrap_or_else(|| datagrams[end - 1].as_slice());
                 send_client_udp_record(
                     record,
                     record_budget,
@@ -10942,6 +11512,24 @@ async fn flush_client_udp_records(
     }
 }
 
+// Reuse the two descriptor arrays across sends. A flush starts at MAX_BATCH
+// datagrams, so at most one record's fragments can extend that bound.
+struct ClientUdpSendScratch {
+    batch: crate::transport_core::udp_batch::BatchScratch,
+    datagrams: Vec<Vec<u8>>,
+    records: Vec<(usize, Option<Vec<u8>>)>,
+}
+
+impl ClientUdpSendScratch {
+    fn new() -> Self {
+        use crate::transport_core::udp_batch::MAX_BATCH;
+        Self {
+            batch: crate::transport_core::udp_batch::BatchScratch::new(MAX_BATCH),
+            datagrams: Vec::with_capacity(MAX_BATCH),
+            records: Vec::with_capacity(MAX_BATCH),
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 async fn send_client_udp_payloads(
     payloads: &[Vec<u8>],
@@ -10959,16 +11547,22 @@ async fn send_client_udp_payloads(
     wire_record: &mut Vec<u8>,
     quic_record: &mut Vec<u8>,
     padding: &mut Vec<u8>,
-    send_scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    send_scratch: &mut ClientUdpSendScratch,
     path_counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> ClientUdpPayloadSendOutcome {
-    let mut datagrams = Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
-    let mut records = Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
+    let ClientUdpSendScratch {
+        batch: send_scratch,
+        datagrams,
+        records,
+    } = send_scratch;
+    // An earlier send may have failed or been cancelled partway through a batch.
+    datagrams.clear();
+    records.clear();
     macro_rules! flush {
         () => {
             flush_client_udp_records(
-                &mut datagrams,
-                &mut records,
+                datagrams,
+                records,
                 data_record_budget,
                 data_frag_enabled,
                 tx_data_frag_key,
@@ -11047,28 +11641,49 @@ async fn send_client_udp_payloads(
             }
             continue;
         }
-        let wire = match client_udp_record_datagrams(
-            wire_record,
-            *data_record_budget,
-            data_frag_enabled,
-            tx_data_frag_key,
-            tx_record_id,
+        let recovery_record = if matches!(
             framing,
-            quic_pn,
-            quic_record,
-            path_counters,
-        ) {
-            Ok(wire) => wire,
-            Err(error) => {
-                log::warn!("UDP data fragmentation failed: {error}");
-                if let Err(error) = flush!() {
-                    return client_udp_send_failure(&error);
+            crate::transport_core::udp_client_framing::UdpClientFraming::Unmasked
+        ) && (!data_frag_enabled
+            || wire_record.len() <= *data_record_budget)
+        {
+            // The datagram owns the original record needed for an EMSGSIZE retry.
+            datagrams.push(wire_record.clone());
+            None
+        } else if !data_frag_enabled || wire_record.len() <= *data_record_budget {
+            let wrapped = crate::transport_core::udp_client_framing::wrap_next_udp_record(
+                framing,
+                wire_record,
+                quic_pn,
+                quic_record,
+            );
+            datagrams.push(wrapped.to_vec());
+            Some(wire_record.clone())
+        } else {
+            let wire = match client_udp_record_datagrams(
+                wire_record,
+                *data_record_budget,
+                data_frag_enabled,
+                tx_data_frag_key,
+                tx_record_id,
+                framing,
+                quic_pn,
+                quic_record,
+                path_counters,
+            ) {
+                Ok(wire) => wire,
+                Err(error) => {
+                    log::warn!("UDP data fragmentation failed: {error}");
+                    if let Err(error) = flush!() {
+                        return client_udp_send_failure(&error);
+                    }
+                    return ClientUdpPayloadSendOutcome::EncodeFailed;
                 }
-                return ClientUdpPayloadSendOutcome::EncodeFailed;
-            }
+            };
+            datagrams.extend(wire);
+            Some(wire_record.clone())
         };
-        datagrams.extend(wire);
-        records.push((datagrams.len(), wire_record.clone()));
+        records.push((datagrams.len(), recovery_record));
         if datagrams.len() >= crate::transport_core::udp_batch::MAX_BATCH {
             if let Err(error) = flush!() {
                 log::warn!("UDP carrier batch send failed: {error}");
@@ -11149,7 +11764,7 @@ async fn send_client_udp_control_frame(
     wire_record: &mut Vec<u8>,
     quic_record: &mut Vec<u8>,
     padding: &mut Vec<u8>,
-    send_scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    send_scratch: &mut ClientUdpSendScratch,
     path_counters: &crate::transport_core::udp_buffer::UdpPathCounters,
 ) -> Result<bool, crate::protocol::recordizer::RecordizerError> {
     let payloads = prepare_client_udp_control_payloads(frame, recordizer)?;
@@ -11533,6 +12148,25 @@ impl std::ops::Deref for ClientUdpReceivedDatagram {
     }
 }
 
+// A connected UDP socket can report an asynchronous error for a previous send.
+// Give an isolated error a chance to clear, but bound retries for a broken path.
+fn udp_receive_retry_delay(kind: std::io::ErrorKind, retries: u8) -> Option<Duration> {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkUnreachable
+        | ErrorKind::TimedOut
+            if retries < 2 =>
+        {
+            Some(Duration::from_millis(10 << retries))
+        }
+        _ => None,
+    }
+}
+
 /// Start one socket-owned receive pump with its own bounded recycler. A roaming candidate can run
 /// this before commit without borrowing the active path's pool; after commit the actor may retain
 /// this handle and abort the old one, while every queued datagram remains ordinary pooled storage.
@@ -11568,6 +12202,7 @@ fn spawn_client_udp_receive_pump(
         );
         let mut slots: Vec<bytes::BytesMut> =
             Vec::with_capacity(crate::transport_core::udp_batch::MAX_BATCH);
+        let mut retries = 0;
         loop {
             // Wait only for the FIRST buffer. Taking whatever else the recycler already holds
             // keeps the batch opportunistic: it is never padded out by waiting, so batching
@@ -11589,17 +12224,29 @@ fn spawn_client_udp_receive_pump(
             }
 
             let received = match socket.recv_batch(&mut slots, None, &mut scratch).await {
-                Ok(received) => received,
+                Ok(received) => {
+                    retries = 0;
+                    received
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if udp_message_too_large(&error) => {
                     // A connected socket also receives asynchronous ICMP PMTU
                     // errors for outgoing probes. This is not receive EOF.
                     // Keeping the pump alive lets the owner handle the next
                     // send using the kernel's updated PMTU without losing RX.
-                    log::debug!("UDP receive PMTU advisory; keeping receive pump: {error}");
+                    let mtu = crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6());
+                    socket.retain_pmtu_error_mtu(mtu);
+                    log::info!("UDP PMTU direction=uplink event=receive_advisory path_epoch={path_epoch} kernel_mtu={mtu:?}; keeping receive pump: {error}");
                     continue;
                 }
                 Err(error) => {
-                    log::debug!("UDP receive pump stopped: {error}");
+                    if let Some(delay) = udp_receive_retry_delay(error.kind(), retries) {
+                        retries += 1;
+                        log::debug!("UDP receive error at epoch {path_epoch}, retry {retries}: {error}");
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    log::warn!("UDP receive pump stopped at epoch {path_epoch}: {error}");
                     return;
                 }
             };
@@ -11678,58 +12325,6 @@ fn begin_udp_carrier_failure_recovery(
             );
             false
         }
-    }
-}
-
-#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-struct UdpClientLiveCandidate {
-    prepared: PreparedPathCandidate,
-    epoch: u64,
-    socket: Arc<crate::protocol::obfs::ObfsUdp>,
-    receive_task: crate::transport_core::tasks::TaskHandle,
-    udp_buffer: UdpBufferController,
-}
-
-#[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-impl UdpClientLiveCandidate {
-    fn new(
-        prepared: PreparedPathCandidate,
-        epoch: u64,
-        socket: Arc<crate::protocol::obfs::ObfsUdp>,
-        receive_task: crate::transport_core::tasks::TaskHandle,
-        udp_buffer: UdpBufferController,
-    ) -> Self {
-        Self {
-            prepared,
-            epoch,
-            socket,
-            receive_task,
-            udp_buffer,
-        }
-    }
-
-    fn prepared(&self) -> &PreparedPathCandidate {
-        &self.prepared
-    }
-
-    fn into_active(
-        self,
-    ) -> (
-        PreparedPathCandidate,
-        Arc<crate::protocol::obfs::ObfsUdp>,
-        crate::transport_core::tasks::TaskHandle,
-        UdpBufferController,
-    ) {
-        (
-            self.prepared,
-            self.socket,
-            self.receive_task,
-            self.udp_buffer,
-        )
-    }
-
-    async fn stop(mut self) {
-        self.receive_task.finish().await;
     }
 }
 
@@ -11835,6 +12430,38 @@ async fn abort_failed_udp_handover(
 #[cfg(all(test, feature = "experimental-roaming", any(unix, windows)))]
 mod udp_wifi_handover_tests;
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows"
+))]
+fn udp_path_reports(
+    budget: Option<u16>,
+    mtu: Option<u16>,
+    build: Option<&[u8]>,
+) -> impl Iterator<Item = (&'static str, std::borrow::Cow<'_, [u8]>)> {
+    use std::borrow::Cow;
+    [
+        budget.map(|budget| {
+            (
+                "UDP payload budget",
+                Cow::Owned(crate::protocol::ctrl::udp_payload_budget_report(budget)),
+            )
+        }),
+        mtu.map(|mtu| {
+            (
+                "UDP MTU report",
+                Cow::Owned(crate::protocol::ctrl::mtu_report(mtu)),
+            )
+        }),
+        build.map(|build| ("client version", Cow::Borrowed(build))),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 #[cfg(target_os = "linux")]
 async fn connect_and_run_udp(
     config: &crate::config::client::ClientConfig,
@@ -11901,6 +12528,8 @@ pub(crate) async fn run_udp_tunnel(
         runtime_counters.udp.clone(),
         "client UDP",
     );
+    #[cfg(target_os = "linux")]
+    udp_buffer.finish_registration(&raw_socket).await;
     let client_device_id = core.device_id()?;
     let identity_verifier = core.identity_verifier(config);
     // `obfs` wire mode: transparently XOR every datagram (ObfsUdp). None = fake-tls.
@@ -12200,8 +12829,10 @@ pub(crate) async fn run_udp_tunnel(
     };
     let rx_data_frag_key = derive_data_frag_key(&server_to_client);
     let tx_data_frag_key = derive_data_frag_key(&client_to_server);
-    let mut client_rx = PacketCodec::new(server_to_client);
-    let mut client_tx = PacketCodec::new(client_to_server);
+    let mut client_rx =
+        PacketCodec::new_with_native_aead(server_to_client, crate::protocol::packet::Framing::Tls);
+    let mut client_tx =
+        PacketCodec::new_with_native_aead(client_to_server, crate::protocol::packet::Framing::Tls);
 
     // Same transcript the server bound the proof to. Order must match
     // server/udp_handler.rs: ClientHello, ServerHello, Cert, Finished.
@@ -12524,13 +13155,7 @@ pub(crate) async fn run_udp_tunnel(
     #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
     let observe_udp_path_updates = false;
 
-    let mut eff_obf = config.obfuscation.clone();
-    if let Some(po) = pushed_obf.as_ref() {
-        eff_obf.padding = po.padding.clone();
-        eff_obf.heartbeat = po.heartbeat.clone();
-        eff_obf.traffic_normalization = po.traffic_normalization.clone();
-        eff_obf.traffic_shaping = po.traffic_shaping.clone();
-    }
+    let eff_obf = effective_data_obfuscation(&config.obfuscation, pushed_obf.as_ref());
 
     log::info!("UDP: Auth OK, assigned IP: {}", client_ip);
     // The complete push journal is attached below after path-MTU probing, so every
@@ -12546,6 +13171,10 @@ pub(crate) async fn run_udp_tunnel(
         std::sync::Mutex::new(crate::protocol::control_v2::Reassembler::new());
     let (management_tx, mut management_rx) = tokio::sync::watch::channel(None);
     let base_mtu = effective_mtu(config.tun.mtu, pushed_mtu);
+    let udp_recordizer_config = pushed_obf
+        .as_ref()
+        .and_then(|pushed| pushed.recordizer.as_ref())
+        .cloned();
     // The startup ladder and live searches belong to the same connected carrier.
     // Initialize this before the first IP_MTU read, so configuring the inner
     // network cannot discard an MTU that was already observed on that carrier.
@@ -12598,14 +13227,35 @@ pub(crate) async fn run_udp_tunnel(
                     socket.seal_overhead(),
                     udp_framing.wrapper_len(),
                 );
-                // Inner and outer MTU stay independent when DATA_FRAG_V1 was negotiated.
-                // Preserve an explicit inner MTU. For legacy peers only auto IPv4 may
-                // shrink; auto IPv6 keeps its 1280 floor. The probe restored outer IP
-                // fragmentation for legacy compatibility in either case.
+                // Derive the whole-packet capacity from the actually certified wire budget,
+                // including the active framing, codec and mux headers. The peer receives the
+                // selected inner MTU through the existing authenticated MTU report.
+                let mux_whole_packet = if let Some(recordizer) = &udp_recordizer_config {
+                    let record_budget =
+                        crate::protocol::data_frag::unfragmented_record_budget_with_wrapper(
+                            uplink_udp_payload_budget,
+                            socket.seal_overhead(),
+                            udp_framing.wrapper_len(),
+                        )?;
+                    let plaintext_budget = client_tx
+                        .max_data_for_record_budget(record_budget)
+                        .map_err(|error| {
+                            anyhow::anyhow!("UDP recordizer budget is invalid: {error}")
+                        })?;
+                    Some(
+                        crate::protocol::recordizer::RuntimeConfig::udp_whole_packet_capacity(
+                            recordizer,
+                            plaintext_budget,
+                        )?,
+                    )
+                } else {
+                    None
+                };
                 let inner_mtu = udp_inner_mtu_after_probe(
                     base_mtu,
                     m,
                     data_frag_enabled,
+                    mux_whole_packet,
                     family_mode,
                     config.tun.mtu > 0,
                 );
@@ -12734,22 +13384,41 @@ pub(crate) async fn run_udp_tunnel(
     let mut mux_payload_budget = client_tx
         .max_data_for_record_budget(data_record_budget)
         .map_err(|error| anyhow::anyhow!("UDP recordizer budget is invalid: {error}"))?;
-    let udp_recordizer_config = pushed_obf
-        .as_ref()
-        .and_then(|pushed| pushed.recordizer.as_ref())
-        .cloned();
+    // Size the pump and all mux reconfiguration paths once per session.
+    // The advertised plan, downlink limit and certified outer budget stay unchanged.
+    let mut input_mtu = udp_tun_input_mtu(
+        tun_mtu,
+        base_mtu,
+        config.tun.attach_existing,
+        data_frag_enabled && udp_recordizer_config.is_some(),
+    );
     let udp_recordizer_runtime = udp_recordizer_config
         .as_ref()
         .map(|config| {
-            crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
-                config,
-                mux_payload_budget,
-                tun_mtu as usize,
-                data_frag_enabled,
-            )
+            let sender = |mtu| {
+                crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
+                    config,
+                    mux_payload_budget,
+                    mtu as usize,
+                    data_frag_enabled,
+                )
+            };
+            match sender(input_mtu) {
+                Err(error) if input_mtu > tun_mtu => {
+                    log::warn!(
+                        "Attached TUN must apply MTU {tun_mtu}, cannot admit {input_mtu}: {error}"
+                    );
+                    input_mtu = tun_mtu;
+                    sender(input_mtu)
+                }
+                result => result,
+            }
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid negotiated UDP recordizer: {error}"))?;
+    if config.tun.attach_existing && input_mtu < base_mtu && !data_frag_enabled {
+        log::warn!("Attached TUN must apply MTU {tun_mtu} (base {base_mtu}, no DATA_FRAG)");
+    }
     let mut max_empty_record_padding = client_tx
         .max_padding_for_record_budget(0, data_record_budget)
         .map_err(|error| {
@@ -12811,7 +13480,7 @@ pub(crate) async fn run_udp_tunnel(
             .saturating_add(if cfg!(target_os = "macos") { 4 } else { 0 });
         let actual = tun_read_buffer_size(
             config.performance.tun_buffer_size,
-            tun_mtu,
+            input_mtu,
             is_tap,
             cfg!(target_os = "macos"),
         );
@@ -12820,7 +13489,7 @@ pub(crate) async fn run_udp_tunnel(
                 "TUN read buffer expanded from {} to {} bytes for negotiated MTU {} ({})",
                 configured,
                 actual,
-                tun_mtu,
+                input_mtu,
                 if is_tap {
                     "tap"
                 } else if cfg!(target_os = "macos") {
@@ -12922,8 +13591,7 @@ pub(crate) async fn run_udp_tunnel(
     });
     let mut idle_check = tokio::time::interval(Duration::from_secs(5));
     idle_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut udp_buffer_tick = tokio::time::interval(Duration::from_secs(1));
-    udp_buffer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut udp_buffer_tick = UdpBufferController::timer();
     let mut last_activity = tokio::time::Instant::now();
     #[cfg(all(
         any(
@@ -12992,11 +13660,19 @@ pub(crate) async fn run_udp_tunnel(
     let mut quic_record = Vec::with_capacity(wire_capacity + udp_framing.wrapper_len());
     let mut padding = Vec::with_capacity(crate::protocol::packet::MAX_RECORD_SIZE);
     let mut oversize_tun_drops: u64 = 0;
+    let adaptive_udp_records = udp_recordizer_config
+        .as_ref()
+        .is_some_and(crate::config::RecordizerConfig::adaptive_udp);
+    let mut udp_pressure = crate::protocol::recordizer::UdpUplinkPressure::default();
     let mut udp_tx_recordizer = udp_recordizer_runtime
         .clone()
-        .map(crate::protocol::recordizer::Recordizer::new);
-    let mut udp_rx_recordizer =
-        udp_recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
+        .map(crate::protocol::recordizer::Recordizer::new_udp);
+    let mut udp_rx_recordizer = udp_recordizer_runtime.map(|config| {
+        crate::protocol::recordizer::Reassembler::new_udp(
+            config,
+            runtime_counters.udp.recordizer.clone(),
+        )
+    });
     if udp_tx_recordizer.is_some() {
         log::info!("Packet recordizer: PACKET_MUX_V1 active on UDP");
         log::info!(
@@ -13028,20 +13704,21 @@ pub(crate) async fn run_udp_tunnel(
     // is simply re-sent on the next few idle ticks below, which costs a few bytes and removes
     // the single point of loss. (Audit 2026-07-30, #5.)
     let mtu_report_value = u16::try_from(tun_mtu.max(0)).ok();
-    // DATA_FRAG decouples inner MTU from outer datagram size. Report the independently
-    // certified uplink UDP payload budget as a distinct authenticated frame. A current server
-    // treats it only as the ceiling for its own reverse DF probe and widens downlink after that
-    // direction answers; an older server skips the unknown type.
-    // An authenticated report also opts into server reverse confirmation. Keep it
-    // absent when probing is explicitly disabled, including at the family base.
-    let mut udp_payload_budget_report_value = (data_frag_enabled
-        && config.tun.udp_probing_enabled())
-    .then(|| u16::try_from(uplink_udp_payload_budget).ok())
-    .flatten();
+    let live_mtu_reprobe_enabled = data_frag_enabled && config.tun.udp_probing_enabled();
+    let downlink_ceiling =
+        |socket: &crate::protocol::obfs::ObfsUdp,
+         framing: crate::transport_core::udp_client_framing::UdpClientFraming| {
+            live_mtu_reprobe_enabled.then(|| {
+                crate::protocol::pmtu::receive_payload_ceiling(
+                    base_mtu,
+                    socket.seal_overhead() + framing.wrapper_len(),
+                    socket.peer_is_ipv6(),
+                )
+            })
+        };
     let client_info_frame = crate::protocol::ctrl::this_build();
-    let mut udp_send_scratch = crate::transport_core::udp_batch::BatchScratch::new(
-        crate::transport_core::udp_batch::MAX_BATCH,
-    );
+    let mut udp_send_scratch = ClientUdpSendScratch::new();
+    let mut udp_ready_records = Vec::new();
     macro_rules! send_udp_control {
         ($frame:expr) => {
             send_client_udp_control_frame(
@@ -13070,15 +13747,13 @@ pub(crate) async fn run_udp_tunnel(
 
     // Arm retries from intent, not from the result of the first local send. A transient
     // socket loss must not leave the server without the path limits or the client build.
-    let mut control_report_resends = if mtu_report_value.is_some()
-        || udp_payload_budget_report_value.is_some()
-        || client_info_frame.is_some()
-    {
-        UDP_CONTROL_REPORT_RESENDS
-    } else {
-        0
-    };
-    if let Some(budget) = udp_payload_budget_report_value {
+    let mut control_report_resends =
+        if mtu_report_value.is_some() || live_mtu_reprobe_enabled || client_info_frame.is_some() {
+            UDP_CONTROL_REPORT_RESENDS
+        } else {
+            0
+        };
+    if let Some(budget) = downlink_ceiling(&socket, udp_framing) {
         let frame = crate::protocol::ctrl::udp_payload_budget_report(budget);
         match send_udp_control!(&frame) {
             Ok(true) => log::debug!("reported UDP payload budget {budget} to the server"),
@@ -13112,7 +13787,6 @@ pub(crate) async fn run_udp_tunnel(
     // carrier datagram size. A legacy peer would require rebuilding the interface/routes.
     let mut last_path_diagnostic = std::time::Instant::now();
     let mut previous_path_diagnostic = runtime_counters.udp.path.snapshot();
-    let live_mtu_reprobe_enabled = data_frag_enabled && config.tun.udp_probing_enabled();
     if live_mtu_reprobe_enabled {
         live_mtu_probe.observe_socket_mtu(&socket);
     }
@@ -13169,26 +13843,29 @@ pub(crate) async fn run_udp_tunnel(
             tasks.clone(),
         ));
     }
-    let (_candidate_connect_tx, mut candidate_connect_rx) =
-        mpsc::channel::<(PreparedPathCandidate, anyhow::Result<UdpSocket>)>(1);
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut candidate_connect_task: Option<crate::transport_core::tasks::TaskHandle> = None;
+    let (_candidate_connect_tx, mut candidate_connect_rx) =
+        mpsc::channel::<roaming_dial::UdpDialResult>(1);
+    #[cfg(not(all(feature = "experimental-roaming", any(unix, windows))))]
+    let (_candidate_connect_tx, mut candidate_connect_rx) = mpsc::channel::<()>(1);
     let mut candidate_tick = tokio::time::interval(Duration::from_millis(100));
     candidate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     candidate_tick.tick().await;
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let candidate_config = Arc::new(config.clone());
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut live_udp_candidate: Option<UdpClientLiveCandidate> = None;
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut udp_candidate_started = tokio::time::Instant::now();
+    let mut handover = udp_handover::UdpHandover::new(
+        config,
+        tasks.clone(),
+        _candidate_connect_tx,
+        received_tx.clone(),
+        receive_queue.clone(),
+        obfs_key,
+        runtime_counters.udp.clone(),
+    );
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let mut draining_udp_path: Option<UdpClientDrainingPath> = None;
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
     let mut same_network_nat_recovery =
         crate::transport_core::udp_roaming_client::UdpClientNatRecoveryPolicy::default();
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let mut early_candidate_data = ClientUdpEarlyDataQueue::default();
     let mut committed_early_data = std::collections::VecDeque::<ClientUdpReceivedDatagram>::new();
 
     #[cfg(target_os = "linux")]
@@ -13198,6 +13875,8 @@ pub(crate) async fn run_udp_tunnel(
 
     let mut unsupported_inner_drops = 0u64;
     let mut result = Ok(());
+    // Diagnostic opt-out keeps the old receive path available for same-binary A/B.
+    let udp_mux_inplace = std::env::var("QELI_UDP_RX_INPLACE").as_deref() != Ok("0");
     'udp: loop {
         // A sender may have lowered its budget while retrying EMSGSIZE. Publish
         // the change before accepting a probe ACK or building another record.
@@ -13212,13 +13891,25 @@ pub(crate) async fn run_udp_tunnel(
         };
         let send_budget_changed = effective_payload_budget != uplink_udp_payload_budget;
         if send_budget_changed || next_mux_budget < mux_payload_budget {
+            udp_pressure = Default::default();
             let previous = uplink_udp_payload_budget;
             if send_budget_changed {
                 uplink_udp_payload_budget = effective_payload_budget;
                 udp_budget_revision = udp_budget_revision.wrapping_add(1);
                 live_mtu_probe.clear();
-                next_mtu_growth =
-                    tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
+                if live_mtu_reprobe_enabled {
+                    live_mtu_probe.remember_emsgsize(
+                        previous,
+                        crate::protocol::pmtu::socket_path_mtu(
+                            socket.raw_socket(),
+                            socket.peer_is_ipv6(),
+                        ),
+                        socket.peer_is_ipv6(),
+                    );
+                    next_mtu_growth =
+                        tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
+                    live_mtu_due.reset_at(next_mtu_growth);
+                }
                 keep_df_after_live_probe = true;
                 finish_mtu_probe(&socket, true);
             }
@@ -13237,7 +13928,7 @@ pub(crate) async fn run_udp_tunnel(
                     let runtime = match crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                         config,
                         next_mux_budget,
-                        tun_mtu as usize,
+                        input_mtu as usize,
                         data_frag_enabled,
                     ) {
                         Ok(runtime) => runtime,
@@ -13260,10 +13951,6 @@ pub(crate) async fn run_udp_tunnel(
                 None
             };
             mux_payload_budget = next_mux_budget;
-            if send_budget_changed && data_frag_enabled && config.tun.udp_probing_enabled() {
-                udp_payload_budget_report_value = u16::try_from(effective_payload_budget).ok();
-                control_report_resends = UDP_CONTROL_REPORT_RESENDS;
-            }
             if send_budget_changed {
                 log::info!("UDP send budget synchronized {} -> {} bytes after EMSGSIZE (revision {}); keeping the active socket", previous, effective_payload_budget, udp_budget_revision);
             }
@@ -13319,6 +14006,25 @@ pub(crate) async fn run_udp_tunnel(
 
             _ = cancel_tick.tick() => {
                 if cancel.load(Ordering::Acquire) { break; }
+                // The shared data channel still has producers after a pump exits.
+                // Check only the current handle, off the per-datagram path.
+                if udp_receive_task.is_finished() {
+                    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
+                    if udp_handover_enabled {
+                        let roaming = udp_roaming.as_ref().expect("enabled UDP handover retains roaming state");
+                        let controller = path_controller.as_deref().expect("enabled UDP handover retains path controller");
+                        if same_network_nat_recovery.recovery_pending(roaming.active_epoch(), std::time::Instant::now())
+                            || begin_udp_carrier_failure_recovery(
+                                &mut same_network_nat_recovery, roaming, controller,
+                                handover.has_pending_path(controller), "receive pump stopped",
+                            )
+                        {
+                            continue 'udp;
+                        }
+                    }
+                    result = Err(anyhow::anyhow!("UDP active receive pump stopped"));
+                    break 'udp;
+                }
                 #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                 for _ in 0..UDP_PEER_CONTROL_BUDGET {
                     // Bound work per tick without sharing one slow slot among
@@ -13337,7 +14043,7 @@ pub(crate) async fn run_udp_tunnel(
                 }
             }
 
-            _ = udp_buffer_tick.tick() => {
+            due = udp_buffer_tick.tick() => {
                 #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                 direct_paths.refresh().await;
                 if last_path_diagnostic.elapsed() >= Duration::from_secs(10) {
@@ -13348,7 +14054,7 @@ pub(crate) async fn run_udp_tunnel(
                     }
                     last_path_diagnostic = std::time::Instant::now();
                 }
-                udp_buffer.tick(socket.raw_socket());
+                udp_buffer.tick(socket.raw_socket(), due, None);
             }
 
             _ = candidate_tick.tick(), if observe_udp_path_updates => {
@@ -13374,131 +14080,11 @@ pub(crate) async fn run_udp_tunnel(
                         draining.epoch
                     );
                 }
-                let superseded = live_udp_candidate.as_ref().and_then(|candidate| {
-                    (!path_controller
-                        .as_deref()
-                        .expect("enabled UDP handover retains path controller")
-                        .candidate_is_current(candidate.prepared()))
-                    .then_some(candidate.prepared().candidate_id)
-                });
-                if let Some(candidate_id) = superseded {
-                    let candidate = live_udp_candidate
-                        .take()
-                        .expect("superseded candidate was present");
-                    udp_roaming
-                        .as_mut()
-                        .expect("negotiated UDP handover retains roaming state")
-                        .abort_candidate(candidate_id);
-                    candidate.stop().await;
-                    log::info!(
-                        "UDP candidate {} superseded before validation completed",
-                        candidate_id
-                    );
-                }
-                if live_udp_candidate.is_some() {
-                    let retry = udp_roaming
-                        .as_mut()
-                        .expect("negotiated UDP handover retains roaming state")
-                        .retransmit_due(std::time::Instant::now());
-                    match retry {
-                        Ok(Some(transmit)) => {
-                            let candidate_socket = live_udp_candidate
-                                .as_ref()
-                                .expect("candidate checked above")
-                                .socket
-                                .clone();
-                            if let Err(error) = send_udp_path_transmit(
-                                &candidate_socket,
-                                &mut client_tx,
-                                &mut quic_pn,
-                                &transmit,
-                            )
-                            .await
-                            {
-                                let reason = format!("UDP candidate retransmit failed: {error}");
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("candidate checked above");
-                                let prepared = candidate.prepared().clone();
-                                udp_roaming
-                                    .as_mut()
-                                    .expect("negotiated UDP handover retains roaming state")
-                                    .abort_candidate(prepared.candidate_id);
-                                candidate.stop().await;
-                                if abort_failed_udp_handover(
-                                    path_controller
-                                        .as_deref()
-                                        .expect("enabled UDP handover retains path controller"),
-                                    &prepared,
-                                    &reason,
-                                    last_rx_inst > udp_candidate_started,
-                                )
-                                .await {
-                                    break 'udp;
-                                }
-                                log::warn!(
-                                    "UDP path candidate {} failed: {}",
-                                    prepared.candidate_id,
-                                    error
-                                );
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            let reason = format!("UDP candidate validation expired: {error}");
-                            let candidate = live_udp_candidate
-                                .take()
-                                .expect("state candidate has a live socket candidate");
-                            let prepared = candidate.prepared().clone();
-                            udp_roaming
-                                .as_mut()
-                                .expect("negotiated UDP handover retains roaming state")
-                                .abort_candidate(prepared.candidate_id);
-                            candidate.stop().await;
-                            if abort_failed_udp_handover(
-                                path_controller
-                                    .as_deref()
-                                    .expect("enabled UDP handover retains path controller"),
-                                &prepared,
-                                &reason,
-                                last_rx_inst > udp_candidate_started,
-                            )
-                            .await {
-                                break 'udp;
-                            }
-                            log::warn!(
-                                "UDP path candidate {} expired: {}",
-                                prepared.candidate_id,
-                                error
-                            );
-                        }
-                    }
-                } else if candidate_connect_task.is_none() {
-                    let path_controller = path_controller
-                        .as_ref()
-                        .expect("enabled UDP handover retains path controller");
-                    if let Some(candidate) = path_controller.prepared_candidate() {
-                        udp_candidate_started = tokio::time::Instant::now();
-                        let config = candidate_config.clone();
-                        let controller = path_controller.clone();
-                        let outcome_tx = _candidate_connect_tx.clone();
-                        candidate_connect_task = Some(tasks.spawn_owned(async move {
-                            let timeout = Duration::from_secs(
-                                config.server.connection_timeout_secs.max(1),
-                            );
-                            let result = connect_udp_path_candidate(
-                                &config,
-                                timeout,
-                                &candidate,
-                                controller.as_ref(),
-                            )
-                            .await;
-                            let _ = outcome_tx.send((candidate, result)).await;
-                        }));
-                    }
-                }
-                if live_udp_candidate.is_none() {
-                    early_candidate_data.clear();
+                let controller = path_controller.as_ref().expect("enabled UDP handover retains path controller");
+                let roaming = udp_roaming.as_mut().expect("negotiated UDP handover retains roaming state");
+                let transmit = udp_handover::CandidateTransmit { codec: &mut client_tx, packet_number: &mut quic_pn };
+                if handover.tick(controller, roaming, transmit, last_rx_inst).await {
+                    break 'udp;
                 }
                 }
             }
@@ -13506,141 +14092,13 @@ pub(crate) async fn run_udp_tunnel(
             connected = candidate_connect_rx.recv(), if udp_handover_enabled => {
                 let _ = &connected;
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-                {
-                let Some((prepared, result)) = connected else { continue; };
-                if let Some(mut task) = candidate_connect_task.take() {
-                    task.finish().await;
-                }
-                let raw_candidate = match result {
-                    Ok(socket) => socket,
-                    Err(error) => {
-                        let reason = format!("UDP candidate connect failed: {error}");
-                        if abort_failed_udp_handover(
-                            path_controller
-                                .as_deref()
-                                .expect("enabled UDP handover retains path controller"),
-                            &prepared,
-                            &reason,
-                            last_rx_inst > udp_candidate_started,
-                        )
-                        .await {
-                            break 'udp;
-                        }
-                        log::warn!(
-                            "UDP path candidate {} connect failed: {}",
-                            prepared.candidate_id,
-                            error
-                        );
-                        continue;
-                    }
-                };
-                if !path_controller
-                    .as_deref()
-                    .expect("enabled UDP handover retains path controller")
-                    .candidate_is_current(&prepared)
-                {
-                    log::info!(
-                        "UDP candidate {} superseded while its socket was connecting",
-                        prepared.candidate_id
-                    );
-                    drop(raw_candidate);
-                    continue;
-                }
-                // The candidate keeps its controller/reservation through COMMIT; resetting it
-                // would lose FORCE state and could shrink a socket back to the OS ceiling.
-                let candidate_udp_buffer = UdpBufferController::configure_candidate(
-                    &raw_candidate,
-                    UdpBufferPolicy {
-                        send_bytes: config.performance.send_buffer_size,
-                        receive_bytes: config.performance.recv_buffer_size,
-                        automatic_receive: config.performance.recv_buffer_auto,
-                        client: true,
-                        max_receive_bytes: AUTO_MAX_RECV_BYTES,
-                    },
-                    runtime_counters.udp.clone(),
-                    "client UDP candidate",
-                    &udp_buffer,
-                );
-                let candidate_socket = Arc::new(crate::protocol::obfs::ObfsUdp::new(
-                    raw_candidate,
-                    obfs_key,
-                ));
-                let transmit = match udp_roaming
-                    .as_mut()
-                    .expect("negotiated UDP handover retains roaming state")
-                    .begin_candidate(prepared.candidate_id, rand::random(), std::time::Instant::now())
-                {
-                    Ok(transmit) => transmit,
-                    Err(error) => {
-                        let reason = format!("UDP candidate state rejected BIND: {error}");
-                        if abort_failed_udp_handover(
-                            path_controller
-                                .as_deref()
-                                .expect("enabled UDP handover retains path controller"),
-                            &prepared,
-                            &reason,
-                            last_rx_inst > udp_candidate_started,
-                        )
-                        .await {
-                            break 'udp;
-                        }
-                        continue;
-                    }
-                };
-                let epoch = udp_roaming
-                    .as_ref()
-                    .and_then(|roaming| roaming.candidate_epoch())
-                    .expect("begin_candidate publishes its epoch");
-                early_candidate_data.begin(epoch);
-                let receive_task = spawn_client_udp_receive_pump(
-                    candidate_socket.clone(),
-                    epoch,
-                    received_tx.clone(),
-                    &tasks,
-                    receive_queue.clone(),
-                );
-                live_udp_candidate = Some(UdpClientLiveCandidate::new(
-                    prepared.clone(),
-                    epoch,
-                    candidate_socket.clone(),
-                    receive_task,
-                    candidate_udp_buffer,
-                ));
-                if let Err(error) = send_udp_path_transmit(
-                    &candidate_socket,
-                    &mut client_tx,
-                    &mut quic_pn,
-                    &transmit,
-                )
-                .await
-                {
-                    let reason = format!("UDP PATH_INIT send failed: {error}");
-                    udp_roaming
-                        .as_mut()
-                        .expect("negotiated UDP handover retains roaming state")
-                        .abort_candidate(prepared.candidate_id);
-                    if let Some(candidate) = live_udp_candidate.take() {
-                        candidate.stop().await;
-                    }
-                    if abort_failed_udp_handover(
-                        path_controller
-                            .as_deref()
-                            .expect("enabled UDP handover retains path controller"),
-                        &prepared,
-                        &reason,
-                        last_rx_inst > udp_candidate_started,
-                    )
-                    .await {
+                if let Some(connected) = connected {
+                    let controller = path_controller.as_ref().expect("enabled UDP handover retains path controller");
+                    let roaming = udp_roaming.as_mut().expect("negotiated UDP handover retains roaming state");
+                    let transmit = udp_handover::CandidateTransmit { codec: &mut client_tx, packet_number: &mut quic_pn };
+                    if handover.connected(controller, roaming, transmit, connected, &udp_buffer, last_rx_inst).await {
                         break 'udp;
                     }
-                } else {
-                    log::info!(
-                        "UDP PATH_INIT sent for candidate {} ({}) at epoch {}",
-                        prepared.candidate_id,
-                        prepared.update.platform_path_id,
-                        epoch
-                    );
-                }
                 }
             }
             _ = tokio::time::sleep_until(mux_deadline),
@@ -13683,9 +14141,7 @@ pub(crate) async fn run_udp_tunnel(
                                 let path_controller = path_controller
                                     .as_deref()
                                     .expect("enabled UDP handover retains path controller");
-                                let candidate_in_flight = live_udp_candidate.is_some()
-                                    || candidate_connect_task.is_some()
-                                    || path_controller.prepared_candidate().is_some();
+                                let candidate_in_flight = handover.has_pending_path(path_controller);
                                 if begin_udp_carrier_failure_recovery(
                                     &mut same_network_nat_recovery,
                                     udp_roaming
@@ -13724,18 +14180,35 @@ pub(crate) async fn run_udp_tunnel(
                 }
                 let wrapper = socket.seal_overhead() + udp_framing.wrapper_len();
                 let now = tokio::time::Instant::now();
-                let mut grow = now >= next_mtu_growth;
-                let socket_mtu = crate::protocol::pmtu::socket_path_mtu(
-                    socket.raw_socket(), socket.peer_is_ipv6(),
-                );
+                live_mtu_probe.absorb_socket_advisory(&socket);
+                let capped_payload = live_mtu_probe.pmtu_policy.cap_payload(
+                    uplink_udp_payload_budget, socket.peer_is_ipv6());
+                if capped_payload < uplink_udp_payload_budget {
+                    match crate::protocol::data_frag::unfragmented_record_budget_with_wrapper(
+                        capped_payload, socket.seal_overhead(), udp_framing.wrapper_len(),
+                    ) {
+                        Ok(budget) => data_record_budget = budget,
+                        Err(error) => { result = Err(error.into()); break 'udp; }
+                    }
+                    // The loop head publishes the revision and resizes pending
+                    // records before another data send or probe ACK can widen it.
+                    continue 'udp;
+                }
+                let socket_mtu = socket.observed_path_mtu();
+                let route_mtu_increased = live_mtu_probe.cap_socket_mtu(socket_mtu)
+                    .zip(live_mtu_probe.path_mtu_ceiling)
+                    .is_some_and(|(current, previous)| current > previous);
+                let grow = now >= next_mtu_growth || route_mtu_increased;
                 if grow {
                     live_mtu_probe.refresh_growth_ceiling(socket_mtu);
                 } else {
                     live_mtu_probe.remember_path_mtu(socket_mtu);
                 }
                 let path_mtu_ceiling = live_mtu_probe.path_mtu_ceiling;
-                let mut candidates: Vec<i32> = if grow {
-                    next_mtu_growth = now + crate::protocol::pmtu::GROW_INTERVAL;
+                let mut candidates: Vec<usize> = if grow {
+                    next_mtu_growth = now + live_mtu_probe.pmtu_policy.growth_interval(
+                        uplink_udp_payload_budget, socket.peer_is_ipv6(),
+                    );
                     let outer_overhead = UDP_RECORD_PROBE_OVERHEAD + wrapper + 8
                         + if socket.peer_is_ipv6() { 40 } else { 20 };
                     let ceiling = crate::protocol::pmtu::probe_ceiling(
@@ -13744,16 +14217,16 @@ pub(crate) async fn run_udp_tunnel(
                     );
                     mtu_probe_ladder(ceiling, outer_overhead, socket.peer_is_ipv6())
                         .into_iter()
-                        .filter(|candidate| udp_payload_budget_for_probe(*candidate, socket.seal_overhead(), udp_framing.wrapper_len()) > uplink_udp_payload_budget)
+                        .map(|candidate| udp_payload_budget_for_probe(candidate, socket.seal_overhead(), udp_framing.wrapper_len()))
+                        .filter(|budget| {
+                            *budget > uplink_udp_payload_budget
+                                && path_mtu_ceiling.is_none_or(|mtu| {
+                                    *budget + if socket.peer_is_ipv6() { 48 } else { 28 } <= mtu as usize
+                                })
+                        })
                         .collect()
                 } else {
-                    crate::protocol::pmtu::confirmation_budgets(
-                        uplink_udp_payload_budget,
-                        crate::protocol::data_frag::conservative_udp_payload_budget(socket.peer_is_ipv6()),
-                    ).into_iter().filter_map(|budget| {
-                        budget.checked_sub(wrapper + UDP_RECORD_PROBE_OVERHEAD)
-                            .and_then(|value| i32::try_from(value).ok())
-                    }).collect()
+                    Vec::new()
                 };
                 if grow && candidates.is_empty() {
                     log::info!(
@@ -13761,34 +14234,21 @@ pub(crate) async fn run_udp_tunnel(
                         uplink_udp_payload_budget, socket_mtu, path_mtu_ceiling,
                     );
                 }
-                if grow && !candidates.is_empty() {
-                    // The current certified size closes the bottom of the growth bracket.
-                    if let Some(current) = uplink_udp_payload_budget.checked_sub(wrapper + UDP_RECORD_PROBE_OVERHEAD)
-                        .and_then(|value| i32::try_from(value).ok())
-                    {
-                        candidates.push(current);
-                    }
-                }
-                if candidates.is_empty() {
-                    // Reaching the ceiling must not skip this confirmation window.
-                    grow = false;
-                    candidates = crate::protocol::pmtu::confirmation_budgets(
-                        uplink_udp_payload_budget,
-                        crate::protocol::data_frag::conservative_udp_payload_budget(socket.peer_is_ipv6()),
-                    ).into_iter().filter_map(|budget| {
-                        budget.checked_sub(wrapper + UDP_RECORD_PROBE_OVERHEAD)
-                            .and_then(|value| i32::try_from(value).ok())
-                    }).collect();
-                }
-                if !candidates.is_empty() && begin_mtu_probe(&socket) {
+                log::debug!("UDP PMTU direction=uplink event=search_start growth={grow} current_payload={uplink_udp_payload_budget} kernel_mtu={socket_mtu:?} path_mtu_ceiling={path_mtu_ceiling:?} candidates={candidates:?} budget_revision={udp_budget_revision} policy={:?}", live_mtu_probe.pmtu_policy);
+                if begin_mtu_probe(&socket) {
                     #[cfg(feature = "experimental-roaming")]
                     let active_path_epoch = udp_roaming.as_ref().map(|state| state.active_epoch()).unwrap_or(0);
                     #[cfg(not(feature = "experimental-roaming"))]
                     let active_path_epoch = 0;
                     live_mtu_probe.path_epoch = active_path_epoch;
                     live_mtu_probe.budget_revision = udp_budget_revision;
-                    live_mtu_probe.confirmation = !grow;
-                    live_mtu_probe.start(candidates);
+                    if candidates.is_empty() {
+                        live_mtu_probe.search.start_confirmation(uplink_udp_payload_budget, socket.peer_is_ipv6());
+                    } else {
+                        // The current size closes the bottom of the growth bracket.
+                        candidates.push(uplink_udp_payload_budget);
+                        live_mtu_probe.search.start_discovery(candidates);
+                    }
                 }
             }
 
@@ -13801,13 +14261,11 @@ pub(crate) async fn run_udp_tunnel(
                     finish_mtu_probe(&socket, keep_df_after_live_probe);
                     continue;
                 }
-                if let Some((probe_token, candidate)) =
-                    live_mtu_probe.next_send(tokio::time::Instant::now())
-                {
-                    if let Some(probe) = crate::protocol::udp_frag::mtu_probe_v2_datagram(
-                        probe_token,
-                        candidate.max(0) as usize + UDP_RECORD_PROBE_OVERHEAD,
-                    ) {
+                if let Some(challenge) = live_mtu_probe.search.next_send(tokio::time::Instant::now()) {
+                    let wrapper = socket.seal_overhead() + udp_framing.wrapper_len();
+                    if let Some(probe) = challenge.budget.checked_sub(wrapper).and_then(|size| {
+                        crate::protocol::udp_frag::mtu_probe_v2_datagram(challenge.token, size)
+                    }) {
                         let send_data =
                             crate::transport_core::udp_client_framing::wrap_next_udp_record(
                                 udp_framing,
@@ -13815,12 +14273,18 @@ pub(crate) async fn run_udp_tunnel(
                                 &mut quic_pn,
                                 &mut quic_record,
                             );
-                        if let Err(error) = socket.send(send_data).await {
-                            if udp_message_too_large(&error) {
-                                live_mtu_probe.observe_socket_mtu(&socket);
+                        let sent_at = tokio::time::Instant::now();
+                        let sent = socket.try_send(send_data).map(|_| ());
+                        if let Err(error) = &sent {
+                            if udp_message_too_large(error) {
+                                live_mtu_probe.remember_probe_error(&socket,
+                                    send_data.len() + socket.seal_overhead(), "live_send");
                             }
                             log::trace!("UDP live PMTU probe send failed: {error}");
                         }
+                        live_mtu_probe.search.record_send(challenge.token, sent_at, sent, udp_message_too_large);
+                    } else {
+                        live_mtu_probe.clear();
                     }
                 }
                 if !live_mtu_probe.is_active() {
@@ -13882,7 +14346,7 @@ pub(crate) async fn run_udp_tunnel(
                     }
                     continue;
                 }
-                let mtu = tun_mtu.max(0) as usize;
+                let mtu = input_mtu.max(0) as usize;
                 if mtu != 0 && ip_packet.len() > mtu {
                     oversize_tun_drops = oversize_tun_drops.saturating_add(1);
                     udp_buffer.note_internal_drop(InternalDrop::Oversize);
@@ -13914,16 +14378,23 @@ pub(crate) async fn run_udp_tunnel(
                         Duration::from_millis(hb_config.jitter_ms),
                     );
                 if let Some(mux) = udp_tx_recordizer.as_mut() {
-                    let mut payloads = match mux.push(
-                        ip_packet.as_ref(),
-                        std::time::Instant::now(),
-                    ) {
-                        Ok(payloads) => payloads,
-                        Err(error) => {
-                            log::debug!("client UDP recordizer dropped a packet: {error}");
-                            continue;
-                        }
+                    let mut batch = udp_pressure.batch(
+                        mux,
+                        &mut udp_ready_records,
+                        adaptive_udp_records.then_some(last_activity.into_std()),
+                    );
+                    if let Err(error) = batch.push(ip_packet.as_ref()) {
+                        log::debug!("client UDP recordizer dropped a packet: {error}");
+                        continue;
+                    }
+                    // The Recordizer has consumed the packet. Raw Linux TUN can
+                    // read the next ready packet into this loan without a channel round trip.
+                    #[cfg(target_os = "linux")]
+                    let mut reuse = match ip_packet {
+                        ClientUplink::Tun(packet) => Some(packet),
+                        _ => None,
                     };
+                    #[cfg(not(target_os = "linux"))]
                     drop(ip_packet);
                     // The first packet was awaited by select. Drain only packets immediately
                     // available from the TUN backend, bounded to one socket batch. This adds no
@@ -13931,8 +14402,12 @@ pub(crate) async fn run_udp_tunnel(
                     // giving sendmmsg real work instead of one record at a time.
                     let mut drained_packets = 1usize;
                     let mut tun_disconnected = false;
+                    let mut more_server_data = false;
                     while drained_packets < crate::transport_core::udp_batch::MAX_BATCH {
-                        let next_packet = match tun_pump.try_recv_from_tun() {
+                        let next_packet = match tun_pump.try_recv_from_tun(
+                            #[cfg(target_os = "linux")]
+                            reuse.take(),
+                        ) {
                             Ok(packet) => packet,
                             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
@@ -13973,23 +14448,31 @@ pub(crate) async fn run_udp_tunnel(
                             .fetch_add(next_packet.len() as u64, Ordering::Relaxed);
                         #[cfg(all(any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios"), feature = "experimental-peer-client"))]
                         if direct_paths.try_send(next_packet.as_ref(), true) { continue; }
+                        more_server_data = true;
+                        if let Err(error) = batch.push(next_packet.as_ref()) {
+                            log::debug!("client UDP recordizer dropped a packet: {error}");
+                        }
+                    #[cfg(target_os = "linux")]
+                    {
+                        reuse = Some(next_packet);
+                    }
+                    }
+                    #[cfg(target_os = "linux")]
+                    drop(reuse);
+                    batch.finish();
+                    // The TUN drain has no await. Only the last server-bound send
+                    // can affect heartbeat or cover scheduling on the next poll.
+                    if more_server_data {
                         last_activity = tokio::time::Instant::now();
                         last_tx_inst = last_activity;
-                        heartbeat_deadline = tokio::time::Instant::now()
+                        heartbeat_deadline = last_activity
                             + crate::protocol::randomized_heartbeat_delay(
                                 heartbeat_interval,
                                 Duration::from_millis(hb_config.jitter_ms),
                             );
-                        match mux.push(next_packet.as_ref(), std::time::Instant::now()) {
-                            Ok(ready) => payloads.extend(ready),
-                            Err(error) => {
-                                log::debug!("client UDP recordizer dropped a packet: {error}");
-                            }
-                        }
                     }
-                    if let Some(payload) = mux.finish_ready_batch() { payloads.push(payload); }
                     let send_outcome = send_client_udp_payloads(
-                        &payloads,
+                        &udp_ready_records,
                         &mut client_tx,
                         &eff_obf,
                         mux_payload_budget,
@@ -14008,6 +14491,9 @@ pub(crate) async fn run_udp_tunnel(
                         &runtime_counters.udp.path,
                     )
                     .await;
+                    for record in udp_ready_records.drain(..) {
+                        mux.recycle_record(record, crate::transport_core::udp_batch::MAX_BATCH);
+                    }
                     match send_outcome {
                         ClientUdpPayloadSendOutcome::Sent => {}
                         ClientUdpPayloadSendOutcome::EncodeFailed => break 'udp,
@@ -14021,9 +14507,7 @@ pub(crate) async fn run_udp_tunnel(
                                 let path_controller = path_controller
                                     .as_deref()
                                     .expect("enabled UDP handover retains path controller");
-                                let candidate_in_flight = live_udp_candidate.is_some()
-                                    || candidate_connect_task.is_some()
-                                    || path_controller.prepared_candidate().is_some();
+                                let candidate_in_flight = handover.has_pending_path(path_controller);
                                 if begin_udp_carrier_failure_recovery(
                                     &mut same_network_nat_recovery,
                                     udp_roaming
@@ -14094,7 +14578,7 @@ pub(crate) async fn run_udp_tunnel(
                         send_client_udp_record(&wire_record, &mut data_record_budget,
                             manual_udp_payload_size, &tx_data_frag_key, &mut tx_record_id,
                             &socket, udp_framing, &mut quic_pn, &mut quic_record,
-                            &mut udp_send_scratch, &runtime_counters.udp.path).await
+                            &mut udp_send_scratch.batch, &runtime_counters.udp.path).await
                     } else {
                         let send_data = crate::transport_core::udp_client_framing::wrap_next_udp_record(
                             udp_framing, &wire_record, &mut quic_pn, &mut quic_record);
@@ -14106,9 +14590,7 @@ pub(crate) async fn run_udp_tunnel(
                         if !udp_message_too_large(&error) && udp_handover_enabled {
                             let path_controller = path_controller.as_deref()
                                 .expect("enabled UDP handover retains path controller");
-                            let candidate_in_flight = live_udp_candidate.is_some()
-                                || candidate_connect_task.is_some()
-                                || path_controller.prepared_candidate().is_some();
+                            let candidate_in_flight = handover.has_pending_path(path_controller);
                             if begin_udp_carrier_failure_recovery(&mut same_network_nat_recovery,
                                 udp_roaming.as_ref().expect("enabled UDP handover retains roaming state"),
                                 path_controller, candidate_in_flight, "data send") {
@@ -14159,15 +14641,14 @@ pub(crate) async fn run_udp_tunnel(
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
                 let receive_path = classify_client_udp_receive_path(
                     active_path_epoch,
-                    live_udp_candidate
-                        .as_ref()
+                    handover.live()
                         .map(|candidate| candidate.epoch),
                     draining_path_epoch,
                     recv_buf.path_epoch,
                 );
                 #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
                 if receive_path == ClientUdpReceivePath::Candidate {
-                    let candidate_matches = live_udp_candidate.as_ref().is_some_and(|candidate| {
+                    let candidate_matches = handover.live().is_some_and(|candidate| {
                         candidate.epoch == recv_buf.path_epoch
                             && path_controller
                                 .as_deref()
@@ -14202,7 +14683,7 @@ pub(crate) async fn run_udp_tunnel(
                         if !data_frag_enabled {
                             continue;
                         }
-                        if !early_candidate_data.push(recv_buf) {
+                        if !handover.early_data.push(recv_buf) {
                             log::error!(
                                 "UDP candidate DATA_FRAG reorder window exceeded; reconnecting"
                             );
@@ -14224,7 +14705,7 @@ pub(crate) async fn run_udp_tunnel(
                         Ok(Some(control)) => control,
                         Ok(None) => {
                             recv_buf.authenticated_plaintext = Some(packet.into_plaintext());
-                            if !early_candidate_data.push(recv_buf) {
+                            if !handover.early_data.push(recv_buf) {
                                 log::error!(
                                     "UDP candidate DATA reorder window exceeded; reconnecting"
                                 );
@@ -14252,31 +14733,12 @@ pub(crate) async fn run_udp_tunnel(
                         Ok(action) => action,
                         Err(error) => {
                             log::debug!("UDP candidate state rejected control: {error}");
-                            let candidate_id = live_udp_candidate
-                                .as_ref()
-                                .expect("candidate receive retains live socket")
-                                .prepared()
-                                .candidate_id;
-                            let state_still_matches = udp_roaming
-                                .as_ref()
-                                .and_then(|roaming| roaming.candidate_id())
-                                == Some(candidate_id);
-                            if !state_still_matches {
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("candidate receive retains live socket");
-                                let prepared = candidate.prepared().clone();
-                                candidate.stop().await;
+                            let candidate = handover.live().expect("candidate receive retains live socket");
+                            let roaming = udp_roaming.as_mut().expect("candidate receive retains roaming state");
+                            if roaming.candidate_id() != Some(candidate.prepared().candidate_id) {
+                                let controller = path_controller.as_ref().expect("candidate receive retains path controller");
                                 let reason = format!("UDP candidate state expired: {error}");
-                                if abort_failed_udp_handover(
-                                    path_controller
-                                        .as_deref()
-                                        .expect("candidate receive retains path controller"),
-                                    &prepared,
-                                    &reason,
-                                    last_rx_inst > udp_candidate_started,
-                                )
-                                .await {
+                                if handover.reject_live(roaming, controller, last_rx_inst, &reason, false).await {
                                     break 'udp;
                                 }
                             }
@@ -14285,8 +14747,7 @@ pub(crate) async fn run_udp_tunnel(
                     };
                     match action {
                         crate::transport_core::udp_roaming_client::UdpClientPathAction::Transmit(transmit) => {
-                            let candidate_socket = live_udp_candidate
-                                .as_ref()
+                            let candidate_socket = handover.live()
                                 .expect("candidate action retains live socket")
                                 .socket
                                 .clone();
@@ -14299,31 +14760,15 @@ pub(crate) async fn run_udp_tunnel(
                             .await
                             {
                                 let reason = format!("UDP PATH_RESPONSE send failed: {error}");
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("candidate action retains live socket");
-                                let prepared = candidate.prepared().clone();
-                                udp_roaming
-                                    .as_mut()
-                                    .expect("candidate action retains roaming state")
-                                    .abort_candidate(prepared.candidate_id);
-                                candidate.stop().await;
-                                if abort_failed_udp_handover(
-                                    path_controller
-                                        .as_deref()
-                                        .expect("enabled UDP handover retains path controller"),
-                                    &prepared,
-                                    &reason,
-                                    last_rx_inst > udp_candidate_started,
-                                )
-                                .await {
+                                let controller = path_controller.as_ref().expect("candidate response retains path controller");
+                                let roaming = udp_roaming.as_mut().expect("candidate response retains roaming state");
+                                if handover.reject_live(roaming, controller, last_rx_inst, &reason, false).await {
                                     break 'udp;
                                 }
                             }
                         }
                         crate::transport_core::udp_roaming_client::UdpClientPathAction::CommitReady(commit) => {
-                            let candidate = live_udp_candidate
-                                .as_mut()
+                            let candidate = handover.live_mut()
                                 .expect("commit action retains live socket");
                             let prepared = candidate.prepared().clone();
                             if commit.candidate_id() != candidate.prepared().candidate_id
@@ -14337,14 +14782,8 @@ pub(crate) async fn run_udp_tunnel(
                                 .expect("candidate commit retains path controller")
                                 .candidate_is_current(&prepared)
                             {
-                                let candidate = live_udp_candidate
-                                    .take()
-                                    .expect("superseded commit candidate was present");
-                                udp_roaming
-                                    .as_mut()
-                                    .expect("superseded commit retains roaming state")
-                                    .abort_candidate(prepared.candidate_id);
-                                candidate.stop().await;
+                                let roaming = udp_roaming.as_mut().expect("superseded commit retains roaming state");
+                                handover.discard_live(roaming).await;
                                 log::info!(
                                     "UDP candidate {} superseded before platform commit",
                                     prepared.candidate_id
@@ -14424,9 +14863,7 @@ pub(crate) async fn run_udp_tunnel(
                                     *roaming.active_transmit_cid(),
                                     *roaming.active_receive_cid(),
                                 );
-                            let candidate = live_udp_candidate
-                                .take()
-                                .expect("committed candidate retains live socket");
+                            let candidate = handover.take_live();
                             let (prepared, next_socket, next_receive_task, next_udp_buffer) = candidate.into_active();
                             if let Some(mut previous) = draining_udp_path.take() {
                                 previous.receive_task.finish().await;
@@ -14441,11 +14878,23 @@ pub(crate) async fn run_udp_tunnel(
                                 receive_task: old_receive_task,
                                 _udp_buffer: std::mem::replace(&mut udp_buffer, next_udp_buffer),
                             });
+                            use crate::transport_core::path::PathUpdateReason;
+                            let path_changed = matches!(prepared.update.reason,
+                                PathUpdateReason::NetworkChanged | PathUpdateReason::DefaultRouteChanged)
+                                || socket.raw_socket().local_addr().ok().map(|addr| addr.ip())
+                                    != next_socket.raw_socket().local_addr().ok().map(|addr| addr.ip())
+                                || socket.raw_socket().peer_addr().ok().map(|addr| addr.ip())
+                                    != next_socket.raw_socket().peer_addr().ok().map(|addr| addr.ip());
+                            if !path_changed {
+                                // Publish a received advisory before releasing the
+                                // old socket on a same-physical-path handover.
+                                live_mtu_probe.absorb_socket_advisory(&socket);
+                            }
                             socket = next_socket;
                             udp_buffer.relabel(socket.raw_socket(), "client UDP migrated");
                             udp_framing = next_framing;
                             let Some(mut buffered) =
-                                early_candidate_data.take_committed(commit.epoch())
+                                handover.early_data.take_committed(commit.epoch())
                             else {
                                 log::error!(
                                     "UDP candidate reorder buffer epoch mismatch after commit"
@@ -14453,6 +14902,7 @@ pub(crate) async fn run_udp_tunnel(
                                 break 'udp;
                             };
                             committed_early_data.append(&mut buffered);
+                            udp_pressure = Default::default();
                             udp_budget_revision = udp_budget_revision.wrapping_add(1);
                             next_mtu_growth = tokio::time::Instant::now();
                             uplink_udp_payload_budget = next_payload_budget;
@@ -14460,10 +14910,8 @@ pub(crate) async fn run_udp_tunnel(
                                 if manual_udp_payload_size.is_some() { "manual" } else { "fallback" }, Some("path_changed"));
                             data_record_budget = next_record_budget;
                             max_empty_record_padding = next_padding_budget;
-                            udp_payload_budget_report_value = live_mtu_reprobe_enabled
-                                .then_some(next_payload_budget as u16);
                             keep_df_after_live_probe = manual_udp_payload_size.is_some();
-                            live_mtu_probe.reset_path();
+                            live_mtu_probe.reset_after_handover(path_changed);
                             if manual_udp_payload_size.is_some() && !begin_mtu_probe(&socket) {
                                 result = Err(anyhow::anyhow!("cannot enforce DF for manual UDP payload after path change"));
                                 break 'udp;
@@ -14484,26 +14932,14 @@ pub(crate) async fn run_udp_tunnel(
                             candidate_id,
                             code,
                         } => {
-                            let candidate = live_udp_candidate.take();
-                            let Some(candidate) = candidate else { continue; };
-                            if candidate.prepared().candidate_id != candidate_id {
-                                continue;
+                            if handover.live().is_some_and(|candidate| candidate.prepared().candidate_id == candidate_id) {
+                                let controller = path_controller.as_ref().expect("peer abort retains path controller");
+                                let roaming = udp_roaming.as_mut().expect("peer abort retains roaming state");
+                                let reason = format!("server rejected UDP candidate with code {code}");
+                                if handover.reject_live(roaming, controller, last_rx_inst, &reason, false).await {
+                                    break 'udp;
+                                }
                             }
-                            let prepared = candidate.prepared().clone();
-                            candidate.stop().await;
-                            let reason = format!("server rejected UDP candidate with code {code}");
-                            if abort_failed_udp_handover(
-                                path_controller
-                                    .as_deref()
-                                    .expect("enabled UDP handover retains path controller"),
-                                &prepared,
-                                &reason,
-                                last_rx_inst > udp_candidate_started,
-                            )
-                            .await {
-                                break 'udp;
-                            }
-                            log::warn!("UDP candidate {} rejected by server", candidate_id);
                         }
                     }
                     continue;
@@ -14554,18 +14990,15 @@ pub(crate) async fn run_udp_tunnel(
                 if let Some((probe_token, probe_size)) =
                     crate::protocol::udp_frag::parse_mtu_probe_v2_ack(payload)
                 {
+                    let udp_payload = usize::from(probe_size) + socket.seal_overhead() + udp_framing.wrapper_len();
                     let matches_live_challenge = !receive_is_draining && live_mtu_probe.matches(
-                        probe_token, probe_size, active_path_epoch, udp_budget_revision,
+                        probe_token, udp_payload, active_path_epoch, udp_budget_revision,
                     );
                     if matches_live_challenge {
-                        if let Some(candidate) =
-                            live_mtu_probe.acknowledge(probe_token, probe_size)
+                        if let Some(new_payload_budget) = live_mtu_probe.search.acknowledge(
+                            probe_token, udp_payload, tokio::time::Instant::now(),
+                        )
                         {
-                            let new_payload_budget = udp_payload_budget_for_probe(
-                                candidate,
-                                socket.seal_overhead(),
-                                udp_framing.wrapper_len(),
-                            );
                             let ip_udp_overhead = if socket.peer_is_ipv6() { 48 } else { 28 };
                             let path_mtu_ceiling = live_mtu_probe.observe_socket_mtu(&socket);
                             if path_mtu_ceiling
@@ -14610,7 +15043,7 @@ pub(crate) async fn run_udp_tunnel(
                                             let runtime = crate::protocol::recordizer::RuntimeConfig::for_udp_sender(
                                                 config,
                                                 new_mux_budget,
-                                                tun_mtu as usize,
+                                                input_mtu as usize,
                                                 data_frag_enabled,
                                             )
                                             .expect("validated UDP recordizer configuration");
@@ -14628,26 +15061,29 @@ pub(crate) async fn run_udp_tunnel(
                                     let decreased = new_payload_budget < uplink_udp_payload_budget;
                                     let changed = new_payload_budget != uplink_udp_payload_budget;
                                     if changed {
+                                        udp_pressure = Default::default();
                                         udp_budget_revision = udp_budget_revision.wrapping_add(1);
                                     }
                                     if decreased {
-                                        next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::GROW_INTERVAL;
+                                        live_mtu_probe.pmtu_policy.note_reduction(uplink_udp_payload_budget);
+                                        next_mtu_growth = tokio::time::Instant::now() + crate::protocol::pmtu::RECOVERY_DELAY;
+                                        live_mtu_due.reset_at(next_mtu_growth);
+                                    } else if changed {
+                                        next_mtu_growth = tokio::time::Instant::now()
+                                            + live_mtu_probe.pmtu_policy.growth_interval(new_payload_budget, socket.peer_is_ipv6());
                                     }
                                     uplink_udp_payload_budget = new_payload_budget;
                                     runtime_counters.udp.path.set(tun_mtu as u32, new_payload_budget, data_frag_enabled, "probe", decreased.then_some("current_size_unconfirmed"));
                                     data_record_budget = record_budget;
                                     max_empty_record_padding = padding_budget;
-                                    let report = u16::try_from(new_payload_budget).ok();
-                                    if udp_payload_budget_report_value != report {
-                                        control_report_resends = UDP_CONTROL_REPORT_RESENDS;
-                                    }
-                                    udp_payload_budget_report_value = report;
                                     keep_df_after_live_probe = true;
                                     finish_mtu_probe(&socket, true);
                                     if changed {
                                         log::info!(
-                                            "UDP live PMTU changed uplink payload budget to {} bytes (probe rung {}, revision {})",
-                                            new_payload_budget, candidate, udp_budget_revision,
+                                            "UDP live PMTU changed uplink payload budget to {} bytes (revision {}, path epoch {}, kernel MTU ceiling {:?}, observed MTU {:?})",
+                                            new_payload_budget, udp_budget_revision, active_path_epoch,
+                                            live_mtu_probe.pmtu_policy.cap_mtu(None),
+                                            crate::protocol::pmtu::socket_path_mtu(socket.raw_socket(), socket.peer_is_ipv6()),
                                         );
                                     }
                                 }
@@ -14760,6 +15196,21 @@ pub(crate) async fn run_udp_tunnel(
                         // carrier datagrams suppress reconnect indefinitely.
                         last_activity = tokio::time::Instant::now();
                         last_rx_inst = last_activity;
+                        let mut single_mux_packet = false;
+                        if udp_mux_inplace {
+                            if let Some(reassembler) = udp_rx_recordizer.as_mut() {
+                                match reassembler.decode_single_whole_in_place(record.as_vec_mut()) {
+                                    Ok(single) => single_mux_packet = single,
+                                    Err(error) => {
+                                        log::debug!("UDP recordizer decode error: {error}");
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        if single_mux_packet {
+                            runtime_counters.udp.mux_inplace_records.fetch_add(1, Ordering::Relaxed);
+                        }
                         #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
                         let eligible_peer = if receive_is_draining { &None } else { &peer_consent };
                         #[cfg(all(feature = "experimental-peer-client", any(target_os = "linux", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))]
@@ -14789,7 +15240,10 @@ pub(crate) async fn run_udp_tunnel(
                             }
                             continue;
                         }
-                        if let Some(reassembler) = udp_rx_recordizer.as_mut() {
+                        if let Some(reassembler) = udp_rx_recordizer
+                            .as_mut()
+                            .filter(|_| !single_mux_packet)
+                        {
                             if record.is_empty() {
                                 continue;
                             }
@@ -14958,7 +15412,7 @@ pub(crate) async fn run_udp_tunnel(
                         if let Err(error) = send_client_udp_record(&cover_record,
                             &mut data_record_budget, manual_udp_payload_size, &tx_data_frag_key,
                             &mut tx_record_id, &socket, udp_framing, &mut quic_pn,
-                            &mut quic_record, &mut udp_send_scratch, &runtime_counters.udp.path).await {
+                            &mut quic_record, &mut udp_send_scratch.batch, &runtime_counters.udp.path).await {
                             log::debug!("UDP cover/heartbeat send failed: {error}");
                         }
                     } else {
@@ -15000,7 +15454,7 @@ pub(crate) async fn run_udp_tunnel(
                                 if let Err(error) = send_client_udp_record(&cover_record,
                                     &mut data_record_budget, manual_udp_payload_size, &tx_data_frag_key,
                                     &mut tx_record_id, &socket, udp_framing, &mut quic_pn,
-                                    &mut quic_record, &mut udp_send_scratch, &runtime_counters.udp.path).await {
+                                    &mut quic_record, &mut udp_send_scratch.batch, &runtime_counters.udp.path).await {
                                     log::debug!("UDP cover/heartbeat send failed: {error}");
                                 }
                             } else {
@@ -15021,23 +15475,11 @@ pub(crate) async fn run_udp_tunnel(
                 // idempotent, and CLIENT_INFO is self-reported diagnostics rather than policy.
                 if control_report_resends > 0 {
                     control_report_resends -= 1;
-                    if let Some(budget) = udp_payload_budget_report_value {
-                        let frame = crate::protocol::ctrl::udp_payload_budget_report(budget);
+                    for (label, frame) in udp_path_reports(
+                        downlink_ceiling(&socket, udp_framing), mtu_report_value, client_info_frame.as_deref(),
+                    ) {
                         if let Err(error) = send_udp_control!(&frame) {
-                            log::debug!(
-                                "could not recordize UDP payload budget report retry: {error}"
-                            );
-                        }
-                    }
-                    if let Some(mtu) = mtu_report_value {
-                        let frame = crate::protocol::ctrl::mtu_report(mtu);
-                        if let Err(error) = send_udp_control!(&frame) {
-                            log::debug!("could not recordize UDP MTU report retry: {error}");
-                        }
-                    }
-                    if let Some(frame) = client_info_frame.as_ref() {
-                        if let Err(error) = send_udp_control!(frame) {
-                            log::debug!("could not recordize client version retry: {error}");
+                            log::debug!("could not recordize {label} retry: {error}");
                         }
                     }
                 }
@@ -15081,9 +15523,7 @@ pub(crate) async fn run_udp_tunnel(
                             let path_controller = path_controller
                                 .as_deref()
                                 .expect("enabled UDP handover retains path controller");
-                            let candidate_in_flight = live_udp_candidate.is_some()
-                                || candidate_connect_task.is_some()
-                                || path_controller.prepared_candidate().is_some();
+                            let candidate_in_flight = handover.has_pending_path(path_controller);
                             let decision = same_network_nat_recovery.on_receive_timeout(
                                 active_epoch,
                                 candidate_in_flight,
@@ -15147,42 +15587,15 @@ pub(crate) async fn run_udp_tunnel(
         feature = "experimental-peer-client"
     ))]
     direct_paths.shutdown().await;
-    #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    let connect_was_in_flight = candidate_connect_task.is_some();
     // Join candidate connect and path-monitor workers before inspecting/rolling back the
     // platform candidate. No background task may publish a later path or keep receiving.
     connection_tasks.finish().await;
     udp_receive_task.finish().await;
     result = finish_pending_management(core, &management_rx, result);
     #[cfg(all(feature = "experimental-roaming", any(unix, windows)))]
-    if let Some(candidate) = live_udp_candidate.take() {
-        let prepared = candidate.prepared().clone();
-        if let Some(roaming) = udp_roaming.as_mut() {
-            roaming.abort_candidate(prepared.candidate_id);
-        }
-        candidate.stop().await;
-        abort_udp_platform_candidate(
-            path_controller
-                .as_deref()
-                .expect("live UDP candidate retains path controller"),
-            &prepared,
-            "UDP tunnel actor stopped before candidate commit",
-        )
+    handover
+        .shutdown(path_controller.as_deref(), udp_roaming.as_mut())
         .await;
-    } else if connect_was_in_flight {
-        // Cancellation may land after BIND_SOCKET but before the connect task reports its
-        // result. Query the generation-scoped controller and roll back that exact candidate.
-        if let Some(controller) = path_controller.as_deref() {
-            if let Some(prepared) = controller.prepared_candidate() {
-                abort_udp_platform_candidate(
-                    controller,
-                    &prepared,
-                    "UDP tunnel actor stopped during candidate connect",
-                )
-                .await;
-            }
-        }
-    }
 
     let pump_shutdown = async move {
         drop(tun_write_tx);
@@ -16512,6 +16925,50 @@ mod udp_task_shutdown_tests {
         assert!(packets.iter().all(|packet| packet.path_epoch == epoch));
     }
 
+    #[test]
+    fn udp_receive_retries_are_bounded_and_only_for_transient_errors() {
+        use std::io::ErrorKind;
+        assert_eq!(
+            udp_receive_retry_delay(ErrorKind::ConnectionRefused, 0),
+            Some(Duration::from_millis(10))
+        );
+        assert_eq!(
+            udp_receive_retry_delay(ErrorKind::ConnectionReset, 1),
+            Some(Duration::from_millis(20))
+        );
+        assert_eq!(
+            udp_receive_retry_delay(ErrorKind::ConnectionRefused, 2),
+            None
+        );
+        assert_eq!(udp_receive_retry_delay(ErrorKind::InvalidInput, 0), None);
+    }
+
+    #[tokio::test]
+    async fn stopped_receive_is_visible_while_another_path_keeps_the_queue_open() {
+        let mut tasks = crate::transport_core::tasks::TaskGroup::default();
+        let (socket, peer) = socket_pair().await;
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut active = spawn_client_udp_receive_pump(
+            socket,
+            0,
+            tx.clone(),
+            &tasks.spawner(),
+            test_receive_queue(),
+        );
+        peer.send(b"live").await.unwrap();
+        receive_epoch(&mut rx, 0).await;
+        assert!(!active.is_finished());
+        tasks.finish().await;
+        assert!(active.is_finished());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        active.finish().await;
+        drop(tx);
+        assert!(rx.recv().await.is_none());
+    }
+
     #[tokio::test]
     async fn active_receive_shutdown_releases_socket_with_full_output_queue() {
         let mut tasks = crate::transport_core::tasks::TaskGroup::default();
@@ -16571,7 +17028,7 @@ mod udp_task_shutdown_tests {
             &tasks.spawner(),
             test_receive_queue(),
         );
-        let candidate = UdpClientLiveCandidate::new(
+        let candidate = udp_handover::LiveCandidate::for_test(
             prepared(7),
             1,
             candidate_socket.clone(),
@@ -16584,6 +17041,7 @@ mod udp_task_shutdown_tests {
             .await
             .unwrap();
         assert_eq!(Arc::strong_count(&candidate_socket), 1);
+        assert!(!active.is_finished());
         active_peer.send(b"active survives").await.unwrap();
         receive_epoch(&mut rx, 0).await;
         tasks.finish().await;
@@ -16612,7 +17070,7 @@ mod udp_task_shutdown_tests {
             &tasks.spawner(),
             test_receive_queue(),
         );
-        let candidate = UdpClientLiveCandidate::new(
+        let candidate = udp_handover::LiveCandidate::for_test(
             prepared(8),
             1,
             new_socket.clone(),
@@ -16644,6 +17102,7 @@ mod udp_task_shutdown_tests {
         assert_eq!(counters.socket_diagnostics().len(), 1);
         drop(next_buffer);
         assert!(counters.socket_diagnostics().is_empty());
+        assert!(!active.is_finished());
         new_peer.send(b"after drain").await.unwrap();
         receive_epoch(&mut rx, 1).await;
         tasks.finish().await;

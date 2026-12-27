@@ -2201,7 +2201,7 @@ Pin source/binaries, CPU/governor/affinity/VM contention, MTU/modes and backgrou
 
 Compare keys/defaults/errors with runtime, execute complete examples, verify RU/EN, stable/dev and ABI/benchmark dates. Inspect legacy JSON config, unused dependencies/helpers/routes/flags and disconnected tests. Prove dead code across OS/features/FFI/reflection/generators; regressions must fail on the original defect.
 
-**Existing harness/fixtures:** `scripts/check_docs.py`, `scripts/check_panel.py`, `scripts/test_site_docs.js`, `scripts/sync_version.py`.
+**Existing harness/fixtures:** `scripts/check_docs.py`, `scripts/check_panel.py`, `scripts/sync_version.py`. The website harness used in the original audit was removed by the maintainer's decision in 0.8.8; historical results below are preserved.
 
 - [x] Review and dead code.
 - [x] Positive, boundary and negative scenarios.
@@ -2240,7 +2240,7 @@ python native-libs/provenance.py --check
 python scripts/release_certification.py --quiet
 ```
 
-`site/` is intentionally absent from Git. With the private website available, separately run `node scripts/test_site_docs.js --site-root PATH` and retain hashes of all five checked inputs plus its log. If inputs are unavailable, the website check remains OPEN; other baseline checks run independently.
+`site/` is intentionally absent from Git. Validate the private website in its separate maintenance workflow and retain checked input hashes and logs. The removed website harness from the original audit is no longer a command in the current checkout. If the site is unavailable or untested, its check remains OPEN, not PASS; other baseline checks run independently.
 
 Run the complete server suite **on Linux**. The same command on Windows has different
 cfg coverage. Record the exact target and features:

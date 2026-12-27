@@ -60,4 +60,13 @@ class PingPolicyTest {
     @Test fun ambiguousVpnOwnershipIsRejectedRatherThanAdopted() {
         assertNull(PingPolicy.tunnelNetwork(listOf(Network(true,true),Network(true,true)),{it.vpn},{it.ownsAddress}))
     }
+
+    @Test fun wakeProbeNeverSwitchesToAnotherVpnWithTheSameAddress() {
+        val previous = Network(true, true)
+        val replacement = Network(true, true)
+        assertSame(previous, PingPolicy.tunnelNetwork(listOf(previous, replacement),
+            { it.vpn }, { it.ownsAddress }, { it === previous }))
+        assertNull(PingPolicy.tunnelNetwork(listOf(replacement),
+            { it.vpn }, { it.ownsAddress }, { it === previous }))
+    }
 }

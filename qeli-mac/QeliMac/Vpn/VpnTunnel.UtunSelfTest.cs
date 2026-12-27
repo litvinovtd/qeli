@@ -13,6 +13,8 @@ public sealed partial class VpnTunnel
     {
         static bool Fails(Action action) {try {action();return false;}catch(InvalidDataException){return true;}catch(IOException){return true;}catch(InvalidOperationException){return true;}}
         check("utun selection: missing/empty/auto default to kernel allocation",new[]{null,""," ","auto","AUTO"}.All(s=>UtunSelection.Parse(s)==null));
+        check("utun selection: saving auto preserves absent portable adapter name",
+            UtunSelection.ForSave("auto", null) == null && UtunSelection.ForSave("42", null) == "utun42");
         check("utun selection: zero and upper client boundary are selectable",UtunSelection.Parse("utun0")==0 && UtunSelection.Parse("utun65534")==65534);
         check("utun selection: editor accepts a number or canonical name",UtunSelection.FromEditor("42")=="utun42"
             && UtunSelection.FromEditor("utun42")=="utun42" && UtunSelection.FromEditor(" ")=="auto");

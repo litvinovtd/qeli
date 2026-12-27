@@ -3,8 +3,8 @@
 Practical [C → A → B server chain](../scenarios/CHAINED-SERVERS.md): client_subnet on B,
 separate A roles, policy routing and permanent iptables bypass protection.
 
-> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
-> package version covered by this guide **0.8.7**.
+> **Documentation status:** current development tree **0.8.8**; planned full-IPv6 release **0.8.8**;
+> package version covered by this guide **0.8.8**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -278,6 +278,21 @@ test), unlike the rest of this block.
   configuration whose fixed requests exceed that budget, or whose queue count leaves less than
   256 KiB per automatic socket, is rejected. Thus `4 → 8 → 16 MiB` remains the ceiling for a
   normal host, not a promise to allocate it independently 256 times.
+
+  Linux clients account automatic receive queues against a process-wide budget,
+  including raw kernel send/receive values. When a trusted tmpfs directory is
+  available, leases additionally coordinate memory across processes under one UID;
+  an unavailable lease retains the local budget instead of allowing unbounded growth.
+  Observed socket overflow permits another bounded growth attempt when memory
+  becomes available; pressure does not shrink live queues. Denied FORCE or unknown
+  available memory cannot invent a buffer grant. This changes neither global sysctls,
+  server policy, an explicit size nor `recv_buffer_size = 0`.
+
+  The process environment variable `QELI_UDP_RX_INPLACE=0` disables the fast receive
+  path that reuses the buffer for one whole MUX packet. The path is on otherwise;
+  fragments and multiple frames always use the general validating decoder. This
+  is a diagnostic switch, not an INI key. `udp_mux_inplace_records` counts records
+  handled this way; it measures neither throughput nor all received packets.
 - `send_buffer_size = <bytes>` (default `0` — leave the kernel alone) — `SO_SNDBUF` on the UDP
   socket. The default differs on purpose: an undersized send buffer does **not** lose data
   (`sendto` just applies backpressure), so raising it rarely helps — while pinning an explicit
@@ -535,7 +550,8 @@ obf.recordizer.batch.max_queue_bytes = 262144
 obf.recordizer.record.max_payload_bytes = 0
 obf.recordizer.record.small_min_ratio = 0.25
 obf.recordizer.record.small_max_ratio = 0.875
-obf.recordizer.record.full_probability = 0.72
+# Uncomment the next line to set a fixed probability:
+# obf.recordizer.record.full_probability = 0.72
 obf.recordizer.fragment.enabled = true
 obf.recordizer.fragment.reassembly_timeout_ms = 3000
 obf.recordizer.fragment.max_inflight_packets = 64
@@ -695,6 +711,15 @@ tun.queues = 0
 The server sets the MTU of its TUN via `tun.mtu` (per-profile, default 1400) **and
 pushes this value to the client** at auth.
 
+Starting with 0.8.8, the shipped `server-multiprofile.conf` and Quick Start
+explicitly set `tun.mtu = 1380` for new UDP profiles (`udp-fake-tls`, `udp-quic`,
+`udp-obfs`); TCP stays at 1400. This leaves extra room for outer encapsulation
+and reduces the likelihood of record fragmentation on 1500-byte paths. A
+smaller PMTU may still require DATA_FRAG. The core default when the key is
+omitted remains 1400; existing profiles and their manual MTU stay unchanged,
+including when relaunched through Quick Start. Client defaults `mtu = 0` and
+`udp_payload_size = 0` remain automatic.
+
 > **The accepted range is `576..=16602`, and it is hard.** 576 is the IPv4
 > minimum reassembly buffer (RFC 791). The ceiling is **derived from the PacketCodec record
 > format**, not chosen: each complete inner IP packet must first fit one encrypted record
@@ -715,7 +740,7 @@ pushes this value to the client** at auth.
 Priority on the client:
 
 1. **an explicit client MTU** (`mtu` in the `[qeli]` INI or the `qeli://` link, `> 0`) — wins;
-2. otherwise (auto, `mtu = 0`) — the authenticated **server-pushed inner MTU**;
+2. otherwise (auto, `mtu = 0`) — the authenticated **server-pushed inner MTU** as the ceiling;
 3. otherwise (an old server pushing nothing) — a fallback inner MTU of **1400**.
 
 **`mtu = 0` on the client = "auto" (this is the default).** On a negotiated modern UDP
@@ -732,8 +757,13 @@ session, the inner MTU and the outer datagram size are deliberately independent:
   the largest complete **outer UDP payload** that
   traverses client → server without IP fragmentation. Probing also runs with an explicit
   `mtu > 0`: this selects the inner TUN MTU rather than disabling outer-path discovery.
-  With `UDP_DATA_FRAG_V1`, the inner TUN keeps the explicit/pushed MTU and an encrypted record that exceeds this outer budget is split
-  into separately authenticated DATA_FRAG envelopes and exactly reassembled by the peer.
+  With negotiated `PACKET_MUX_V1` and automatic MTU, the initial TUN MTU is capped at
+  the largest whole inner packet that fits the certified UDP budget after encryption,
+  transport and recordizer headers, respecting the IPv4/IPv6 interface floors. The client
+  reports the selected MTU to the server for per-session downlink enforcement. An explicit
+  MTU and a modern non-mux session keep their existing inner MTU. After the interface is
+  created, live path changes adjust the directional carrier budgets without changing its
+  MTU; DATA_FRAG and recordizer fragmentation continue to support small or asymmetric paths.
 - A legacy peer cannot reassemble DATA_FRAG. With automatic MTU a successful probe
   lowers an IPv4 inner MTU to the certified record size. An explicit inner MTU is preserved;
   outer IP fragmentation remains enabled for legacy compatibility. IPv6/dual-stack keeps IPv6's mandatory
@@ -773,8 +803,19 @@ Probe behavior and limits to keep in mind:
   including when the inner MTU is explicit. If startup cannot confirm a size,
   the first live check can retry. A committed WAN change restarts discovery
   from the safe size on the new path. A later growth search refreshes its
-  kernel ceiling. An EMSGSIZE fallback alone does not establish a permanent
-  ceiling for the socket. The state machine
+  kernel ceiling. A smaller kernel MTU observed after EMSGSIZE remains a ceiling
+  until the physical path changes, including after the route cache expires.
+  This includes errors during startup/live probes and asynchronous errors consumed
+  by the receive pump. A plain kernel hint without a size error remains refreshable.
+  `UDP PMTU` events distinguish direction, attempted/current payload bytes, observed
+  kernel MTU, retained kernel-MTU ceiling, path epoch and budget revision. A search
+  candidate is not an accepted data budget. Search starts are logged at debug level.
+  Without a reliable hint, the conservative budget remains temporary. Both client
+  and server retry discovery two seconds after a reduction, then every 30 seconds
+  until the old budget or the retained ceiling is reached. Growth requires exact
+  probe responses. A shared server UDP listener normally exposes no per-peer MTU,
+  so its fallback is recovered through independent reverse-direction probes.
+  The state machine
   uses the existing socket receive loop (there is no competing reader), tries only rungs above
   the currently certified uplink budget and requires three independently random exact
   challenge/ACK confirmations before widening it. A success atomically updates the record,
@@ -890,9 +931,9 @@ be changed on the server **without re-issuing links** (see "What is NOT pushed" 
 | `max_streams` | `obf.multipath.max_streams` (when `obf.multipath.enabled`) | how many parallel connections to open |
 | `multipath_adaptive` | `obf.multipath.adaptive` | auto-ramp the stream count |
 
-An empty `dns` = the client keeps its own resolvers. The default `dns.listen` (`10.9.0.1`) is
-pushed **only** when the in-tunnel proxy actually runs — otherwise it resolves nowhere and would
-black-hole the client's DNS.
+An empty `dns` = the client keeps its own resolvers. When `dns.listen` is omitted,
+the proxy uses the current profile's IPv4 `tun.address`. The proxy address is pushed
+to the client **only** while the in-tunnel DNS proxy is running.
 
 > **Clients never invent public DNS resolvers.** With `dns = tunnel`, the shared plan
 > selects the profile's `dns_servers`, then the server push. Without a resolver, a split
@@ -1097,10 +1138,9 @@ net.ipv4.tcp_rmem=4096 131072 16777216
 net.ipv4.tcp_wmem=4096 65536 16777216
 net.ipv4.tcp_moderate_rcvbuf=1
 net.ipv4.tcp_mtu_probing=1
-# UDP has no OS receive autotuning. In automatic mode qeli requests 4 MiB
-# and may grow to 16 MiB, so rmem_max must
-# allow the whole auto range; these defaults also protect older builds and other UDP
-# sockets. qeli exposes the effective size and overflow counters in logs/stats.
+# In auto mode the server requests 2 MiB for receive, the client 4 MiB.
+# Growth to 16 MiB requires both a sufficient rmem_max and a memory budget.
+# The system defaults below are distinct from Qeli's explicit requests.
 net.core.rmem_default=4194304
 net.core.wmem_default=4194304
 net.core.netdev_max_backlog=4000
@@ -1116,8 +1156,8 @@ ss -ulnm | grep -A1 ':8449' | grep -o 'rb[0-9]*'                      # Linux us
 A UDP buffer can overflow during scheduling stalls or consumer overload. Datagram
 loss can trigger inner TCP retransmissions; larger buffers cannot fix sustained
 overload. Check `netstat -su`, the `d<N>` field in `ss -ulnm` and Qeli metrics.
-Linux usually reports twice the requested `SO_RCVBUF` in `rb`: a 4 MiB request
-typically gives `rb8388608`, and 16 MiB gives `rb33554432`, unless the kernel clamps
+Linux usually reports twice the requested `SO_RCVBUF` in `rb`: 2 MiB typically
+gives `rb4194304`, 4 MiB gives `rb8388608`, and 16 MiB gives `rb33554432`, unless the kernel clamps
 the request. Compare with Qeli logs rather than `rmem_default`. Current Qeli
 requests its UDP buffer explicitly; `rmem_default=4 MiB` is not a prerequisite
 for its autotuning. `rmem_max`, its RAM budget and manual keys matter instead.
@@ -1914,9 +1954,45 @@ The file is flat-INI, written atomically by `add-client` and the web panel. Full
 | `data_limit_gb` | `0` | lifetime download cap in decimal GB. The server counts the inner bytes it queues for the client and checks fresh totals at login and during periodic enforcement. See [Usage & quotas](PANEL.md#usage--quotas) |
 | `usage_id` | — | stable accounting ID, generated for new accounts by the panel and `add-client`. Keep it for edits and password rotations. Give a new manually created account a distinct 32-digit hexadecimal ID. Existing entries with no ID continue using their username-keyed totals. |
 | `expire_at` | — | account expiry as a Unix timestamp (seconds); absent = never expires. Past it the user is rejected at auth and disconnected by the sweep |
+| `access_schedule` | — | Optional JSON policy for weekly login windows and a temporary block; omitting it leaves access hours unrestricted. Enforced by the server for TCP and UDP; `disconnect_active = true` inside the JSON additionally enables disconnection of active sessions when denied. See the example and limits below. |
 | `metadata.<key>` | — | free-form string annotations (repeatable, one per `<key>`); stored as-is, not interpreted by the server |
 | `peer_direct_disabled` | `false` | Keeps an account on server forwarding while preserving its VPN access. A user reload withdraws any live direct grants. |
 | `created_at` | — | creation time as Unix seconds UTC; panel/API and `add-client` record it once at creation. Read-only in Users API edits. Missing on legacy/manual entries means unknown, not file modification time. Backups/restores and inline INI retain it. The new key requires a version that supports it |
+
+Set `access_schedule` as one JSON value in the user section, not as separate INI
+keys. In the panel use **Users → edit → Restrictions**. For example, permit new
+connections Monday–Friday from 09:00 to 18:00 at a fixed UTC+03:00 offset:
+
+```ini
+access_schedule = {"mode":"allow","utc_offset_minutes":180,"windows":[{"days":[1,2,3,4,5],"start_minute":540,"end_minute":1080}],"disconnect_active":false}
+```
+
+`mode = allow` permits login only inside the windows; `deny` rejects it inside
+them. Days run from Monday `1` to Sunday `7`; starts are inclusive and ends are
+exclusive. An end earlier than the start crosses midnight, with the weekday
+identifying the start. `utc_offset_minutes` ranges from −720 to +840 in 15-minute
+steps; it is independent of the statistics-report time zone and does not switch
+automatically for daylight saving time. At most 32 windows are allowed;
+`start_minute` is 0–1439, `end_minute` is 0–1440, and the two must differ.
+
+Date restrictions apply **before** weekly windows. Use UTC Unix seconds
+(`1…253402300799`); `utc_offset_minutes` does not shift these timestamps.
+Login may start at `blocked_until` (inclusive) and must precede `allowed_until`
+(exclusive). Either bound may be omitted; if both are present the start must
+precede the end. A one-time pause denies login from `pause_from` inclusive to
+`pause_until` exclusive. Supply both pause bounds in increasing order or neither.
+For dates alone, use `mode = deny`, `windows = []` and at least one date restriction.
+For example, allow access from 1 January until 1 February 2030, except on
+15 January (all boundaries at 00:00 UTC):
+
+```ini
+access_schedule = {"mode":"deny","utc_offset_minutes":0,"windows":[],"blocked_until":1893456000,"allowed_until":1896134400,"pause_from":1894665600,"pause_until":1894752000}
+```
+
+`disconnect_active` defaults to `false`: existing sessions are not ended by the
+schedule. With `true`, periodic server enforcement terminates denied sessions.
+The server supplies the time, not the client; an invalid policy cannot open access.
+Removing `access_schedule` removes only the time rules, not other account limits.
 
 Traffic counters are collected and persisted every ten seconds. Completed TCP/UDP
 sessions remain accounted for even when they start and end between sweeps; shutdown
@@ -3734,12 +3810,21 @@ boundaries, and can split one IP packet across several inner records.
 | `obf.recordizer.batch.max_queue_bytes` | `262144` | hard per-direction queue-memory limit (`64..=4194304`) |
 | `obf.recordizer.record.max_payload_bytes` | `0` | `0` selects the safe carrier/path payload automatically; otherwise `64..=tun MTU ceiling` |
 | `obf.recordizer.record.small_min_ratio` / `small_max_ratio` | `0.25` / `0.875` | randomized partial target range relative to the safe maximum (`0 < min ≤ max ≤ 1`) |
-| `obf.recordizer.record.full_probability` | `0.72` | probability of choosing the full safe target instead of a random partial target (`0..=1`) |
+| `obf.recordizer.record.full_probability` | omitted, base `0.72` | Probability of choosing the full safe target (`0..=1`). With UDP PACKET_MUX, `opportunistic` batching and fragmentation enabled, omitting the key allows adaptation under load. Any explicit value, even `0.72`, fixes the probability. Remove the key or enable adaptive probability in the panel to restore automatic sizing. |
 | `obf.recordizer.fragment.enabled` | `true` | allow one IP packet to cross inner record boundaries |
 | `obf.recordizer.fragment.reassembly_timeout_ms` | `3000` | incomplete-reassembly timeout |
 | `obf.recordizer.fragment.max_inflight_packets` | `64` | maximum packets being reassembled per direction |
 | `obf.recordizer.fragment.max_reassembly_bytes` | `4194304` | total hard reassembly-memory limit per direction |
 | `obf.recordizer.fragment.max_fragments_per_packet` | `64` | maximum fragments for one IP packet |
+
+On UDP, capacity pressure evicts the oldest incomplete packet while preserving the configured
+packet, byte and fragment limits. A bounded recent-discard history ignores late fragments.
+Malformed envelopes still apply no completed-packet callbacks. Ordered TCP reassembly retains
+its original strict resource-error policy. The default 64 slots and 3000 ms timeout are unchanged.
+Linux client status and common carrier diagnostics expose `udp_recordizer_reassembly`, and
+server `queue-stats` exposes per-profile `recordizer_reassembly`. Expirations, evictions and
+resource rejections count incomplete packets; ignored fragments and rejected envelopes have
+their own units and are separate from socket and TUN drop counters.
 
 Only the server owns these values and pushes them inside authenticated `AUTH OK`; no client-side
 recordizer keys are required. Since 0.8.4, omitted keys mean `prefer` +
@@ -3881,7 +3966,7 @@ unreadable chain fails profile startup.
 | Key | Default | Purpose |
 |---|---|---|
 | `dns.enabled` | `false` | enable the in-tunnel DNS proxy (requires the firewall CLI except for IPv6 listeners in `manual`) |
-| `dns.listen` | `10.9.0.1` | listen address (usually the tun IP) |
+| `dns.listen` | `tun.address` | IPv4 listen address; if omitted, uses the profile's configured TUN address |
 | `dns.listen_ipv6` | — | IPv6 listener; required with `dns.enabled` in `dual`/`ipv6` and must equal `tun.ipv6_address` |
 | `dns.port` | `53` | the port the **server-side proxy** listens on. Clients are still told 53, and qeli redirects 53 to this port; a non-53 port requires `iptables` for IPv4 and `ip6tables` for managed IPv6; in `manual`, the administrator provides IPv6 redirection |
 | `dns.upstream` | `1.1.1.1, 8.8.8.8` | unique IP-literal upstream resolvers (comma-separated), maximum 16 |
@@ -4051,7 +4136,7 @@ server-pushed: [Linux client queue](#client-tun-tx-queue).
 | `perf.tcp.nodelay` | `true` | `TCP_NODELAY` (disable Nagle) |
 | `perf.tcp.keepalive_secs` | `60` | TCP keepalive |
 | `perf.tcp.send_buffer_size` / `recv_buffer_size` | `0` | `SO_SNDBUF`/`SO_RCVBUF`; explicit `0` preserves OS autotuning |
-| `perf.udp.recv_buffer_size` | auto: `4194304` → 8/16 MiB | With the key absent, each UDP worker starts at 4 MiB and bounded auto-grow requests 8/16 MiB on local overflow, 75% receive queue occupancy on Linux/Android when observable, or measured rate/stall pressure; it never shrinks. An explicit value disables auto, `0` leaves the OS alone, maximum 64 MiB per socket. Granted bytes and counters are logged/exposed; OS limits remain best-effort |
+| `perf.udp.recv_buffer_size` | auto: `2097152` → 4/8/16 MiB | With the key absent, the server requests 2 MiB per UDP socket. Growth depends on local drops, queue occupancy and measured demand. The shared memory budget can reduce the start and cap; the OS may grant less. An explicit number fixes the request (up to 64 MiB per socket); `0` preserves the OS value. See [UDP buffer management](UDP-BUFFERS.md). |
 | `perf.udp.send_buffer_size` | `0` | `SO_SNDBUF` on the UDP listener. `0` = leave alone; maximum 64 MiB per socket. A full send buffer applies backpressure rather than losing data, so there is no send-buffer auto-grow |
 | `perf.tun.read_buffer_size` | `65535` | TUN read-buffer size, **per queue**. Must be at least `tun.mtu` (plus 14 bytes of Ethernet header for TAP) and at most 1 MiB; out-of-range values are **rejected at load**. `0` is not "auto" — it makes the read return EOF immediately and stops the data plane |
 | `perf.connection.max_clients` | `128` | total sessions per profile (all users; see "Connection limits") |
@@ -4158,7 +4243,7 @@ Server-side routing for the profile (client-side routing keys are in the "Client
 | `routing.peer_direct_cipher` | `auto` | Cipher policy for direct TCP/UDP in this profile. Applied after a worker restart. `auto`, `aes_128_gcm`, `aes_256_gcm`, `chacha20_poly1305`. |
 | `routing.forward_private` | `true` | with NAT44 disabled, enable source-preserving IPv4 transit through the server; with `routing.nat.enabled = true`, this key adds no separate LAN permits; inactive in IPv6-only mode |
 | `routing.nat.enabled` | `false` | IPv4 NAT44/MASQUERADE for client Internet traffic; rejected in IPv6-only mode. TUN traffic to destinations outside RFC1918 through any interface other than the selected WAN is dropped even with `FORWARD ACCEPT`; RFC1918 destinations (`10/8`, `172.16/12`, `192.168/16`) retain the administrator firewall policy and can leave another interface without NAT. For LANs using other address ranges, use source-preserving routing without NAT or the selected WAN |
-| `routing.nat.interface` | `eth0` | IPv4 NAT WAN; empty and the historical `eth0` default mean auto. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. A different explicit name must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |
+| `routing.nat.interface` | — | IPv4 NAT WAN. An empty value, `auto`, and the legacy value `eth0` select the WAN automatically. To select `eth0` explicitly, use `if:eth0`. Auto requires a readable, unambiguous default-route listing: ECMP, equal-best metrics, command failure and no usable listing are refused without a `route get` fallback. An explicitly selected device must exist in the worker network namespace; its routing is administrator-managed. WAN is selected for the profile generation; changing the default route does not automatically move NAT44 — see [operations](OPERATIONS.md). |
 | `routing.ipv6.mode` | `off` | `off` — block IPv6 transit; `manual` — administrator-owned routing/firewall/forwarding; `route` — forward with client addresses; `nat66` — forward with MASQUERADE. Only with `firewall = managed` do `off`, `route` and `nat66` require `ip6tables`. In `external`, `off` is enforced inside Qeli, and saved `route`/`nat66` install nothing. [Details](IPV6.md#manual). |
 | `routing.ipv6.interface` | — | IPv6 uplink; empty = IPv6 default route when present. Required by `nat66`, optional for LAN-only `route`. In `manual`, supplies the default NDP uplink and hook metadata without configuring routing/firewall. In managed `route`/`nat66`, the selected device must exist during rule setup. Empty auto selection rejects ECMP/equal-priority different WANs; `nat66` also refuses a failed/unusable default-route listing without a `route get` fallback. LAN-only `route` without a default route remains valid. In nat66, selection lasts until profile reinstallation; routing through another interface is blocked by the off-WAN guard. In route, current kernel routes determine egress. |
 | `routing.ipv6.ndp_proxy` | `off` | Upstream NDP responder: `off`, best-effort `auto`, or mandatory `required`; enabled only with `routing.ipv6.mode = route` or `manual`. Egress `off`/`nat66` requires `ndp_proxy = off`; `required` does not verify packet delivery |
@@ -4723,7 +4808,11 @@ receive pump. If the actual datagram already fits this socket's PMTU, the client
 retries it at the unchanged budget, including the conservative floor, with a
 bounded retry count. It does not recreate the TUN for that advisory. Genuinely
 oversized records are still reduced and fragmented; repeated failure remains
-an error.
+an error. A fitting retry retains the kernel MTU even when the data budget is
+unchanged. Linux GSO retains a lower observed path MTU or a verified oversize
+segment; an aggregate size error alone does not establish a sticky ceiling.
+The server reads a reverse probe's own extended error from its private socket
+and retries GSO after a budget revision or bounded backoff.
 
 PMTU is directional. An ICMP ping or a fresh UDP source port is not proof of the
 active Qeli flow's PMTU: policy routing, marks, route tables and the upstream gateway

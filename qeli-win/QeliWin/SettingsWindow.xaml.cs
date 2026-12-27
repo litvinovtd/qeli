@@ -54,8 +54,8 @@ public partial class SettingsWindow : Window
             AutoProfileBox.Items.Add(new System.Windows.Controls.ComboBoxItem { Content = p.DisplayName, Tag = p.Id });
             ServiceProfileBox.Items.Add(new System.Windows.Controls.ComboBoxItem { Content = p.DisplayName, Tag = p.Id });
         }
-        SelectProfile(AutoProfileBox, s.AutoConnectProfile);
-        SelectProfile(ServiceProfileBox, s.ServiceProfile);
+        AutoProfileBox.SelectedIndex = ProfileIndex(profiles, s.AutoConnectProfile);
+        ServiceProfileBox.SelectedIndex = ProfileIndex(profiles, s.ServiceProfile);
 
         UpdateAutoProfileEnabled();
         UpdateServiceProfileEnabled();
@@ -70,15 +70,13 @@ public partial class SettingsWindow : Window
         return w.ShowDialog() == true;
     }
 
-    // Select the item whose Tag matches the saved profile Id. Fall back to matching the
-    // saved string against the visible label — old settings stored a DisplayName, not an
-    // Id; re-saving migrates the value to the Id.
-    private static void SelectProfile(System.Windows.Controls.ComboBox box, string? saved)
+    private static int ProfileIndex(IReadOnlyList<VpnConfig> profiles, string? saved)
     {
-        foreach (var o in box.Items)
-            if (o is System.Windows.Controls.ComboBoxItem i && ((i.Tag as string) == saved || (i.Content as string) == saved))
-            { box.SelectedItem = i; return; }
-        if (box.Items.Count > 0) box.SelectedIndex = 0;
+        if (string.IsNullOrEmpty(saved)) return profiles.Count == 0 ? -1 : 0;
+        var match = DesktopProfileEditor.Resolve(profiles, saved);
+        for (int i = 0; i < profiles.Count; i++)
+            if (ReferenceEquals(profiles[i], match)) return i;
+        return -1;
     }
 
     private static void SelectByTag(System.Windows.Controls.ComboBox box, string? tag)
@@ -142,6 +140,12 @@ public partial class SettingsWindow : Window
     private async void OnSave(object sender, RoutedEventArgs e)
     {
         if (_saving) return;
+        if ((ServiceBox.IsChecked == true && ServiceProfileBox.SelectedIndex < 0)
+            || (AutoConnectBox.IsChecked == true && AutoProfileBox.SelectedIndex < 0))
+        {
+            MessageBox.Show(this, Loc.T("MissingProfileReference"), Loc.T("Settings"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         _saving = true;
         var previous = AppSettings.Current;
         var s = previous.Snapshot();

@@ -6,8 +6,9 @@ run_family_switch_case() {
   check "epoch zero authenticated over IPv4 path A" \
     "grep -q 'client at 10.41.1.2:' $WORK/server.log"
 
-  INITIAL_V4_UP=$(grep -c 'UDP live PMTU widened uplink payload budget to 1461 bytes' "$WORK/client.log" || true)
-  INITIAL_V4_DOWN=$(grep -c 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget 1461 bytes' "$WORK/server.log" || true)
+  # Full UDP payloads use the 1500/1400-byte path MTUs minus IP and UDP headers.
+  INITIAL_V4_UP=$(grep -c 'UDP live PMTU changed uplink payload budget to 1472 bytes' "$WORK/client.log" || true)
+  INITIAL_V4_DOWN=$(grep -c 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget 1472 bytes' "$WORK/server.log" || true)
   ip netns exec "$CLI_NS" ping -n -i 0.2 -c 260 -W1 10.89.0.1 >"$WORK/family-ping.log" 2>&1 &
   PING_PID=$!
 
@@ -23,19 +24,19 @@ run_family_switch_case() {
   check "Linux observer prepared the IPv6 path B" \
     "grep -q 'Linux roaming prepared candidate .* on qru-b' $WORK/client.log"
   check "candidate socket connected to the IPv6 listener" \
-    "grep -q 'UDP connected candidate .* through \[fd41:3::2\]:4444' $WORK/client.log"
+    "ip netns exec $CLI_NS ss -H -u -n | grep -qF '[fd41:3::2]:4444'"
   check "client published the IPv6 candidate exactly once" \
     "test \"\$(grep -c 'UDP make-before-break committed candidate' $WORK/client.log)\" -eq 1"
   check "IPv6 carrier bypass is exact and uses path B" \
     "ip netns exec $CLI_NS ip -6 route show fd41:3::2 | grep -Eq '^fd41:3::2 via fd41:2::1 dev qru-b'"
   check "committed IPv6 path removed the stale IPv4 carrier bypass" \
     "! ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q 'dev qru-a'"
-  if wait_for 120 "grep -q 'UDP live PMTU widened uplink payload budget to 1341 bytes' $WORK/client.log"; then
+  if wait_for 120 "grep -q 'UDP live PMTU changed uplink payload budget to 1352 bytes' $WORK/client.log"; then
     ok "IPv6 path re-certified the 1400-byte uplink budget"
   else
     bad "IPv6 uplink PMTU re-certification did not complete"
   fi
-  if wait_for 120 "grep -q 'client at \[fd41:2::2\]:.*reverse-probe certified UDP downlink budget 1341 bytes' $WORK/server.log"; then
+  if wait_for 120 "grep -q 'client at \[fd41:2::2\]:.*reverse-probe certified UDP downlink budget 1352 bytes' $WORK/server.log"; then
     ok "IPv6 path re-certified the 1400-byte downlink budget"
   else
     bad "IPv6 downlink PMTU re-certification did not complete"
@@ -65,12 +66,12 @@ run_family_switch_case() {
     "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -Eq '^10.41.3.2 via 10.41.1.1 dev qru-a'"
   check "returned IPv4 path removed the stale IPv6 carrier bypass" \
     "! ip netns exec $CLI_NS ip -6 route show fd41:3::2 | grep -q 'dev qru-b'"
-  if wait_for 120 "test \"\$(grep -c 'UDP live PMTU widened uplink payload budget to 1461 bytes' $WORK/client.log)\" -gt '$INITIAL_V4_UP'"; then
+  if wait_for 120 "test \"\$(grep -c 'UDP live PMTU changed uplink payload budget to 1472 bytes' $WORK/client.log)\" -gt '$INITIAL_V4_UP'"; then
     ok "returned IPv4 path independently re-certified uplink PMTU"
   else
     bad "returned IPv4 uplink PMTU re-certification did not complete"
   fi
-  if wait_for 120 "test \"\$(grep -c 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget 1461 bytes' $WORK/server.log)\" -gt '$INITIAL_V4_DOWN'"; then
+  if wait_for 120 "test \"\$(grep -c 'client at 10.41.1.2:.*reverse-probe certified UDP downlink budget 1472 bytes' $WORK/server.log)\" -gt '$INITIAL_V4_DOWN'"; then
     ok "returned IPv4 path independently re-certified downlink PMTU"
   else
     bad "returned IPv4 downlink PMTU re-certification did not complete"

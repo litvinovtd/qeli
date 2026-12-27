@@ -63,6 +63,106 @@ class ApiDocsTests(unittest.TestCase):
                 html = render_page(self.spec, language, "test")
                 self.assertIn('id="get-api-clients"', html)
                 self.assertIn("restart_id", html)
+                self.assertIn('id="post-api-statistics-settings"', html)
+                self.assertIn('id="get-api-statistics-users"', html)
+                self.assertIn('id="get-api-statistics-users-export"', html)
+                self.assertIn('id="get-api-server-restart-advisory"', html)
+
+    def test_backup_statistics_is_opt_in_and_inspection_is_distinct(self):
+        for root in ("/api", "/api/v1"):
+            download = self.methods["get", root + "/backup"]
+            restore = self.methods["post", root + "/restore"]
+            for operation, names in ((download, {"statistics"}), (restore, {"exact", "inspect", "statistics"})):
+                params = {p["name"]: p for p in operation["parameters"]}
+                self.assertEqual(set(params), names)
+                for param in params.values():
+                    self.assertFalse(param["required"])
+                    self.assertFalse(param["schema"]["default"])
+            response = self.dereference(restore["responses"]["200"])
+            schema = self.validator(response["content"]["application/json"]["schema"])
+            schema.validate({"ok": True, "has_statistics": True})
+            schema.validate({"ok": True, "message": "restored", "restart_required": True,
+                             "statistics_restored": False, "rollback_snapshot": "previous.tgz"})
+            self.assertFalse(schema.is_valid({"ok": True}))
+            self.assertFalse(schema.is_valid({"ok": True, "has_statistics": True, "message": "restored",
+                                              "restart_required": True, "statistics_restored": True,
+                                              "rollback_snapshot": "previous.tgz"}))
+
+    def test_statistics_server_filtering_and_expired_snapshots(self):
+        for prefix in ("/api", "/api/v1"):
+            op = self.methods["get", prefix + "/statistics/sessions/{username}"]
+            params = {p["name"]: p["schema"] for p in op["parameters"]}
+            self.assertEqual(params["profile"]["type"], "string")
+            self.assertEqual(params["duration"]["enum"], ["all", "short", "medium", "long"])
+            self.assertEqual(params["sort"]["enum"], ["newest", "oldest", "duration", "traffic"])
+            props = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+            self.assertTrue({"profiles", "matching_count", "duration_secs"} <= props.keys())
+            for suffix in ("users", "users/export"):
+                response = self.methods["get", prefix + "/statistics/" + suffix]["responses"]["200"]
+                props = response["content"]["application/json"]["schema"]["properties"]
+                self.assertEqual(props["snapshot_expired"]["type"], "boolean")
+
+    def test_statistics_filters_and_quality_are_consistent(self):
+        for prefix in ("/api", "/api/v1"):
+            base = prefix + "/statistics/"
+            for suffix in ("profiles", "users", "sessions/{username}"):
+                op = self.methods["get", base + suffix]
+                props = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+                self.assertEqual(props["session_quality"]["$ref"], "#/components/schemas/SessionHistoryQuality")
+                self.assertEqual(props["capacity_eviction"]["$ref"], "#/components/schemas/StatisticsCapacityEviction")
+            sessions = self.methods["get", base + "sessions/{username}"]
+            offset = next(p for p in sessions["parameters"] if p["name"] == "offset")
+            self.assertEqual(offset["schema"]["maximum"], 100000)
+            for suffix in ("users", "users/export"):
+                params = self.methods["get", base + suffix]["parameters"]
+                search = next(p for p in params if p["name"] == "search")
+                self.assertEqual(search["schema"]["maxLength"], 256)
+                self.assertIn("Unicode", search["description"])
+
+    def test_statistics_settings_and_history_contract(self):
+        op = self.methods["post", "/api/statistics/settings"]
+        revision = next(p for p in op["parameters"] if p["name"] == "X-Qeli-Revision")
+        self.assertTrue(revision["required"])
+        for language in ("requestEn", "requestRu"):
+            self.assertIn('X-Qeli-Revision: $rev', op["x-qeli-examples"][language])
+        history = self.methods["get", "/api/statistics/sessions/{username}"]
+        period = next(p for p in history["parameters"] if p["name"] == "days")
+        self.assertEqual(period["schema"]["maximum"], 730)
+        for path in ("/api/statistics/settings", "/api/statistics/sessions/{username}"):
+            schema = self.methods["get", path]["responses"]["200"]["content"]["application/json"]["schema"]
+            self.assertIn("session_quality", schema["properties"])
+        maximum = self.spec["components"]["schemas"]["StatisticsSettings"]["properties"]["max_mib"]
+        self.assertEqual((maximum["minimum"], maximum["maximum"]), (16, 4096))
+        overview = self.methods["get", "/api/statistics/users"]
+        params = {p["name"]: p["schema"] for p in overview["parameters"]}
+        self.assertEqual(params["days"]["maximum"], 730)
+        self.assertEqual(params["limit"]["maximum"], 100)
+        self.assertIn("month", params)
+        props = overview["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+        self.assertEqual(props["rows"]["maxItems"], 100)
+        self.assertEqual(props["chart"]["properties"]["points"]["maxItems"], 100)
+        self.assertIn("capacity_eviction", props)
+        self.assertTrue({"from","to","selected","mode","group","chart_group"} <= params.keys())
+        self.assertEqual(params["mode"]["enum"],["users","periods","user_periods"])
+        self.assertEqual(props["report"]["properties"]["bucket"]["enum"],["hour","day","week","month"])
+        export = self.methods["get", "/api/statistics/users/export"]
+        export_props = export["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+        self.assertEqual(export_props["rows"]["maximum"],100000)
+        self.assertEqual(export_props["csv"]["maxLength"],16777216)
+        for suffix in ("users", "users/export", "profiles", "profiles/export", "sessions/{username}"):
+            path = "/api/v1/statistics/" + suffix
+            public = self.methods["get", path]
+            panel = self.methods["get", path.replace("/v1", "")]
+            self.assertEqual(panel["x-qeli-alias-for"], path)
+            self.assertEqual(public["parameters"], panel["parameters"])
+            self.assertIn("403", public["responses"])
+        profiles = self.methods["get", "/api/v1/statistics/profiles"]
+        filters = {p["name"]: p["schema"] for p in profiles["parameters"]}
+        self.assertIn("profile", filters)
+        self.assertEqual(filters["mode"]["enum"], ["profiles", "periods", "sessions"])
+        self.assertEqual(filters["limit"]["maximum"], 100)
+        advisory = self.methods["get", "/api/server/restart-advisory"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertTrue({"checked_at", "cached", "retry_after_secs"} <= advisory["properties"].keys())
 
     def test_routes_examples_and_schemas(self):
         verify_routes(self.spec)
@@ -130,7 +230,7 @@ class ApiDocsTests(unittest.TestCase):
     def test_kind_table_matches_handlers(self):
         web = ROOT / "qeli/src/web"
         runtime = {
-            kind for file in web.rglob("*.rs")
+            kind for file in [*web.rglob("*.rs"), ROOT / "qeli/src/server/statistics.rs"]
             for kind in re.findall(r'"kind":\s*"([^"]+)"', file.read_text(encoding="utf-8"))
         }
         self.assertTrue(runtime)
@@ -282,6 +382,27 @@ qapi() {
                     outcome = self.run_example(command, fixture, result, status)
                     self.assertEqual(outcome.returncode == 0, ready, outcome.stderr)
 
+    def test_access_schedule_is_available_in_user_read_write_and_inline_config(self):
+        schemas = self.spec["components"]["schemas"]
+        for name in ("User", "UserPatch", "UserCreate", "UserEntryInput"):
+            field = schemas[name]["properties"]["access_schedule"]
+            self.validator(field).validate(None)
+            self.validator(field).validate({
+                "mode": "deny", "utc_offset_minutes": 180, "disconnect_active": True,
+                "windows": [{"days": [6, 7], "start_minute": 0, "end_minute": 1440}],
+            })
+        validator = self.validator(schemas["AccessSchedule"])
+        self.assertFalse(validator.is_valid({"mode": "allow", "windows": [], "utc_offset_minutes": 0}))
+        self.assertTrue(validator.is_valid({
+            "mode": "deny", "windows": [], "utc_offset_minutes": 0, "blocked_until": 1800000000
+        }))
+        base = {"mode": "deny", "windows": [], "utc_offset_minutes": 0}
+        validator.validate({**base, "allowed_until": 1800000000})
+        validator.validate({**base, "pause_from": 100, "pause_until": 200})
+        self.assertFalse(validator.is_valid({**base, "pause_from": 100}))
+        self.assertFalse(validator.is_valid({**base, "pause_until": 200}))
+        self.assertFalse(validator.is_valid({**base, "allowed_until": None}))
+
     def test_user_update_documents_saved_revision_without_worker_confirmation(self):
         operation = self.methods["put", "/api/v1/users/{username}"]
         response = self.dereference(operation["responses"]["200"])
@@ -290,6 +411,46 @@ qapi() {
         validator.validate(pending)
         self.assertFalse(validator.is_valid({**pending, "saved": "true"}))
         self.assertFalse(validator.is_valid({**pending, "revision": "invalid"}))
+
+    def test_panel_partial_lists_and_summary_have_independent_contracts(self):
+        def schema(path):
+            op = self.methods["get", path]
+            return self.dereference(op["responses"]["200"])["content"]["application/json"]["schema"]
+        row = {"username":"alice","used_bytes":12,"online":None,"online_sessions":None,"active_addresses":[]}
+        partial = {"ok":True,"usage":[row],"active_accounts_available":False,"active_accounts_error":"fixture"}
+        self.validator(schema("/api/usage")).validate(partial)
+        self.assertFalse(self.validator(schema("/api/v1/usage")).is_valid(partial))
+        outbound = {"ok":True,"profiles":[{"name":"branch","connected":True,"config_available":False}],"listing_error":"fixture"}
+        self.validator(schema("/api/client/profiles")).validate(outbound)
+        self.assertFalse(self.validator(schema("/api/client/profiles")).is_valid({"ok":True,"profiles":[]}))
+        self.validator(schema("/api/usage/summary")).validate({"ok":True,"bytes_sent":15,"bytes_recv":0})
+        self.assertFalse(self.validator(schema("/api/usage/summary")).is_valid({"ok":True,"bytes_sent":-1,"bytes_recv":0}))
+
+    def test_kick_modes_and_legacy_default(self):
+        for prefix in ("/api", "/api/v1"):
+            path = prefix + "/clients/{username}/kick"
+            body = self.methods["post", path]["requestBody"]["content"]["application/json"]
+            schema = self.dereference(body["schema"])
+            self.assertIs(schema["properties"]["reconnect_allowed"]["default"], False)
+            validator = self.validator(schema)
+            for value in ({}, {"profile": "main"}, {"reconnect_allowed": True}, {"reconnect_allowed": False}):
+                validator.validate(value)
+            for value in (None, "true", 1, [], {}):
+                self.assertFalse(validator.is_valid({"reconnect_allowed": value}))
+            response = self.dereference(self.methods["get", prefix + "/clients"]["responses"]["200"])
+            rows = response["content"]["application/json"]["schema"]["oneOf"][0]["properties"]["clients"]
+            self.assertEqual(rows["items"]["properties"]["kick_reconnect_supported"]["type"], "boolean")
+
+    def test_bandwidth_routes_require_explicit_integer_and_document_optional_revision(self):
+        for path in ("/api/clients/{username}/bandwidth", "/api/v1/clients/{username}/bandwidth"):
+            operation = self.methods["post", path]
+            validator = self.validator(operation["requestBody"]["content"]["application/json"]["schema"])
+            validator.validate({"mbps":0})
+            validator.validate({"mbps":4294967295})
+            for value in ({}, {"mbps":None}, {"mbps":""}, {"mbps":-1}, {"mbps":1.5}):
+                self.assertFalse(validator.is_valid(value), value)
+            self.assertTrue(any(param["name"] == "X-Qeli-Revision" and not param["required"]
+                                for param in operation["parameters"]))
 
     def test_user_delete_and_office_apply_require_a_valid_revision(self):
         delete_fixture = """

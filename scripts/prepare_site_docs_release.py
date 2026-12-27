@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Prepare the private site's active docs; never publish or rewrite historical data.
 
-Run --write --build before deployment, then run without --write to check. The
+Run --write only for an explicitly authorized website update, then run without
+--write to check. Static page generation is maintained separately. The
 publishedVersion, changelog, performance data and dated report files stay intact.
 """
 from __future__ import annotations
@@ -12,8 +13,6 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
-import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -183,19 +182,11 @@ def main() -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--site-root", type=Path, default=ROOT / "site")
     parser.add_argument("--write", action="store_true")
-    parser.add_argument("--build", action="store_true", help="rebuild local RU/EN pages; requires --write and the repository's private site")
     args = parser.parse_args()
-    if args.build and (not args.write or args.site_root.resolve() != (ROOT / "site").resolve()):
-        parser.error("--build requires --write and the repository's private site")
     changes = plan(args.site_root, args.version)
     for path, value in changes.items():
         print(("update " if args.write else "stale  ") + str(path.relative_to(args.site_root.resolve())))
         if args.write:
-            path.write_text(value, encoding="utf-8", newline="\n")
-    if args.build:
-        subprocess.run([sys.executable, str(ROOT / "scripts/build_site_static.py")], check=True)
-        # Restore the explicit candidate notice after the normal template generation.
-        for path, value in plan(args.site_root, args.version).items():
             path.write_text(value, encoding="utf-8", newline="\n")
     return 0 if args.write or not changes else 1
 

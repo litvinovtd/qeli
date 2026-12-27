@@ -3,6 +3,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.inspector.WindowInspector
+import android.widget.Button
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -160,12 +162,22 @@ timeout = 30
   }
  }
 
+ @Test fun coldImportWithRussianActivityWaitsForTheUser() {
+  val previous = QeliApp.language(context)
+  try {
+   QeliApp.setLanguage(context, "ru")
+   coldImportWithLaunchAutoconnectEnabledWaitsForTheUser()
+  } finally {
+   QeliApp.setLanguage(context, previous)
+  }
+ }
+
  @Test fun coldImportWithLaunchAutoconnectEnabledWaitsForTheUser() {
   assertTrue(context.getSharedPreferences(MainActivity.PREFS_STATE, Context.MODE_PRIVATE).edit()
    .putBoolean(MainActivity.PREF_AUTO_CONNECT_LAUNCH, true).commit())
   StallPeer().use { peer ->
    val link = Uri.parse("qeli://entry-regression-fixture")
-   launch(peer) {
+   val activity = launch(peer) {
     action = Intent.ACTION_VIEW
     data = link
    }.onActivity { activity ->
@@ -174,9 +186,19 @@ timeout = 30
      activity.findViewById<TextView>(R.id.tvStatus).text.toString())
    }
    await("import confirmation did not open") {
-    val title = context.getString(R.string.import_profile_title)
-    instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)
-     ?.isNotEmpty() == true
+    var visible = false
+    activity.onActivity { owner ->
+     // Observe the actual app dialog on the main thread. The active accessibility
+     // window may still belong to SystemUI, and Application resources need not
+     // use the locale selected by MainActivity.attachBaseContext.
+     visible = WindowInspector.getGlobalWindowViews().any { root ->
+      root.isShown && root.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)
+       ?.text?.toString() == owner.getString(R.string.import_profile_title) &&
+       root.findViewById<Button>(android.R.id.button1)?.isShown == true &&
+       root.findViewById<Button>(android.R.id.button2)?.isShown == true
+     }
+    }
+    visible
    }
    assertFalse("a cold import started the old profile", peer.hello.await(1, TimeUnit.SECONDS))
   }

@@ -820,16 +820,6 @@ impl UdpRoamingTable {
         self.expire_candidates_at(Instant::now())
     }
 
-    pub fn current_pmtu_ticket(&self, session_id: u64) -> Option<PmtuTicket> {
-        self.sessions.get(&session_id).map(|session| PmtuTicket {
-            session_id,
-            session_generation: session.generation,
-            path_epoch: session.active.epoch,
-            pmtu_generation: session.active.pmtu_generation,
-            path: session.active.path,
-        })
-    }
-
     /// PMTU can widen only the currently committed path generation. A late result is rejected.
     pub fn raise_payload_budget(
         &mut self,

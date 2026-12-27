@@ -18,7 +18,6 @@ internal static class Foreground
             else Console.Error.WriteLine(line.Replace('\u001b','?'));
         },lifetime.Cancel);
         // The CLI reads only INI; GUI-wide preferences do not silently change its routing.
-        var effective=WindowsAdapterPolicy.Snapshot(config,config.WindowsPersistentAdapter ? WindowsAdapterPolicy.Profiles : WindowsAdapterPolicy.Off);
         object gate=new();VpnStatus state=VpnStatus.Disconnected;string? detail=null;bool completed=false;
         tunnel.LogLevel=config.LoggingLevel;
         tunnel.StatusChanged+=(s,extra)=>{lock(gate) {state=s;detail=extra;}};
@@ -34,7 +33,7 @@ internal static class Foreground
         try
         {
             cancellation.ThrowIfCancellationRequested();
-            if(!tunnel.Start(effective)) {
+            if(!tunnel.Start(config)) {
                 lock(gate) {
                     if(state==VpnStatus.Error && detail?.Contains("Another Qeli",StringComparison.OrdinalIgnoreCase)!=true)
                         throw Program.TransportFailure(detail,tunnel.FailureKind);

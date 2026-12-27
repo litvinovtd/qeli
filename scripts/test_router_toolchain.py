@@ -27,9 +27,38 @@ class Connection:
         raise AssertionError(command)
 
 class RouterToolchainTests(unittest.TestCase):
+    def test_feature_cli_matches_the_router_recipe_for_every_target(self):
+        import contextlib
+        import io
+        for target in policy.TARGETS:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(policy.main(["--print-features", target]), 0)
+            self.assertEqual(output.getvalue().strip(), policy.router_client_features(target))
+
+    def test_ci_uses_canonical_target_features_for_both_compilers(self):
+        from pathlib import Path
+        workflow = (Path(__file__).resolve().parent.parent/'.github/workflows/ci.yml').read_text(encoding='utf-8')
+        router = workflow.split('      - name: Cross-build qeli-client', 1)[1].split('      - name: Verify static target ELF', 1)[0]
+        self.assertIn('router_toolchain.py --print-features', router)
+        self.assertEqual(router.count('--features "$QELI_ROUTER_FEATURES"'), 2)
+        self.assertNotIn('--features client-bin', router)
+
+    def test_native_record_provider_only_on_qualified_arm64_target(self):
+        self.assertEqual(policy.router_client_features("aarch64-unknown-linux-musl"),
+                         "client-bin,experimental-peer-client,native-record-aead")
+        self.assertEqual(policy.router_client_features("mipsel-unknown-linux-musl"), "client-bin")
+        for target in ["armv7-unknown-linux-musleabihf", "x86_64-unknown-linux-musl"]:
+            self.assertEqual(policy.router_client_features(target), "client-bin,experimental-peer-client")
+        with self.assertRaises(ValueError):
+            policy.router_client_features("unknown")
+
     def invoke(self, connection, targets=("aarch64-unknown-linux-musl",)):
-        with patch.object(policy,"LabConnection",return_value=connection):
-            return policy.ensure_router_toolchain(Mock(),targets)
+        client = Mock()
+        with patch.object(policy,"LabConnection",return_value=connection) as lab:
+            result = policy.ensure_router_toolchain(client,targets)
+            lab.assert_called_once_with(client,policy.native_environment())
+            return result
 
     def test_stable_and_all_targets_use_pins_and_nightly_only_for_mips(self):
         for targets in [("aarch64-unknown-linux-musl",),tuple(policy.TARGETS)]:
@@ -70,8 +99,8 @@ class RouterToolchainTests(unittest.TestCase):
                 self.assertNotIn("cargo +1.97.0 install --list",c.commands)
 
     def test_target_add_failure_and_false_success_are_rejected(self):
-        query="export PATH=/root/.cargo/bin:$PATH; rustup target list --toolchain 1.97.0 --installed"
-        install="export PATH=/root/.cargo/bin:$PATH; rustup target add --toolchain 1.97.0 aarch64-unknown-linux-musl"
+        query="rustup target list --toolchain 1.97.0 --installed"
+        install="rustup target add --toolchain 1.97.0 aarch64-unknown-linux-musl"
         for value in ["",RuntimeError("target add failed")]:
             c=Connection({query:"",install:value})
             with self.assertRaises(RuntimeError):self.invoke(c)
@@ -112,6 +141,11 @@ class RouterToolchainTests(unittest.TestCase):
         self.assertEqual(dict(line.split('=',1) for line in output.splitlines()), expected)
         workflow = (root/'.github/workflows/ci.yml').read_text().split('  keenetic-cross:',1)[1]
         self.assertIn('Canonical standalone router release profile\n        working-directory: .\n        run: python3 scripts/router_toolchain.py --print-release-profile >> "$GITHUB_ENV"', workflow)
+        self.assertIn('install -m 700 ../scripts/router_zig.py "$RUNNER_TEMP/qeli-router-zig"', workflow)
+        self.assertIn('export CARGO_ZIGBUILD_ZIG_PATH="$RUNNER_TEMP/qeli-router-zig"', workflow)
+        self.assertIn('export CARGO_ZIGBUILD_PYTHON_PATH=/bin/false', workflow)
+        self.assertNotIn('CARGO_ZIGBUILD_ZIG_PATH', policy.router_host_cargo_prefix(
+            '/var/tmp/qeli-keenetic-verify.ABC123'))
         for key,value in expected.items():
             self.assertIn(key+'='+value, policy.router_build_command(ROOT,'x86_64-unknown-linux-musl'))
 
@@ -125,6 +159,8 @@ class RouterToolchainTests(unittest.TestCase):
             self.assertIn("RUSTFLAGS="+__import__("shlex").quote(flags),command)
             self.assertIn("-Z build-std=std,panic_abort " if nightly else "zigbuild --locked",command)
             self.assertIn("--jobs 1",command)
+            self.assertIn('CARGO_ZIGBUILD_ZIG_PATH='+ROOT+'/router-zig', command)
+            self.assertIn('CARGO_ZIGBUILD_PYTHON_PATH=/bin/false', command)
             self.assertIn('rustup which --toolchain '+(policy.ROUTER_NIGHTLY if nightly else policy.ROUTER_RUST)+' rustc',command)
             self.assertIn('test -x "$QELI_ROUTER_RUSTC"',command)
             self.assertIn('RUSTC="$QELI_ROUTER_RUSTC"',command)

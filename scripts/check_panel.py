@@ -43,6 +43,15 @@ def decode_js_string(quote: str, body: str) -> str:
         return body.replace(r"\n", "\n").replace(r"\'", "'").replace(r'\"', '"')
 
 
+# Account for classes installed by the shared page-size component, not
+# arbitrary selects. The browser suite also verifies the mounted options.
+page_size_mount = re.search(
+    r"querySelectorAll\('select\.qeli-page-size:empty'\)\)\s*\{\s*"
+    r"select\.classList\.add\(([^)]+)\);[^}]*select\.append\(fragment\('qeli-page-options'\)\)",
+    (TEMPLATES / "layout.html").read_text(encoding="utf-8"),
+)
+page_size_classes = set(re.findall(r"'([\w-]+)'", page_size_mount[1])) if page_size_mount else set()
+
 i18n_text = I18N.read_text(encoding="utf-8")
 dictionary_entries = [decode_js_string(match.group(1), match.group(2)) for match in STRING_KEY.finditer(i18n_text)]
 dictionary = set(dictionary_entries)
@@ -102,6 +111,8 @@ class TemplateAudit(HTMLParser):
         if tag not in VOID_TAGS:
             self.element_stack.append((tag, data, self.line))
         classes = set((data.get("class") or "").split())
+        if tag == "select" and "qeli-page-size" in classes:
+            classes.update(page_size_classes)
         input_type = (data.get("type") or "text").lower()
 
         for name, value in attrs:
@@ -129,6 +140,15 @@ class TemplateAudit(HTMLParser):
         elif "card" in classes or "modal" in classes or tag == "dialog": expected = "dui-card"
         if expected and expected not in classes:
             fail(self.path, self.line, f"shared daisyUI component missing: {expected}")
+        if tag == "table" and "qeli-table" not in classes:
+            fail(self.path, self.line, "table must use the shared panel typography and spacing")
+        if tag == "dialog":
+            if "qeli-dialog" not in classes or not data.get("aria-labelledby") or not data.get("@cancel.prevent"):
+                fail(self.path, self.line, "native dialog must use shared styles, a title and an explicit cancel handler")
+        if {"modal-bg", "transport-kind", "users-pagination", "notify-switch"} & classes:
+            fail(self.path, self.line, "obsolete panel presentation class")
+        if "qeli-icon" in classes and data.get("aria-hidden") != "true":
+            fail(self.path, self.line, "decorative shared icon must be hidden from assistive technology")
 
         # Login keeps its standalone layout and the same shared component controls.
         bespoke_login = self.path.name == "login.html"
@@ -181,7 +201,7 @@ class TemplateAudit(HTMLParser):
                 {"toggle-wrap", "modal", "modal-bg"} & classes
                 or data.get("role") in {"button", "switch", "dialog"}
                 or data.get("@click.self")
-                or "sidebarOpen" in click
+                or (data.get("x-show") == "sidebarOpen" and click == "closeSidebar()")
             )
             if not allowed:
                 fail(self.path, self.line, "clickable div must be a shared toggle, modal, or keyboard-operable role")
@@ -253,12 +273,14 @@ if not select_block_match:
 else:
     select_block = select_block_match.group("body")
 for marker in (
-    "padding:0 2.25rem 0 .75rem",
     "text-align:left",
     "text-align-last:left",
 ):
     if marker not in select_block:
         fail(SELECT_CSS, 1, f"shared select.inp styling is missing {marker!r}")
+component_css = (SELECT_CSS.parent / "components.css").read_text(encoding="utf-8")
+if not re.search(r":root\s+select\.dui-select\s*\{[^}]*padding-inline:\s*\.65rem\s+1\.8rem", component_css):
+    fail(SELECT_CSS.parent / "components.css", 1, "shared select control does not reserve the dropdown arrow space")
 for marker in ("text-align:center", "text-align-last:center"):
     if marker in select_block:
         fail(SELECT_CSS, 1, f"shared select.inp styling must not contain {marker!r}")

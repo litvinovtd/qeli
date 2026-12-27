@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an APK on .11 from one clean committed snapshot in a private checkout.
+"""Build an APK on the build VM from one clean committed snapshot in a private checkout.
 
 Each invocation owns its sources, Cargo target, Gradle project state and local
 output directory. Shared tool/dependency caches use their normal locks. Failed
@@ -21,10 +21,11 @@ import sys
 import tarfile
 
 from native_lab import connect_lab, pull_verified_artifact, remote_sha256
+from native_lab import LAB_BUILD, LAB_TOOLS
 from native_repro import require_lab_password, rust_toolchain, source_digest, validate_evidence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HOST = ("10.66.116.11", os.environ.get("QELI_LAB_USER", "root"))
+HOST = (LAB_BUILD[0], os.environ.get("QELI_LAB_USER", LAB_BUILD[1]))
 SOURCE_PATHS = ("qeli", "qeli-android", "conformance", "LICENSE", "LICENSING.md")
 REQUIRED_INPUTS = {
     "LICENSE", "LICENSING.md", "qeli/Cargo.toml", "qeli/Cargo.lock", "qeli/.cargo/config.toml",
@@ -147,7 +148,7 @@ def deploy_snapshot(c, sf, snapshot):
     return remote
 
 
-def build(c, sf, release=False, snapshot=None, signing_properties=None, offline=True, gradle_user_home=None, android_sdk="/root/android-sdk"):
+def build(c, sf, release=False, snapshot=None, signing_properties=None, offline=True, gradle_user_home=None, android_sdk=f"{LAB_TOOLS}/android-sdk"):
     snapshot = prepare_snapshot() if snapshot is None else snapshot
     remote = deploy_snapshot(c, sf, snapshot)
     project = remote+"/qeli-android"
@@ -164,7 +165,7 @@ def build(c, sf, release=False, snapshot=None, signing_properties=None, offline=
             c.checked("umask 077; java " + shlex.quote(remote+"/PrepareSigning.java") + " " +
                       shlex.quote(signing_properties) + " " + shlex.quote(signing_dest), "prepare private APK signing", 60)
         host_core = crate+"/target/debug/libqeli_core.so"
-        command = (f"export PATH=/root/.cargo/bin:$PATH CARGO_TARGET_DIR={shlex.quote(crate+'/target')}; cd {shlex.quote(crate)} && "
+        command = (f"export CARGO_TARGET_DIR={shlex.quote(crate+'/target')}; cd {shlex.quote(crate)} && "
                    f"timeout --signal=TERM --kill-after=30s 1200s cargo +{rust_toolchain()} build "
                    "--locked --offline --jobs 1 --no-default-features --features transport-core-ffi,experimental-peer-client --lib")
         output, rc = sh(c, command)
@@ -218,7 +219,7 @@ def main(argv=None):
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--online", action="store_true", help="allow missing Gradle dependencies to download under strict locks/checksums")
     parser.add_argument("--gradle-user-home", help="absolute remote dependency cache directory")
-    parser.add_argument("--android-sdk", default="/root/android-sdk", help="absolute remote Android SDK directory")
+    parser.add_argument("--android-sdk", default=f"{LAB_TOOLS}/android-sdk", help="absolute remote Android SDK directory")
     parser.add_argument("--signing-properties", help="absolute remote keystore.properties path; --release only")
     args = parser.parse_args(argv)
     if args.signing_properties and not args.release:

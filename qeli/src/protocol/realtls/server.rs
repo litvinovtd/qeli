@@ -132,6 +132,12 @@ pub fn make_server_config(sni: &str) -> anyhow::Result<Arc<ServerConfig>> {
 
     let mut provider = crate::crypto::tls_ring_provider();
     provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256];
+    // This REALITY termination path has always negotiated X25519 with our
+    // client. Its P-curve entries are only in supported_groups, not key_share.
+    // rustls 0.23.49 prefers P-384 and would request another ClientHello.
+    // Declare the supported exchange explicitly rather than relaxing the
+    // client's ServerHello checks. Other TLS profiles keep their own groups.
+    provider.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
 
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])

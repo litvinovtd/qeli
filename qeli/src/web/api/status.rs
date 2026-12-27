@@ -270,14 +270,29 @@ pub(crate) struct StatusQuery {
     restart_id: Option<String>,
 }
 
+fn status_profile_rows(
+    saved: Option<&crate::config::server::ServerConfig>,
+    running: Option<&crate::server::profile_status::Snapshot>,
+) -> Vec<crate::server::profile_status::Row> {
+    let empty = crate::config::server::ServerConfig::default();
+    let mut rows = crate::server::profile_status::rows(saved.unwrap_or(&empty), running);
+    // Missing saved settings are not evidence that a running profile was deleted.
+    if saved.is_none() {
+        for row in &mut rows {
+            row.pending_restart = None;
+        }
+    }
+    rows
+}
+
 pub async fn status(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     axum::extract::Query(query): axum::extract::Query<StatusQuery>,
 ) -> Result<Json<Value>, AuthError> {
-    let saved = super::current_server_config_with_revision(&state)
-        .await
-        .ok();
+    let saved = super::current_server_config_with_revision(&state).await;
+    let config_available = saved.is_ok();
+    let saved = saved.ok();
     let saved_revision = saved
         .as_ref()
         .map(|(_, revision)| revision.as_str())
@@ -297,12 +312,10 @@ pub async fn status(
     let roaming_by_profile = roaming_profiles(&roaming_live);
 
     let cfg = saved.map(|(config, _)| config);
-    let empty = crate::config::server::ServerConfig::default();
-    let rows = crate::server::profile_status::rows(
-        cfg.as_ref().unwrap_or(&empty),
-        running.as_ref().filter(|_| worker_ok),
-    );
-    let settings_current = rows.iter().all(|row| row.pending_restart == Some(false));
+    let rows = status_profile_rows(cfg.as_ref(), running.as_ref().filter(|_| worker_ok));
+    let profiles_available = config_available || (worker_ok && running.is_some());
+    let settings_current =
+        config_available && rows.iter().all(|row| row.pending_restart == Some(false));
     let profile_list: Vec<Value> = rows.into_iter().map(|row| {
         let p = &row.view;
         let endpoint = &p.fields["endpoint"];
@@ -318,6 +331,11 @@ pub async fn status(
     // for NAT masquerade does nothing without `iptables` installed, so flag it loudly
     // here (the data-plane worker also logs an ERROR).
     let mut warnings: Vec<String> = Vec::new();
+    if !config_available {
+        warnings.push(
+            "Saved configuration is unavailable; profile changes could not be verified.".to_owned(),
+        );
+    }
     if state.config.firewall.is_managed() && settings_current {
         if let Some(cfg) = &cfg {
             if let Some(warning) = super::firewall::nat_warning(cfg).await {
@@ -382,6 +400,8 @@ pub async fn status(
         "worker_ok": worker_ok,
         "firewall": state.config.firewall,
         "session_totals_available": session_totals_available,
+        "config_available": config_available,
+        "profiles_available": profiles_available,
         "supervisor_instance": super::control::supervisor_instance(),
         "config_revision": state.startup_config_revision,
         "restart_id": restart_id,
@@ -404,6 +424,46 @@ pub async fn status(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kick_command_requires_an_explicit_boolean_to_allow_reconnect() {
+        use serde_json::json;
+        for body in [
+            json!({}),
+            json!({"profile":"main","reconnect_allowed":false}),
+        ] {
+            assert_eq!(super::kick_command("alice", &body).unwrap()["cmd"], "kick");
+        }
+        let body = json!({"profile":"main","reconnect_allowed":true});
+        assert_eq!(
+            super::kick_command("alice", &body).unwrap(),
+            json!({"cmd":"kick-reconnect","username":"alice","profile":"main"})
+        );
+        for invalid in [json!(null), json!("true"), json!(1), json!([])] {
+            assert!(super::kick_command("alice", &json!({"reconnect_allowed":invalid})).is_err());
+        }
+        assert!(super::kick_command("alice", &json!({"profile":null})).is_err());
+    }
+
+    #[test]
+    fn status_keeps_running_profiles_without_claiming_unreadable_saved_config_changed() {
+        use crate::config::server::{ProfileConfig, ServerConfig};
+        use crate::server::profile_status::{Snapshot, View};
+        let mut profile = ProfileConfig::baseline();
+        profile.name = "fixture".into();
+        let snapshot = Snapshot {
+            profiles: [(profile.name.clone(), View::from_config(&profile))].into(),
+            readiness: [(profile.name.clone(), true)].into(),
+            pending: None,
+        };
+        let rows = super::status_profile_rows(None, Some(&snapshot));
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].runtime_available);
+        assert_eq!(rows[0].pending_restart, None);
+        let empty = ServerConfig::default();
+        let rows = super::status_profile_rows(Some(&empty), Some(&snapshot));
+        let row = rows.iter().find(|row| row.view.name == "fixture").unwrap();
+        assert_eq!(row.pending_restart, Some(true));
+    }
     #[test]
     fn lockout_journal_query_rejects_unknown_surfaces() {
         use super::{is_panel_surface, SurfaceQuery};
@@ -674,28 +734,66 @@ fn command_profile(body: &Value) -> Result<&str, String> {
     }
 }
 
+fn kick_command(username: &str, body: &Value) -> Result<Value, String> {
+    let profile = command_profile(body)?;
+    // A distinct verb makes an older worker reject the request instead of
+    // silently ignoring the option and preventing automatic reconnection.
+    let cmd = match body.get("reconnect_allowed") {
+        Some(Value::Bool(true)) => "kick-reconnect",
+        None | Some(Value::Bool(false)) => "kick",
+        Some(_) => return Err("reconnect_allowed must be a boolean".to_owned()),
+    };
+    Ok(json!({"cmd": cmd, "username": username, "profile": profile}))
+}
+
 pub async fn kick_client(
     State(_state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
-    let profile = match command_profile(&body) {
-        Ok(profile) => profile,
+    let command = match kick_command(&username, &body) {
+        Ok(command) => command,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let reply = control(json!({"cmd": "kick", "username": username, "profile": profile}))
+    let reply = control(command)
         .await
         .unwrap_or_else(|| super::err_json("data-plane worker unavailable"));
     Ok(Json(reply))
+}
+
+fn bandwidth_mbps(body: &Value) -> Result<u32, String> {
+    match body.get("mbps") {
+        None | Some(Value::Null) => Err("mbps is required; use 0 to remove the override".into()),
+        Some(value) => value.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!(
+            "mbps must be a whole number between 0 and {} (got {value}). Use 0 to inherit the group limit.",
+            u32::MAX
+        )),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bandwidth_requires_explicit_integral_value() {
+    assert_eq!(bandwidth_mbps(&json!({"mbps":0})), Ok(0));
+    assert_eq!(bandwidth_mbps(&json!({"mbps":u32::MAX})), Ok(u32::MAX));
+    for body in [
+        json!({}),
+        json!({"mbps":null}),
+        json!({"mbps":""}),
+        json!({"mbps":-1}),
+        json!({"mbps":1.5}),
+        json!({"mbps":4294967296u64}),
+    ] {
+        assert!(bandwidth_mbps(&body).is_err(), "{body}");
+    }
 }
 
 pub(in crate::web) async fn set_bandwidth(
     State(state): State<Arc<ServerState>>,
     _guard: auth::AuthGuard,
     Path(username): Path<String>,
-    bearer: Option<axum::Extension<crate::web::api_access::BearerAdmin>>,
-    operator: Option<axum::Extension<crate::web::api_access::BearerOperator>>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<Value>, AuthError> {
     let profile = match command_profile(&body) {
@@ -703,22 +801,13 @@ pub(in crate::web) async fn set_bandwidth(
         Err(error) => return Ok(Json(super::err_json(error))),
     };
     // The worker accepts a u32. Only a valid zero clears the personal limit.
-    let mbps = match body.get("mbps") {
-        None | Some(Value::Null) if bearer.is_none() && operator.is_none() => 0,
-        None | Some(Value::Null) => {
-            return Ok(Json(super::err_json(
-                "mbps is required; use 0 to remove the override",
-            )));
-        }
-        Some(v) => match v.as_u64() {
-            Some(n) if n <= u32::MAX as u64 => n,
-            _ => {
-                return Ok(Json(super::err_json(format!(
-                    "mbps must be a whole number between 0 and {} (got {v}). Use 0 to inherit the group limit.",
-                    u32::MAX
-                ))));
-            }
-        },
+    let mbps = match bandwidth_mbps(&body) {
+        Ok(mbps) => mbps,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
+    let expected_revision = match super::users::user_revision_header(&headers) {
+        Ok(revision) => revision.map(str::to_owned),
+        Err(reply) => return Ok(reply),
     };
     let reply = super::user_transaction(async move {
         let _guard = state.config_write_lock.lock().await;
@@ -729,7 +818,7 @@ pub(in crate::web) async fn set_bandwidth(
             &state,
             json!({
                 "cmd": "set-bandwidth", "username": username, "mbps": mbps, "profile": profile,
-                "expected_users_file": config.auth.users_file,
+                "expected_users_file": config.auth.users_file, "expected_user_revision": expected_revision,
             }),
         )
         .await
@@ -738,7 +827,12 @@ pub(in crate::web) async fn set_bandwidth(
     .map_err(anyhow::Error::msg)
     .and_then(|result| result);
     Ok(Json(reply.unwrap_or_else(|error| {
-        super::err_json(error.to_string())
+        let message = error.to_string();
+        if message == super::users::USER_REVISION_CONFLICT {
+            json!({"ok":false,"kind":"user_revision_conflict","error":message})
+        } else {
+            super::err_json(message)
+        }
     })))
 }
 

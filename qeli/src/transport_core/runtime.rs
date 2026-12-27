@@ -100,7 +100,11 @@ impl NativeCoreAdapter {
         Ok(connected)
     }
 
-    async fn carrier_candidates(&self, config: &ClientConfig) -> anyhow::Result<Vec<SocketAddr>> {
+    async fn carrier_candidates(
+        &self,
+        config: &ClientConfig,
+        deadline: Instant,
+    ) -> anyhow::Result<Vec<SocketAddr>> {
         let supplied = self
             .carrier_addresses
             .lock()
@@ -110,7 +114,7 @@ impl NativeCoreAdapter {
             &config.server.address,
             config.server.port,
             supplied.as_slice(),
-            Duration::from_secs(config.server.connection_timeout_secs.max(1)),
+            deadline.saturating_duration_since(Instant::now()),
         )
         .await
     }
@@ -119,9 +123,9 @@ impl NativeCoreAdapter {
     /// reachability, so it uses the first address; platform adapters rotate that ordering on
     /// each reconnect generation.
     async fn connect_primary(&self, config: &ClientConfig) -> anyhow::Result<ConnectedCarrier> {
-        let addresses = self.carrier_candidates(config).await?;
         let timeout = Duration::from_secs(config.server.connection_timeout_secs.max(1));
         let deadline = Instant::now() + timeout;
+        let addresses = self.carrier_candidates(config, deadline).await?;
         let mut failures = Vec::new();
         let candidate_count = addresses.len();
         for (index, address) in addresses.into_iter().enumerate() {
@@ -135,7 +139,7 @@ impl NativeCoreAdapter {
                     continue;
                 }
             };
-            self.protect_socket(&socket).await?;
+            self.protect_socket(&socket, deadline).await?;
             let candidates_left = if config.server.protocol == "udp" {
                 1
             } else {
@@ -158,36 +162,17 @@ impl NativeCoreAdapter {
         anyhow::bail!("all carrier candidates failed: {}", failures.join("; "))
     }
 
-    async fn protect_socket(&self, _socket: &Socket) -> anyhow::Result<()> {
+    async fn protect_socket(&self, socket: &Socket, deadline: Instant) -> anyhow::Result<()> {
         if self.lock().platform_capabilities() & super::platform_capability::SOCKET_PROTECT == 0 {
             return Ok(());
         }
         #[cfg(not(unix))]
-        anyhow::bail!("socket protection requires a Unix descriptor");
-        #[cfg(unix)]
         {
-            let mut result = {
-                let mut core = self.lock();
-                let (_, result) = core.request_owned_socket_protect(_socket.try_clone()?)?;
-                result
-            };
-            loop {
-                tokio::select! {
-                    result = &mut result => {
-                        return match result {
-                            Ok(Ok(())) => Ok(()),
-                            Ok(Err(reason)) => Err(anyhow::anyhow!(reason)),
-                            Err(_) => Err(anyhow::anyhow!("socket-protect request was cancelled")),
-                        };
-                    }
-                    _ = tokio::time::sleep(PLATFORM_ACK_POLL) => {
-                        if self.cancel.load(Ordering::Acquire) {
-                            anyhow::bail!("transport cancelled while protecting a bonded socket");
-                        }
-                    }
-                }
-            }
+            let _ = (socket, deadline);
+            anyhow::bail!("socket protection requires a Unix descriptor");
         }
+        #[cfg(unix)]
+        super::socket_protect::protect(&self.core, socket, deadline.into()).await
     }
 
     async fn dial_tcp(
@@ -201,9 +186,9 @@ impl NativeCoreAdapter {
         }
         #[cfg(not(feature = "experimental-roaming"))]
         let _ = request;
-        let addresses = self.carrier_candidates(config).await?;
         let timeout = Duration::from_secs(config.server.connection_timeout_secs.max(1));
         let deadline = Instant::now() + timeout;
+        let addresses = self.carrier_candidates(config, deadline).await?;
         let mut failures = Vec::new();
         let candidate_count = addresses.len();
         for (index, address) in addresses.into_iter().enumerate() {
@@ -214,7 +199,7 @@ impl NativeCoreAdapter {
                     continue;
                 }
             };
-            self.protect_socket(&socket).await?;
+            self.protect_socket(&socket, deadline).await?;
             let Some(candidate_budget) =
                 candidate_connect_budget(deadline, candidate_count.saturating_sub(index))
             else {
@@ -241,48 +226,17 @@ impl NativeCoreAdapter {
         config: &ClientConfig,
         candidate: &super::path::PreparedPathCandidate,
     ) -> anyhow::Result<TcpStream> {
-        let addresses = candidate
-            .update
-            .compatible_resolved_addresses()
-            .into_iter()
-            .map(|address| SocketAddr::new(address, config.server.port))
-            .collect::<Vec<_>>();
-        let mut setup_failures = Vec::new();
-        let (address, socket) = addresses
-            .into_iter()
-            .find_map(
-                |address| match carrier::open_candidate_for(config, address.ip()) {
-                    Ok(socket) => Some((address, socket)),
-                    Err(error) => {
-                        setup_failures.push(format!("{address}: {error}"));
-                        None
-                    }
-                },
-            )
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no candidate socket could be created: {}",
-                    setup_failures.join("; ")
-                )
-            })?;
-        let socket_handle = carrier::candidate_socket_handle(&socket)?;
-        let binding = self.bind_candidate_socket(candidate, socket_handle)?;
-        tokio::time::timeout(NETWORK_ACK_TIMEOUT, binding)
-            .await
-            .map_err(|_| anyhow::anyhow!("BIND_SOCKET acknowledgement timed out"))??;
-
         let timeout = Duration::from_secs(config.server.connection_timeout_secs.max(1));
-        match carrier::connect_to(socket, config, address, timeout).await {
-            Ok(ConnectedCarrier::Tcp(stream)) => {
-                configure_tcp(&stream, config)?;
-                Ok(stream)
-            }
-            Ok(ConnectedCarrier::Udp(_)) => anyhow::bail!("TCP candidate dialer received UDP"),
-            Err(error) => Err(anyhow::anyhow!(
-                "candidate path {} connect to {address} failed: {error}",
-                candidate.update.platform_path_id
-            )),
-        }
+        let stream = crate::client::connect_tcp_path_candidate(
+            config,
+            timeout,
+            "native TCP",
+            candidate,
+            self,
+        )
+        .await?;
+        configure_tcp(&stream, config)?;
+        Ok(stream)
     }
 
     fn note_carrier(&self, carrier: &ConnectedCarrier) {
@@ -342,11 +296,11 @@ impl PathController for NativeCoreAdapter {
     fn bind_candidate_socket(
         &self,
         candidate: &super::path::PreparedPathCandidate,
-        socket_fd: i64,
+        socket: &socket2::Socket,
     ) -> anyhow::Result<PathAckFuture> {
         let result = self
             .path_controller
-            .bind_candidate_socket(candidate, socket_fd)?;
+            .bind_candidate_socket(candidate, socket)?;
         #[cfg(all(
             any(
                 target_os = "android",
@@ -357,7 +311,10 @@ impl PathController for NativeCoreAdapter {
             feature = "experimental-peer-client"
         ))]
         if let Some(primary) = &self.peer_primary {
-            primary.binding_candidate(candidate.candidate_id, socket_fd);
+            primary.binding_candidate(
+                candidate.candidate_id,
+                carrier::candidate_socket_handle(socket)?,
+            );
         }
         Ok(result)
     }
@@ -450,7 +407,9 @@ impl ClientPlatform for NativeCoreAdapter {
                             != 0,
                     "Android socket protection is unavailable"
                 );
-                adapter.protect_socket(&socket).await?;
+                adapter
+                    .protect_socket(&socket, Instant::now() + NETWORK_ACK_TIMEOUT)
+                    .await?;
                 Ok(socket)
             })
         })))

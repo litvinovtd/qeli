@@ -1,6 +1,6 @@
 [package]
 name = "qeli"
-version = "0.8.7"
+version = "0.8.8"
 edition = "2021"
 description = "Quick Easy Link IP"
 authors = ["qeli"]
@@ -55,8 +55,11 @@ default = ["server", "client"]
 # the web stack. A client-only build (`--no-default-features --features client-bin`)
 # excludes all of these and cross-compiles to mipsel/aarch64.
 # Every server build includes session roaming: shipped profiles and Quick Start enable it.
-server = ["dep:regex", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "tokio/fs", "experimental-roaming"]
+server = ["dep:regex", "dep:ring", "dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rcgen", "dep:axum", "dep:axum-server", "dep:qrcode", "dep:tokio-util", "dep:rusqlite", "tokio/fs", "experimental-roaming"]
 client = []
+# Reuse the Linux server record backend in supported client builds. It preserves
+# the wire format and authentication checks; portable/MIPS clients keep RustCrypto.
+native-record-aead = ["dep:ring"]
 # Standard standalone and FFI clients carry the same roaming state machine. Runtime
 # capability negotiation still falls back safely on unsupported platforms and peers.
 client-bin = ["client", "experimental-roaming"]
@@ -101,6 +104,9 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_ignored = "0.1"
+# Keep checked u64/i64 SQLite conversions and the statement cache. The default
+# wasm backend is not part of any supported server target.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
 rand = "0.10"
 x25519-dalek = { version = "3", features = ["static_secrets", "getrandom", "zeroize"] }
 chacha20poly1305 = "0.11"
@@ -174,7 +180,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 webpki-roots = { version = "1.0.10", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"], optional = true }
 
-jni = { version = "0.21", default-features = false, optional = true }
+jni = { version = "0.22", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Reuse the SHA-256 backend already linked into Linux server builds by rustls.
+ring = { version = "0.17.14", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

@@ -1,6 +1,7 @@
 use crate::config::server::{IpMode, Ipv6PoolConfig, PoolConfig};
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::Instant;
 
 mod dhcp;
@@ -23,7 +24,8 @@ pub struct IpPool {
     /// by `allocate_fixed` to the user they belong to (see `IpPool::new_with_tun`).
     reserved: HashSet<u32>,
     allocated: HashMap<u32, String>,
-    dhcp: dhcp::DhcpLeases,
+    dhcp: Arc<dhcp::DhcpLeases>,
+    dhcp_before_write: Option<Arc<dhcp::DhcpLeases>>,
     user_allocations: HashMap<String, u32>,
     /// Reuse stack of released addresses — popped before scanning fresh ground, so
     /// a release/allocate churn stays O(1) and the pool stays compact.
@@ -321,7 +323,7 @@ impl IpPool {
         {
             let address = Ipv4Addr::from(value);
             anyhow::ensure!(
-                !self.dhcp.is_held_at(value, now),
+                !self.dhcp_held_at(value, now),
                 "IP address {address} is held by DHCP"
             );
             anyhow::ensure!(
@@ -463,6 +465,7 @@ impl IpPool {
             static_reservations,
             allocated: HashMap::new(),
             dhcp: Default::default(),
+            dhcp_before_write: None,
             user_allocations: HashMap::new(),
             freed: Vec::new(),
             freed_set: HashSet::new(),
@@ -483,6 +486,7 @@ impl IpPool {
             static_reservations: HashMap::new(),
             allocated: HashMap::new(),
             dhcp: Default::default(),
+            dhcp_before_write: None,
             user_allocations: HashMap::new(),
             freed: Vec::new(),
             freed_set: HashSet::new(),
@@ -578,7 +582,7 @@ impl IpPool {
             if !(self.start_ip..=self.end_ip).contains(&value) || self.excluded.contains(&value) {
                 return Err(AddressAllocationError::InvalidFixedIpv4(address));
             }
-            if self.dhcp.is_held(value) {
+            if self.dhcp_held(value) {
                 return Err(AddressAllocationError::DhcpHeldIpv4(address));
             }
             return Ok(Candidate::Fixed(value));
@@ -603,7 +607,7 @@ impl IpPool {
         !self.excluded.contains(&value)
             && !self.reserved.contains(&value)
             && !self.allocated.contains_key(&value)
-            && !self.dhcp.is_held(value)
+            && !self.dhcp_held(value)
     }
 
     fn commit(&mut self, key: &str, candidate: Candidate<u32>) -> Ipv4Addr {

@@ -13,6 +13,7 @@ import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import java.math.BigDecimal
 import java.nio.ByteBuffer
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -263,6 +264,20 @@ object ProfileStore {
             null
         }
     }
+
+    // The portable active index is authoritative. Optional iOS identity survives a
+    // restore/edit/export, while legacy rows need no extra bytes in a full archive.
+    internal fun portableId(entry: JSONObject, seen: MutableSet<UUID>): UUID? {
+        val raw = entry.opt("id") as? String ?: return null
+        if (raw.length != 36) return null
+        val id = runCatching { UUID.fromString(raw) }.getOrNull() ?: return null
+        return id.takeIf { it.toString().equals(raw, ignoreCase = true) && seen.add(it) }
+    }
+
+    internal fun portableEntry(name: String, config: String, id: UUID?): JSONObject =
+        JSONObject().put("name", name).put("cfg", config).apply {
+            if (id != null) put("id", id.toString())
+        }
 
     /** Missing active is a legacy default; malformed or out-of-range values cannot select another profile. */
     internal fun readActiveProfileIndex(root: JSONObject, count: Int): Int {

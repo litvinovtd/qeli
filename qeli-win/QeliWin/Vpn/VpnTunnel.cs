@@ -212,8 +212,8 @@ public sealed class VpnTunnel : VpnTunnelBase
     private void BindRoamingCandidate(NativePathCommand command)
     {
         RoamingCandidate candidate = GetCandidate(command);
-        if (candidate.Bound)
-            throw new InvalidOperationException("Windows roaming candidate socket is already bound");
+        // A failed dial can bind a fresh socket within the same prepared path.
+        candidate.Bound = false;
         uint ifIndex = command.Path.InterfaceIndex
             ?? throw new InvalidOperationException("Windows roaming BIND has no interface index");
         long socket = command.SocketHandle

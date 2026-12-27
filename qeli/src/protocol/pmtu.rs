@@ -1,22 +1,102 @@
 //! Bounded, directional PMTU confirmation shared by the UDP client and server.
 //!
-//! This is only challenge correlation and timing. The carrier owner must bind each
-//! search to its path and budget revision, and must publish results atomically.
+//! The carrier owner binds each search to its path and budget revision,
+//! and publishes results atomically.
 use std::collections::VecDeque;
+use std::io;
 use std::time::Duration;
 use tokio::time::Instant;
 
 pub const CONFIRM_INTERVAL: Duration = Duration::from_secs(30);
 pub const GROW_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Retry growth soon after reducing a direction's budget. A lost confirmation may
+/// reflect congestion, and a route can recover before the ordinary growth interval.
+#[cfg(any(feature = "client", all(target_os = "linux", feature = "server")))]
+pub(crate) const RECOVERY_DELAY: Duration = Duration::from_secs(2);
 /// Allow the adaptive ladder to finish across ordinary confirmation ticks,
 /// but never let a slow or unreachable path delay confirmation indefinitely.
 const GROW_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
+const CONFIRM_SEARCH_TIMEOUT: Duration = Duration::from_secs(40);
 pub const TICK: Duration = Duration::from_millis(250);
 pub const INITIAL_TIMEOUT: Duration = Duration::from_secs(2);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_TIMEOUT: Duration = Duration::from_secs(5);
 const SENDS: u8 = 2;
 const CONFIRMATIONS: u8 = 3;
+
+/// Per-direction evidence retained for one physical path. A conservative send
+/// fallback is temporary. Only a smaller kernel MTU observed after EMSGSIZE may
+/// bound future probes even after the OS route cache expires.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PathMtuPolicy {
+    kernel_ceiling: Option<u32>,
+    recovery_target: Option<usize>,
+}
+
+impl PathMtuPolicy {
+    pub(crate) fn note_size_error(
+        &mut self,
+        previous_payload: usize,
+        observed_mtu: Option<u32>,
+        outer_ipv6: bool,
+    ) {
+        let floor = crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6);
+        if let Some(mtu) = observed_mtu.filter(|&mtu| {
+            udp_payload_from_mtu(mtu, outer_ipv6)
+                .is_some_and(|payload| floor <= payload && payload < previous_payload)
+        }) {
+            self.note_kernel_size_error(mtu, outer_ipv6);
+        }
+        self.note_reduction(previous_payload);
+    }
+
+    /// A connected carrier reported EMSGSIZE through RX. Its failed datagram
+    /// need not be the current (already smaller) data record.
+    pub(crate) fn note_kernel_size_error(&mut self, mtu: u32, outer_ipv6: bool) {
+        if udp_payload_from_mtu(mtu, outer_ipv6).is_some_and(|payload| {
+            payload >= crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6)
+        }) {
+            self.kernel_ceiling = self.cap_mtu(Some(mtu));
+        }
+    }
+
+    pub(crate) fn log_event(&self, context: std::fmt::Arguments<'_>) {
+        log::info!(
+            "UDP PMTU {context}; kernel_mtu_ceiling={:?} recovery_payload_target={:?}",
+            self.kernel_ceiling,
+            self.recovery_target
+        );
+    }
+
+    pub(crate) fn note_reduction(&mut self, previous_payload: usize) {
+        self.recovery_target = Some(self.recovery_target.unwrap_or(0).max(previous_payload));
+    }
+
+    pub(crate) fn cap_mtu(&self, observed: Option<u32>) -> Option<u32> {
+        match (self.kernel_ceiling, observed) {
+            (Some(limit), Some(mtu)) => Some(limit.min(mtu)),
+            (limit, observed) => limit.or(observed),
+        }
+    }
+
+    pub(crate) fn cap_payload(&self, payload: usize, outer_ipv6: bool) -> usize {
+        let overhead = if outer_ipv6 { 48 } else { 28 };
+        self.kernel_ceiling.map_or(payload, |mtu| {
+            payload.min((mtu as usize).saturating_sub(overhead))
+        })
+    }
+
+    pub(crate) fn growth_interval(&self, current: usize, outer_ipv6: bool) -> Duration {
+        if self
+            .recovery_target
+            .is_some_and(|target| self.cap_payload(target, outer_ipv6) > current)
+        {
+            CONFIRM_INTERVAL
+        } else {
+            GROW_INTERVAL
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Challenge {
@@ -34,10 +114,11 @@ pub struct ProbeSearch {
     confirmations: u8,
     timeout: Duration,
     discovery: bool,
-    discovery_deadline: Option<Instant>,
+    round_deadline: Option<Instant>,
     lower: Option<usize>,
     upper: Option<usize>,
     previously_certified: Option<usize>,
+    rechecked_current: bool,
 }
 
 impl Default for ProbeSearch {
@@ -48,10 +129,11 @@ impl Default for ProbeSearch {
             confirmations: 0,
             timeout: INITIAL_TIMEOUT,
             discovery: false,
-            discovery_deadline: None,
+            round_deadline: None,
             lower: None,
             upper: None,
             previously_certified: None,
+            rechecked_current: false,
         }
     }
 }
@@ -70,10 +152,26 @@ impl ProbeSearch {
         self.discovery = true;
     }
 
-    /// One fresh echo suffices to recheck an already certified size. Falling back
-    /// after its failure still requires three independent base-size confirmations.
-    pub fn start_confirmation(&mut self, current: usize, base: usize) {
-        self.start(confirmation_budgets(current, base));
+    /// Recheck the certified size, then try at most two intermediate wire sizes
+    /// before the family floor. A smaller echo triggers one final recheck of the
+    /// current size before three fresh echoes can certify the smaller budget.
+    pub fn start_confirmation(&mut self, current: usize, outer_ipv6: bool) {
+        let base =
+            crate::protocol::data_frag::conservative_udp_payload_budget(outer_ipv6).min(current);
+        let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
+        let mut candidates = [1400, 1280]
+            .map(|mtu| mtu - ip_udp_overhead)
+            .into_iter()
+            .filter(|&budget| base < budget && budget < current)
+            .peekable();
+        let midpoint = (candidates.peek().is_none() && current - base > 1)
+            .then_some(base + (current - base) / 2);
+        self.start(
+            std::iter::once(current)
+                .chain(candidates)
+                .chain(midpoint)
+                .chain((base < current).then_some(base)),
+        );
         self.previously_certified = Some(current);
     }
 
@@ -82,10 +180,11 @@ impl ProbeSearch {
         self.challenge = None;
         self.confirmations = 0;
         self.discovery = false;
-        self.discovery_deadline = None;
+        self.round_deadline = None;
         self.lower = None;
         self.upper = None;
         self.previously_certified = None;
+        self.rechecked_current = false;
     }
 
     pub fn is_active(&self) -> bool {
@@ -97,15 +196,20 @@ impl ProbeSearch {
         self.discovery
     }
 
+    /// Select a probe. Its response timer and attempt count start only when the
+    /// socket accepts it, as reported by `record_send`.
     pub fn next_send(&mut self, now: Instant) -> Option<Challenge> {
-        if self.discovery {
-            let deadline = self
-                .discovery_deadline
-                .get_or_insert(now + GROW_SEARCH_TIMEOUT);
-            if now >= *deadline {
-                self.clear();
-                return None;
-            }
+        if !self.is_active() {
+            return None;
+        }
+        let round_timeout = if self.discovery {
+            GROW_SEARCH_TIMEOUT
+        } else {
+            CONFIRM_SEARCH_TIMEOUT
+        };
+        if now >= *self.round_deadline.get_or_insert(now + round_timeout) {
+            self.clear();
+            return None;
         }
         loop {
             if self.challenge.is_none() {
@@ -117,38 +221,68 @@ impl ProbeSearch {
                     deadline: now,
                 });
             }
-            let challenge = self.challenge.as_mut()?;
+            let challenge = self.challenge?;
             if challenge.sends != 0 && now < challenge.deadline {
                 return None;
             }
-            if challenge.sends >= SENDS {
-                if self.discovery {
-                    let failed = challenge.budget;
-                    self.upper = Some(self.upper.map_or(failed, |upper| upper.min(failed)));
-                    if let Some(lower) = self.lower {
-                        if lower >= failed {
-                            // A candidate that answered during discovery no longer
-                            // confirms: do not publish stale success after a path change.
-                            self.lower = None;
-                            self.candidates.clear();
-                        } else {
-                            self.candidates.clear();
-                            self.candidates.push_back(lower + (failed - lower) / 2);
-                        }
-                    }
-                }
-                self.challenge = None;
-                self.confirmations = 0;
-                continue;
+            let limit =
+                if self.rechecked_current && self.previously_certified == Some(challenge.budget) {
+                    1
+                } else {
+                    SENDS
+                };
+            if challenge.sends < limit {
+                return Some(challenge);
             }
-            challenge.sends += 1;
-            challenge.sent_at = now;
-            challenge.deadline = self
-                .discovery_deadline
-                .map_or(now + self.timeout, |deadline| {
-                    deadline.min(now + self.timeout)
+            self.reject_size(challenge.budget);
+        }
+    }
+
+    pub fn record_send(
+        &mut self,
+        token: u128,
+        sent_at: Instant,
+        result: io::Result<()>,
+        is_size_error: impl FnOnce(&io::Error) -> bool,
+    ) {
+        let Some(challenge) = self.challenge.as_mut().filter(|probe| probe.token == token) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                challenge.sends += 1;
+                challenge.sent_at = sent_at;
+                challenge.deadline = self.round_deadline.map_or(sent_at + self.timeout, |end| {
+                    end.min(sent_at + self.timeout)
                 });
-            return Some(*challenge);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) if is_size_error(&error) => {
+                let budget = challenge.budget;
+                self.reject_size(budget);
+            }
+            Err(_) => self.clear(),
+        }
+    }
+
+    fn reject_size(&mut self, budget: usize) {
+        self.challenge = None;
+        self.confirmations = 0;
+        if self.discovery {
+            self.upper = Some(self.upper.map_or(budget, |upper| upper.min(budget)));
+            if let Some(lower) = self.lower {
+                self.candidates.clear();
+                if lower < budget {
+                    self.candidates.push_back(lower + (budget - lower) / 2);
+                } else {
+                    // This candidate previously answered but now fails confirmation.
+                    self.lower = None;
+                }
+            }
         }
     }
 
@@ -166,6 +300,16 @@ impl ProbeSearch {
         }
         if challenge.sends == 1 {
             self.timeout = adapt_reply_timeout(self.timeout, now.duration_since(challenge.sent_at));
+        }
+        if let Some(current) = self
+            .previously_certified
+            .filter(|&current| !self.rechecked_current && current > budget)
+        {
+            self.rechecked_current = true;
+            self.candidates.push_front(budget);
+            self.candidates.push_front(current);
+            self.challenge = None;
+            return None;
         }
         self.confirmations += 1;
         if self.discovery && self.confirmations == 1 {
@@ -222,8 +366,117 @@ pub(crate) fn probe_ceiling(inner_mtu: i32, outer_overhead: usize, route_mtu: Op
         .clamp(minimum, maximum)
 }
 
-/// Read the connected carrier's kernel PMTU without changing the socket policy.
+/// Advertise a receiver limit independently of the sender's kernel MTU. The peer
+/// still has to certify anything above its family-safe downlink budget by probing.
 #[cfg(any(feature = "client", test))]
+pub(crate) fn receive_payload_ceiling(inner_mtu: i32, wrapper: usize, outer_ipv6: bool) -> u16 {
+    let datagram_overhead = crate::protocol::udp_frag::UDP_RECORD_PROBE_OVERHEAD + wrapper;
+    let ip_udp_overhead = if outer_ipv6 { 48 } else { 28 };
+    let max_probe = probe_ceiling(inner_mtu, ip_udp_overhead + datagram_overhead, None);
+    u16::try_from(max_probe as usize + datagram_overhead).expect("bounded UDP probe size")
+}
+
+/// IP/UDP overhead is a property of the outer address family.
+pub(crate) fn udp_payload_from_mtu(mtu: u32, ipv6: bool) -> Option<usize> {
+    (mtu as usize).checked_sub(if ipv6 { 48 } else { 28 })
+}
+
+/// One normal receive member per SO_REUSEPORT group sends only DF probes.
+/// Only probes can contend here, never receive or ordinary data transmission.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) type ProbeSender = std::sync::Mutex<std::sync::Arc<tokio::net::UdpSocket>>;
+
+/// Request synchronous local MTU evidence for one serialized probe. Disabling
+/// RECVERR purges the queue before another destination can use the socket.
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn set_probe_errors(
+    socket: &socket2::Socket,
+    ipv6: bool,
+    enabled: bool,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let (level, option) = if ipv6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_RECVERR)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_RECVERR)
+    };
+    let enabled = libc::c_int::from(enabled);
+    // SAFETY: the option value is a live integer with the expected size.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            option,
+            (&enabled as *const libc::c_int).cast(),
+            std::mem::size_of_val(&enabled) as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "server"))]
+pub(crate) fn probe_error_mtu(socket: &socket2::Socket, ipv6: bool) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut control = [0usize; 16];
+    let mut data = [0u8; 1];
+    let mut iovec = libc::iovec {
+        iov_base: data.as_mut_ptr().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: a zeroed msghdr is valid and all initialized buffers outlive recvmsg.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iovec;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control);
+    let received = unsafe {
+        libc::recvmsg(
+            socket.as_raw_fd(),
+            &mut message,
+            libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT,
+        )
+    };
+    if received < 0 || message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return None;
+    }
+    let (level, kind) = if ipv6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_RECVERR)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_RECVERR)
+    };
+    // SAFETY: libc's CMSG helpers traverse only the ancillary buffer described
+    // by message. Read the extended error only after checking its full length.
+    unsafe {
+        let mut header = libc::CMSG_FIRSTHDR(&message);
+        while !header.is_null() {
+            if (*header).cmsg_level == level
+                && (*header).cmsg_type == kind
+                && (*header).cmsg_len
+                    >= libc::CMSG_LEN(std::mem::size_of::<libc::sock_extended_err>() as _) as usize
+            {
+                let error = std::ptr::read_unaligned(
+                    libc::CMSG_DATA(header).cast::<libc::sock_extended_err>(),
+                );
+                // An asynchronous ICMP error can refer to an earlier peer.
+                if error.ee_origin == libc::SO_EE_ORIGIN_LOCAL
+                    && error.ee_errno == libc::EMSGSIZE as u32
+                    && error.ee_info > 0
+                {
+                    return Some(error.ee_info);
+                }
+            }
+            header = libc::CMSG_NXTHDR(&message, header);
+        }
+    }
+    None
+}
+
+/// Read the connected carrier's kernel PMTU without changing the socket policy.
+#[cfg(any(feature = "client", all(target_os = "linux", feature = "server"), test))]
 pub(crate) fn socket_path_mtu(socket: &tokio::net::UdpSocket, ipv6: bool) -> Option<u32> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -285,19 +538,79 @@ pub(crate) fn socket_path_mtu(socket: &tokio::net::UdpSocket, ipv6: bool) -> Opt
     }
 }
 
-/// Confirm the current datagram first. Only after its bounded retries fail does
-/// a separately confirmed base establish that a size-selective failure occurred.
-pub fn confirmation_budgets(current: usize, base: usize) -> Vec<usize> {
-    if current > base {
-        vec![current, base]
-    } else {
-        vec![base]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_shrink_retains_recovery_cadence_through_partial_growth() {
+        let mut policy = PathMtuPolicy::default();
+        policy.note_reduction(1472);
+        assert_eq!(policy.cap_mtu(None), None);
+        assert_eq!(policy.growth_interval(548, false), CONFIRM_INTERVAL);
+        assert_eq!(policy.growth_interval(1252, false), CONFIRM_INTERVAL);
+        assert_eq!(policy.growth_interval(1472, false), GROW_INTERVAL);
+    }
+
+    #[test]
+    fn emsgsize_without_a_smaller_kernel_hint_keeps_recovery_temporary() {
+        for ipv6 in [false, true] {
+            let overhead = if ipv6 { 48 } else { 28 };
+            let previous = 1500 - overhead;
+            let floor = crate::protocol::data_frag::conservative_udp_payload_budget(ipv6);
+            for hint in [None, Some(1500), Some(9000), Some(0), Some(overhead as u32)] {
+                let mut policy = PathMtuPolicy::default();
+                policy.note_size_error(previous, hint, ipv6);
+                assert_eq!(policy.cap_mtu(None), None);
+                assert_eq!(policy.cap_payload(previous, ipv6), previous);
+                assert_eq!(policy.growth_interval(floor, ipv6), CONFIRM_INTERVAL);
+                assert_eq!(policy.growth_interval(previous - 1, ipv6), CONFIRM_INTERVAL);
+                assert_eq!(policy.growth_interval(previous, ipv6), GROW_INTERVAL);
+            }
+        }
+    }
+
+    #[test]
+    fn emsgsize_kernel_ceiling_survives_cache_expiry_without_freezing_the_floor() {
+        for ipv6 in [false, true] {
+            let overhead = if ipv6 { 48 } else { 28 };
+            let mut policy = PathMtuPolicy::default();
+            policy.note_size_error(1500 - overhead, Some(1480), ipv6);
+            assert_eq!(policy.cap_mtu(None), Some(1480));
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1480));
+            assert_eq!(policy.cap_payload(1500, ipv6), 1480 - overhead);
+            let floor = crate::protocol::data_frag::conservative_udp_payload_budget(ipv6);
+            assert_eq!(policy.growth_interval(floor, ipv6), CONFIRM_INTERVAL);
+            assert_eq!(policy.growth_interval(1480 - overhead, ipv6), GROW_INTERVAL);
+            policy.note_size_error(1480 - overhead, Some(1460), ipv6);
+            policy.note_size_error(floor, None, ipv6);
+            assert_eq!(policy.cap_mtu(Some(9000)), Some(1460));
+        }
+    }
+
+    #[test]
+    fn receive_size_evidence_is_distinct_from_an_ordinary_kernel_hint() {
+        for ipv6 in [false, true] {
+            let mut policy = PathMtuPolicy::default();
+            assert_eq!(policy.cap_mtu(Some(1480)), Some(1480));
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1500));
+            policy.note_kernel_size_error(0, ipv6);
+            assert_eq!(policy.cap_mtu(None), None);
+            policy.note_kernel_size_error(1480, ipv6);
+            assert_eq!(policy.cap_mtu(None), Some(1480));
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1480));
+            policy.note_kernel_size_error(1500, ipv6);
+            assert_eq!(policy.cap_mtu(Some(9000)), Some(1480));
+            policy.note_kernel_size_error(1460, ipv6);
+            assert_eq!(policy.cap_mtu(Some(1500)), Some(1460));
+        }
+    }
+
+    fn send(search: &mut ProbeSearch, now: Instant) -> Option<Challenge> {
+        let probe = search.next_send(now)?;
+        search.record_send(probe.token, now, Ok(()), |_| false);
+        search.challenge
+    }
 
     #[test]
     fn outer_ceiling_does_not_inherit_small_inner_mtu() {
@@ -316,7 +629,7 @@ mod tests {
             let mut result = None;
             let mut echoes = Vec::new();
             for _ in 0..120 {
-                let Some(probe) = search.next_send(now) else {
+                let Some(probe) = send(&mut search, now) else {
                     break;
                 };
                 if probe.budget <= limit {
@@ -347,7 +660,7 @@ mod tests {
         let mut now = Instant::now();
         let mut replied_to_hint = false;
         for _ in 0..80 {
-            let Some(probe) = search.next_send(now) else {
+            let Some(probe) = send(&mut search, now) else {
                 break;
             };
             if probe.budget == 1400 && !replied_to_hint {
@@ -364,66 +677,143 @@ mod tests {
     }
 
     #[test]
-    fn current_confirmation_is_one_echo_but_downgrade_is_three() {
+    fn successful_current_confirmation_needs_one_echo() {
         let now = Instant::now();
         let mut search = ProbeSearch::default();
-        search.start_confirmation(1464, 548);
-        let current = search.next_send(now).unwrap();
-        assert_eq!(search.acknowledge(current.token, 1464, now), Some(1464));
-        search.start_confirmation(1464, 548);
-        search.next_send(now).unwrap();
-        search.next_send(now + INITIAL_TIMEOUT).unwrap();
-        let mut now = now + INITIAL_TIMEOUT * 2;
-        for index in 0..3 {
-            let base = search.next_send(now).unwrap();
-            assert_eq!(base.budget, 548);
-            assert_eq!(
-                search.acknowledge(base.token, 548, now),
-                (index == 2).then_some(548)
-            );
-            now += Duration::from_millis(20);
+        search.start_confirmation(1472, false);
+        let current = send(&mut search, now).unwrap();
+        assert_eq!(search.acknowledge(current.token, 1472, now), Some(1472));
+    }
+
+    #[test]
+    fn confirmation_certifies_intermediate_before_the_floor() {
+        for (outer_ipv6, limit) in [(false, 1252), (true, 1352), (false, 548)] {
+            let mut search = ProbeSearch::default();
+            search.start_confirmation(1472, outer_ipv6);
+            let mut now = Instant::now();
+            let mut echoes = Vec::new();
+            let confirmed = loop {
+                let probe = send(&mut search, now).expect("must reach a working size");
+                if probe.budget <= limit {
+                    echoes.push((probe.budget, probe.token));
+                    if let Some(size) = search.acknowledge(probe.token, probe.budget, now) {
+                        break size;
+                    }
+                } else {
+                    now = probe.deadline;
+                }
+            };
+            assert_eq!(confirmed, limit);
+            assert_eq!(echoes.len(), 4, "comparison plus three fresh echoes");
+            assert!(echoes.iter().all(|(budget, _)| *budget == limit));
+            assert!(echoes.windows(2).all(|pair| pair[0].1 != pair[1].1));
+            assert!(!search.is_active());
         }
     }
 
     #[test]
-    fn current_failure_requires_a_separately_confirmed_base() {
+    fn transient_loss_rechecks_current_size_before_downgrading() {
         let start = Instant::now();
         let mut search = ProbeSearch::default();
-        search.start(confirmation_budgets(1460, 548));
-        let first = search.next_send(start).unwrap();
-        assert_eq!(first.budget, 1460);
-        assert!(search.next_send(start + INITIAL_TIMEOUT / 2).is_none());
-        let retry = search.next_send(start + INITIAL_TIMEOUT).unwrap();
-        assert_eq!(first.token, retry.token);
-        let mut now = start + INITIAL_TIMEOUT * 2;
-        for index in 0..3 {
-            let base = search.next_send(now).unwrap();
-            assert_eq!(base.budget, 548);
-            assert_ne!(base.token, first.token);
-            assert_eq!(search.acknowledge(first.token, 548, now), None);
-            now += Duration::from_millis(20);
-            assert_eq!(
-                search.acknowledge(base.token, 548, now),
-                (index == 2).then_some(548)
-            );
-        }
-        assert!(!search.is_active());
-    }
-
-    #[test]
-    fn expired_echo_does_not_confirm_current_size() {
-        let start = Instant::now();
-        let mut search = ProbeSearch::default();
-        search.start_confirmation(1464, 548);
-        search.next_send(start).unwrap();
-        let retry = search.next_send(start + INITIAL_TIMEOUT).unwrap();
+        search.start_confirmation(1472, false);
+        let initial = send(&mut search, start).unwrap();
+        let retry = send(&mut search, initial.deadline).unwrap();
+        assert_eq!(initial.token, retry.token);
         assert_eq!(
             search.acknowledge(retry.token, retry.budget, retry.deadline),
             None
         );
-        let base = search.next_send(retry.deadline).unwrap();
-        assert_eq!(base.budget, 548);
-        assert_ne!(base.token, retry.token);
+        let middle = send(&mut search, retry.deadline).unwrap();
+        assert_eq!(middle.budget, 1372);
+        assert_eq!(
+            search.acknowledge(middle.token, middle.budget, retry.deadline),
+            None
+        );
+        let recheck = send(&mut search, retry.deadline).unwrap();
+        assert_eq!(recheck.budget, initial.budget);
+        assert_ne!(recheck.token, initial.token);
+        assert_eq!(
+            search.acknowledge(recheck.token, recheck.budget, retry.deadline),
+            Some(1472)
+        );
+    }
+
+    #[test]
+    fn socket_backpressure_does_not_consume_a_send_or_start_its_timer() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1472, false);
+        let selected = search.next_send(start).unwrap();
+        for tick in 0..12 {
+            let now = start + TICK * tick;
+            let probe = search.next_send(now).unwrap();
+            assert_eq!(probe.token, selected.token);
+            assert_eq!(probe.sends, 0);
+            search.record_send(
+                probe.token,
+                now,
+                Err(io::ErrorKind::WouldBlock.into()),
+                |_| false,
+            );
+            assert_eq!(search.acknowledge(probe.token, probe.budget, now), None);
+        }
+        let now = start + TICK * 12;
+        let first = send(&mut search, now).unwrap();
+        assert_eq!(first.sends, 1);
+        assert_eq!(first.deadline, now + INITIAL_TIMEOUT);
+        let retry = search.next_send(first.deadline).unwrap();
+        search.record_send(
+            retry.token,
+            first.deadline,
+            Err(io::ErrorKind::WouldBlock.into()),
+            |_| false,
+        );
+        let later = first.deadline + TICK;
+        let retry = send(&mut search, later).unwrap();
+        assert_eq!(retry.sends, 2);
+        assert_eq!(
+            search.acknowledge(retry.token, retry.budget, later),
+            Some(1472)
+        );
+    }
+
+    #[test]
+    fn persistent_socket_backpressure_expires_the_round() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1472, false);
+        let probe = search.next_send(start).unwrap();
+        search.record_send(
+            probe.token,
+            start,
+            Err(io::ErrorKind::WouldBlock.into()),
+            |_| false,
+        );
+        assert!(search.next_send(start + CONFIRM_SEARCH_TIMEOUT).is_none());
+        assert!(!search.is_active());
+    }
+
+    #[test]
+    fn only_a_local_size_error_advances_the_ladder_without_timeout() {
+        let start = Instant::now();
+        let mut search = ProbeSearch::default();
+        search.start_confirmation(1472, false);
+        let probe = search.next_send(start).unwrap();
+        search.record_send(
+            probe.token,
+            start,
+            Err(io::Error::other("size error")),
+            |_| true,
+        );
+        let middle = search.next_send(start).unwrap();
+        assert_eq!(middle.budget, 1372);
+        search.record_send(
+            middle.token,
+            start,
+            Err(io::ErrorKind::NotConnected.into()),
+            |_| false,
+        );
+        assert!(!search.is_active());
     }
 
     #[test]
@@ -456,7 +846,7 @@ mod tests {
                     return;
                 }
             }
-            if let Some(challenge) = search.next_send(now) {
+            if let Some(challenge) = send(&mut search, now) {
                 if challenge.budget <= 1368 {
                     replies.push_back((now + rtt, challenge.token, challenge.budget));
                 }
@@ -470,20 +860,20 @@ mod tests {
         let mut search = ProbeSearch::default();
         search.start_discovery([1472, 548]);
         let start = Instant::now();
-        search.next_send(start).unwrap();
-        assert!(search.next_send(start + GROW_SEARCH_TIMEOUT).is_none());
+        send(&mut search, start).unwrap();
+        assert!(send(&mut search, start + GROW_SEARCH_TIMEOUT).is_none());
         assert!(!search.is_active());
     }
 
     #[test]
     fn complete_outage_has_no_certified_downgrade() {
         let mut search = ProbeSearch::default();
-        search.start(confirmation_budgets(1460, 548));
+        search.start_confirmation(1472, false);
         let start = Instant::now();
-        for index in 0..4 {
-            assert!(search.next_send(start + INITIAL_TIMEOUT * index).is_some());
+        for index in 0..8 {
+            assert!(send(&mut search, start + INITIAL_TIMEOUT * index).is_some());
         }
-        assert!(search.next_send(start + INITIAL_TIMEOUT * 4).is_none());
+        assert!(send(&mut search, start + INITIAL_TIMEOUT * 8).is_none());
         assert!(!search.is_active());
     }
 
@@ -492,10 +882,10 @@ mod tests {
         let mut search = ProbeSearch::default();
         let start = Instant::now();
         search.start([1460]);
-        let old = search.next_send(start).unwrap();
+        let old = send(&mut search, start).unwrap();
         search.clear();
         search.start([548]);
-        let fresh = search.next_send(start).unwrap();
+        let fresh = send(&mut search, start).unwrap();
         assert_eq!(search.acknowledge(old.token, old.budget, start), None);
         assert_eq!(
             search.acknowledge(

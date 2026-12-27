@@ -517,7 +517,7 @@ impl PeerConsent {
             observation_changed: Default::default(),
             addresses,
             listen_port,
-            key: Arc::new(Zeroizing::new(KeyPair::generate()?)),
+            key: Arc::new(Zeroizing::new(super::peer_wire::generate_identity_key()?)),
             last_demand: None,
             keep_idle: false,
             retry_after: None,

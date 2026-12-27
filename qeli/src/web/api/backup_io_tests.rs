@@ -57,6 +57,7 @@ fn native_backup_preflight_io_and_cancel_ownership() {
             let request = tokio::spawn(download_backup(
                 axum::extract::State(state.clone()),
                 auth::AuthGuard,
+                axum::extract::Query(BackupQuery::default()),
             ));
             if cancel {
                 tokio::time::timeout(Duration::from_secs(5), async {

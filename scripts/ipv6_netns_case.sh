@@ -16,7 +16,7 @@ FLAVOR=${7:-base}
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 usage() {
-  echo "usage: $0 <qeli-binary> <outer:4|6> <inner:4|6|dual> <tcp|udp> <fake-tls|quic> <full|split> [base|tap|tapdual|legacy|dns4|dns6|pmtu|mtu]" >&2
+  echo "usage: $0 <qeli-binary> <outer:4|6> <inner:4|6|dual> <tcp|udp> <fake-tls|quic> <full|split> [base|tap|tapdual|legacy|dns4|dns6|pmtu|pmtu-fixed|mtu]" >&2
 }
 
 case "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" in
@@ -28,14 +28,16 @@ case "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" in
   *) usage; exit 2 ;;
 esac
 
+MTU_CASE=0
 case "$FLAVOR" in
   base) ;;
   tap) [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:6:tcp:fake-tls:full" ] || { usage; exit 2; } ;;
   tapdual) [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:dual:tcp:fake-tls:full" ] || { usage; exit 2; } ;;
   legacy) [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:4:tcp:fake-tls:full" ] || { usage; exit 2; } ;;
   dns4|dns6) [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:dual:tcp:fake-tls:full" ] || { usage; exit 2; } ;;
-  pmtu) [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:6:udp:quic:full" ] || { usage; exit 2; } ;;
-  mtu) [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:6:udp:quic:full" ] || { usage; exit 2; } ;;
+  pmtu|pmtu-fixed|mtu)
+    [ "$OUTER:$INNER:$TRANSPORT:$WIRE:$ROUTING" = "4:6:udp:quic:full" ] || { usage; exit 2; }
+    MTU_CASE=1 ;;
   *) usage; exit 2 ;;
 esac
 
@@ -144,7 +146,7 @@ ip netns exec "$RTR_NS" ip link set "$RTR_C_IF" up
 ip netns exec "$RTR_NS" ip link set "$RTR_S_IF" up
 ip netns exec "$SRV_NS" ip link set "$SRV_IF" up
 
-if [ "$FLAVOR" = pmtu ] || [ "$FLAVOR" = mtu ]; then
+if [ "$MTU_CASE" = 1 ]; then
   ip netns exec "$CLI_NS" ip link set "$CLI_IF" mtu 1280
   ip netns exec "$RTR_NS" ip link set "$RTR_C_IF" mtu 1280
 fi
@@ -241,7 +243,7 @@ PY_CHECK_PRIVATE
 fi
 
 # Optional Q21 wire observation runs only inside this fixture's router namespace.
-if [ "${QELI_PACKET_AUDIT:-0}" = 1 ] && { [ "$FLAVOR" = pmtu ] || [ "$FLAVOR" = mtu ]; }; then
+if [ "${QELI_PACKET_AUDIT:-0}" = 1 ] && [ "$MTU_CASE" = 1 ]; then
   ip netns exec "$RTR_NS" python3 "$SCRIPT_DIR/audit_outer_udp_capture.py" "$RTR_C_IF" \
     "$WORK/outer-capture.log" >"$WORK/outer-capture-process.log" 2>&1 &
   CAPTURE_PID=$!
@@ -326,6 +328,8 @@ dns.upstream_protocol = ${QELI_DNS_UPSTREAM_PROTOCOL:-udp}"
 fi
 if [ "$FLAVOR" = mtu ]; then
   CLIENT_MTU=1280
+elif [ "$FLAVOR" = pmtu-fixed ]; then
+  CLIENT_MTU=1400
 fi
 CLIENT_KILL_SWITCH=false
 if [ "$ROUTING" = full ] && [ -n "${QELI_MIXED_FIREWALL_CONFIG:-}" ]; then CLIENT_KILL_SWITCH=true; fi
@@ -524,6 +528,16 @@ if [ "$ACTIVE_CHECKS" = 4 ] || [ "$ACTIVE_CHECKS" = dual ]; then
     "ip netns exec $CLI_NS ip -4 addr show dev $TUN_IF | grep -q '10.86.0.2/$CLIENT_IPV4_PREFIX'"
   check_eventually "IPv4 target route uses the tunnel" \
     "ip netns exec $CLI_NS ip -4 route get 198.18.46.1 | grep -q 'dev $TUN_IF'"
+  if [ "$TRANSPORT:$WIRE" = udp:quic ]; then
+    # TUN addresses and routes appear before the UDP runtime adopts the
+    # network transaction. Require real reader readiness before probing;
+    # a reader that never starts still fails this case.
+    if wait_for 100 "grep -Eq 'TUN reader (registered with the transport runtime|started)' '$WORK/client.log'"; then
+      ok "UDP QUIC tunnel reader is active before the IPv4 traffic check"
+    else
+      bad "UDP QUIC tunnel reader is active before the IPv4 traffic check"
+    fi
+  fi
   check "inner IPv4 traffic crosses the tunnel" \
     "ip netns exec $CLI_NS ping -4 -c3 -W2 198.18.46.1"
 fi
@@ -614,9 +628,13 @@ if [ -n "$DNS_UPSTREAM" ]; then
   check_eventually "the configured IPv$DNS_UPSTREAM_FAMILY upstream received A and AAAA" \
     "grep -q 'qtype=A ' $WORK/dns-upstream.log && grep -q 'qtype=AAAA ' $WORK/dns-upstream.log"
 fi
-if [ "$FLAVOR" = pmtu ]; then
+if [ "$FLAVOR" = pmtu ] || [ "$FLAVOR" = pmtu-fixed ]; then
+  # PACKET_MUX limits auto MTU to the probed capacity, with an IPv6 floor.
+  # The same path must also carry a manually selected 1400 via DATA_FRAG.
+  EXPECTED_MTU=1280
+  if [ "$FLAVOR" = pmtu-fixed ]; then EXPECTED_MTU=1400; fi
   check_eventually "uplink PMTU certified the 1280-byte outer path" \
-    "grep -q 'UDP path probe: inner MTU 1400, uplink UDP payload budget' $WORK/client.log"
+    "grep -q 'UDP path probe: inner MTU $EXPECTED_MTU, uplink UDP payload budget .*DATA_FRAG_V1=true' $WORK/client.log"
   check_eventually "downlink PMTU certified the 1280-byte outer path" \
     "grep -q 'reverse-probe certified UDP downlink budget.*(was 548)' $WORK/server.log"
   UPLINK_BUDGET=$(sed -n 's/.*uplink UDP payload budget \([0-9][0-9]*\).*/\1/p' "$WORK/client.log" | tail -n1)
@@ -625,10 +643,15 @@ if [ "$FLAVOR" = pmtu ]; then
     "python3 '$SCRIPT_DIR/audit_outer_udp_capture.py' --validate-budget '$UPLINK_BUDGET'"
   check "downlink budget fits the 1280-byte carrier" \
     "python3 '$SCRIPT_DIR/audit_outer_udp_capture.py' --validate-budget '$DOWNLINK_BUDGET'"
-  check "auto MTU keeps the negotiated 1400-byte inner TUN" \
-    "test \"\$(ip netns exec $CLI_NS cat /sys/class/net/$TUN_IF/mtu)\" = 1400"
-  check "a 1400-byte inner IPv6 packet crosses the certified path via DATA_FRAG" \
-    "ip netns exec $CLI_NS ping -6 -M do -s 1352 -c3 -W2 fd46:ffff::1"
+  check "$FLAVOR selects a $EXPECTED_MTU-byte inner TUN" \
+    "test \"\$(ip netns exec $CLI_NS cat /sys/class/net/$TUN_IF/mtu)\" = $EXPECTED_MTU"
+  if [ "$FLAVOR" = pmtu ]; then
+    check "auto MTU uses the server's 1400 as a ceiling, not a fixed value" \
+      "grep -q 'server push: mtu 1400 accepted as the ceiling; path probe selected 1280' $WORK/client.log"
+  fi
+  # Subtract the IPv6 and ICMPv6 headers; do not allow sender fragmentation.
+  check "a $EXPECTED_MTU-byte inner IPv6 packet crosses the certified path via DATA_FRAG" \
+    "ip netns exec $CLI_NS ping -6 -M do -s $((EXPECTED_MTU - 48)) -c3 -W2 fd46:ffff::1"
 fi
 if [ "$FLAVOR" = mtu ]; then
   check "client TUN uses the IPv6 minimum MTU" \

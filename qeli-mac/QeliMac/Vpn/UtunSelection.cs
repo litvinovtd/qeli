@@ -16,6 +16,12 @@ internal static class UtunSelection
             && number is >=0 and <=MaxNumber && name=="utun"+number.ToString(CultureInfo.InvariantCulture)) return number;
         throw new InvalidDataException(Loc.T("MacUtunInvalid"));
     }
+    internal static string? ForSave(string? text, string? previous)
+    {
+        var value = FromEditor(text);
+        return value == "auto" && string.IsNullOrWhiteSpace(previous) ? previous : value;
+    }
+
     internal static string FromEditor(string? text)
     {
         string value=(text ?? "").Trim();

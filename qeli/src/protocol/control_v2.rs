@@ -47,7 +47,7 @@ pub const TYPE_PATH_RESPONSE: u8 = 0x22;
 pub const TYPE_PATH_COMMIT: u8 = 0x23;
 pub const TYPE_PATH_ABORT: u8 = 0x24;
 pub const TYPE_CLOSE_SESSION: u8 = 0x25;
-pub const TYPE_SESSION_REVOKED: u8 = 0x26;
+// 0x26 remains reserved. Session revocation uses TYPE_KICK.
 pub const TYPE_KICK: u8 = 0x27;
 
 /// A part is deliberately much smaller than the maximum PacketCodec plaintext. That leaves a

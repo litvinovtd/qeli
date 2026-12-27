@@ -437,7 +437,7 @@ The hook writes `/opt/var/run/qeli.opkgtun.applied` (0600) only after all ndm co
 
 ## Maintainer host verification
 
-`python scripts/keenetic_verify.py` uses `QELI_LAB_PASS`, optional `QELI_LAB_SERVER` (default10.66.116.11) and `QELI_LAB_USER` (defaultroot). It builds in a new private `/var/tmp/qeli-keenetic-verify.*` directory with its own target, locked dependencies and one compiler job; services remain running. The printed directory is retained for inspection and should be removed after use. Exit0 means host build/tests/Clippy/graph/ELF/hash passed; exit1 means verification/connect/close failure; exit2 means credentials missing. Host success does not certify MIPS/ARM ABI or firmware. [Audit details](../reports/audit-0.8.2/AUDIT-Q31-OPENWRT-CONTROLS.md).
+`python scripts/keenetic_verify.py` uses `QELI_LAB_SSH_KEY` (default `~/.ssh/id_ed25519`), optional `QELI_LAB_BUILD` (VM302 by default) and `QELI_LAB_USER` (default `root`). It builds in a new private `/var/tmp/qeli-keenetic-verify.*` directory with its own target, locked dependencies and one compiler job; services remain running. The printed directory is retained for inspection and should be removed after use. Exit0 means host build/tests/Clippy/graph/ELF/hash passed; exit1 means verification, connection or close failure. Host success does not certify MIPS/ARM ABI or firmware. [Audit details](../reports/audit-0.8.2/AUDIT-Q31-OPENWRT-CONTROLS.md).
 
 
 ## Gateway ownership through the core INI parser

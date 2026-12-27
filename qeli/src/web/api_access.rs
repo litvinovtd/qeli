@@ -105,6 +105,15 @@ impl RequiredAccess {
     }
 }
 
+// Metadata for the method catalogue; authorization still uses the same policy.
+pub(in crate::web) fn required_scope(method: &axum::http::Method, path: &str) -> &'static str {
+    match RequiredAccess::for_request(method, path) {
+        RequiredAccess::Monitoring => "monitoring",
+        RequiredAccess::VpnOperator => "vpn_operator",
+        RequiredAccess::Administrator => "admin",
+    }
+}
+
 pub(super) async fn require_bearer(
     State(state): State<Arc<ServerState>>,
     Extension(TokenStore(path)): Extension<TokenStore>,
@@ -297,6 +306,11 @@ mod tests {
         for (method, path, monitor, operator) in [
             (Method::GET, "/ready", true, true),
             (Method::GET, "/metrics", true, true),
+            (Method::GET, "/statistics/users", false, false),
+            (Method::GET, "/statistics/profiles", false, false),
+            (Method::GET, "/statistics/profiles/export", false, false),
+            (Method::GET, "/statistics/users/export", false, false),
+            (Method::GET, "/statistics/sessions/alice", false, false),
             (Method::GET, "/users", false, true),
             (Method::PUT, "/users/alice", false, true),
             (Method::POST, "/clients/alice/kick", false, true),
@@ -320,6 +334,18 @@ mod tests {
         ] {
             let access = RequiredAccess::for_request(&method, path);
             assert!(access.allows(Scope::Admin), "{method} {path}");
+            let expected_scope = if monitor {
+                "monitoring"
+            } else if operator {
+                "vpn_operator"
+            } else {
+                "admin"
+            };
+            assert_eq!(
+                required_scope(&method, path),
+                expected_scope,
+                "{method} {path}"
+            );
             assert_eq!(access.allows(Scope::Monitoring), monitor, "{method} {path}");
             assert_eq!(
                 access.allows(Scope::VpnOperator),
@@ -678,6 +704,11 @@ mod tests {
                 "/clients/alice/kick",
                 json!({"profile":42}),
                 "profile must be a string",
+            ),
+            (
+                "/clients/alice/kick",
+                json!({"reconnect_allowed":"true"}),
+                "reconnect_allowed must be a boolean",
             ),
             (
                 "/clients/alice/kick",

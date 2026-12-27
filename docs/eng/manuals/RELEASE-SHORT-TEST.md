@@ -118,7 +118,9 @@ For the iperf TCP receiver, the analyzer also requires live `rb/tb` samples of
 the data connection (`bytes_received` above 1 MB), excluding the control connection;
 missing evidence fails full v2 admission.
 
-The Qeli UDP receive floor is a 4 MiB request. Linux doubles explicit `SO_RCVBUF`
+This test requires a Qeli UDP receive request of at least 4 MiB. This is a test
+threshold, not the server's 2 MiB [auto-mode](UDP-BUFFERS.md) starting request.
+Linux doubles explicit `SO_RCVBUF`
 accounting, so `ss rb >= 8388608` is required (normalized `rb/2 >= 4 MiB`). A new
 iperf UDP socket without `-w` uses `rmem_default`: require `ss rb >= 4194304`
 **without dividing/doubling it again**. These are kernel-accounted bytes, not

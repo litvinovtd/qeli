@@ -1,7 +1,8 @@
 """One explicit toolchain/flag policy for router helpers; not a hermetic build."""
+from pathlib import Path
 import re
 import shlex
-from native_lab import LabConnection, ensure_rust_targets
+from native_lab import LabConnection, ensure_rust_targets, native_environment
 from native_repro import (DEFAULT_RUST_TOOLCHAIN, DEFAULT_ZIG_VERSION,
                           DEFAULT_CARGO_ZIGBUILD_VERSION)
 
@@ -40,7 +41,13 @@ def router_client_features(target):
         raise ValueError("unsupported router build target")
     # The peer TLS backend supports the ARM and x86 targets. Keep the
     # existing standalone relay path on little-endian MIPS.
-    return "client-bin" if TARGETS[target] else "client-bin,experimental-peer-client"
+    features = "client-bin" if TARGETS[target] else "client-bin,experimental-peer-client"
+    # Qualified on the ARM64 Linux router: reuse the existing server record
+    # provider without changing the protocol. Other architectures stay portable
+    # until their cross builds and runtime measurements have been qualified.
+    if target == "aarch64-unknown-linux-musl":
+        features += ",native-record-aead"
+    return features
 
 def _toolchain_present(inventory, pin):
     return any(line.split() and (line.split()[0] == pin or
@@ -52,7 +59,7 @@ def ensure_router_toolchain(client, targets):
     selected = tuple(targets)
     if not selected or any(target not in TARGETS for target in selected):
         raise ValueError("unsupported router toolchain targets")
-    connection = LabConnection(client)
+    connection = LabConnection(client, native_environment())
     zig = connection.checked("zig version", "router Zig version", timeout=30)
     if zig != ROUTER_ZIG:
         raise RuntimeError(f"router Zig must be {ROUTER_ZIG}, found {zig!r}")
@@ -99,20 +106,32 @@ def ensure_router_toolchain(client, targets):
     identities["cargo-zigbuild"] = executable
     return identities
 
-def _pinned_cargo_environment(remote_root, pin, flags):
+def router_zig_setup(wrapper):
+    """Install the exact committed adapter in an owned remote/CI build directory."""
+    source = Path(__file__).with_name("router_zig.py").read_text(encoding="utf-8")
+    return (f"(umask 077 && printf %s {shlex.quote(source)} > {shlex.quote(wrapper)}) && "
+            f"chmod 700 {shlex.quote(wrapper)}")
+
+
+def _pinned_cargo_environment(remote_root, pin, flags, zig_wrapper=None):
     # +pin selects Cargo, but Cargo may still select build.rustc from config.
     # Resolve the same pin explicitly; a failed/invalid resolution stops first.
     # Owned mktemp source paths otherwise enter file!()/panic locations and LLVM output.
     flags = (flags + " " if flags else "") + f"--remap-path-prefix={remote_root}=/usr/src/qeli"
     profile_env = " ".join(key + "=" + shlex.quote(value)
                            for key, value in router_release_environment().items())
+    # cargo-zigbuild 0.23 prefers an ambient Python ziglang package over
+    # ZIG_PATH. Disable that discovery to keep the verified native Zig pin.
+    zig_env = (f"CARGO_ZIGBUILD_PYTHON_PATH=/bin/false "
+               f"CARGO_ZIGBUILD_ZIG_PATH={shlex.quote(zig_wrapper)} "
+               if zig_wrapper else "")
     return (f'QELI_ROUTER_RUSTC="$(rustup which --toolchain {pin} rustc)" && '
             'test -x "$QELI_ROUTER_RUSTC" && '
             "env -u CARGO_ENCODED_RUSTFLAGS -u RUSTC -u CARGO_BUILD_RUSTC "
             "-u CARGO_BUILD_RUSTFLAGS "
             'RUSTC="$QELI_ROUTER_RUSTC" '
             "RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' "
-            f"{profile_env} "
+            f"{profile_env} {zig_env}"
             f"RUSTFLAGS={shlex.quote(flags)} "
             f"CARGO_TARGET_DIR={shlex.quote(remote_root + '/target')} "
             f"CARGO_BUILD_BUILD_DIR={shlex.quote(remote_root + '/target')} "
@@ -134,7 +153,9 @@ def router_cargo_prefix(remote_root, target):
         raise ValueError("unsafe router build root")
     pin = ROUTER_NIGHTLY if TARGETS[target] else ROUTER_RUST
     flags = "-C link-arg=-msoft-float" if TARGETS[target] else ""
-    return _pinned_cargo_environment(remote_root, pin, flags)
+    wrapper = remote_root + "/router-zig"
+    return (router_zig_setup(wrapper) + " && " +
+            _pinned_cargo_environment(remote_root, pin, flags, zig_wrapper=wrapper))
 
 
 def router_build_command(remote_root, target, binary="qeli-client"):
@@ -147,11 +168,22 @@ def router_build_command(remote_root, target, binary="qeli-client"):
             f"--no-default-features --features {router_client_features(target)} --target {target} 2>&1")
 
 
-if __name__ == "__main__":
+def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--print-release-profile", action="store_true", required=True,
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--print-release-profile", action="store_true",
                         help="print the common standalone router release environment")
-    parser.parse_args()
-    for key, value in router_release_environment().items():
-        print(key + "=" + value)
+    output.add_argument("--print-features", choices=tuple(TARGETS), metavar="TARGET",
+                        help="print the canonical client feature set for one router target")
+    args = parser.parse_args(argv)
+    if args.print_features:
+        print(router_client_features(args.print_features))
+    else:
+        for key, value in router_release_environment().items():
+            print(key + "=" + value)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

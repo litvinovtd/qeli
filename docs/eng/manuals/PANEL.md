@@ -1,7 +1,7 @@
 # qeli web panel — installation & usage
 
-> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
-> package version covered by this guide **0.8.7**.
+> **Documentation status:** current development tree **0.8.8**; planned full-IPv6 release **0.8.8**;
+> package version covered by this guide **0.8.8**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -232,7 +232,7 @@ sits at the bottom of the sidebar (and in the corner of the login page).
   PMTU probing) — see [CONFIG.md](CONFIG.md) → "sysctl + iptables". The
   `install-qeli-server.sh` installer does this automatically.
 - **Live clients** — who's connected (profile, IP, peer, client build, uptime, traffic,
-  limit), with **Kick** and **Set bandwidth**. Per-profile filter, 10s auto-refresh.
+  limit), with **End session** and **Set bandwidth**. Per-profile filter, configurable auto-refresh (10s by default).
   The **Client** column shows the version and platform each session reports over the
   tunnel (e.g. `0.7.14 android`) — the quick answer to "who still has to update". A dash
   means the client does not report one: every build that predates the feature, and the
@@ -249,20 +249,162 @@ totals **once a second** and keeps a 300-point ring buffer (= 5 minutes). The en
 are `/api/system` (latest snapshot) and `/api/metrics` (the history the chart draws) —
 nothing parses `/proc` per request.
 
-- **Host load** — CPU % (and the core count), RAM % plus absolute used / total, load
-  average (1/5/15), used-space percentage of `/`, a **qeli proc** line (the data-plane
-  worker's pid, its top-style CPU %, where 100% is one fully busy core, and RSS), **WAN net**
-  — ↓/↑ Mbps across the host's physical interfaces (`lo`, `vpn*`, `tun*` are skipped so the
-  tunnel isn't counted twice), and **conns · uptime** — established TCP sockets and UDP
-  sockets owned by that worker, plus host uptime. Unrelated services in the same network
-  namespace are not counted. If the sampler is unreachable the heading shows "· unavailable".
-- **Tunnel throughput** — the aggregate rate across all live sessions (↓ server→client,
-  ↑ client→server) and a 5-minute chart labelled with the peak. The **Load overlay** button
-  overlays host CPU % (dashed) and the client count (dotted).
+- The header displays CPU, RAM, disk and data-plane worker RSS with load-dependent
+  colours. Select a resource to switch its graph.
+- **Traffic and load** switches between VPN, WAN and resource graphs with current
+  and peak values. WAN accounts for the host's physical interfaces rather than the
+  tunnel traffic.
+- The compact overview shows profile readiness, sessions, direct pairs, losses
+  over the past 60 seconds and roaming. Connection tabs separate incoming,
+  outgoing and direct connections. Accounted traffic includes persisted counters
+  from disconnected users. Select the status refresh interval in the header
+  (5/10/15/30/60 s). Unavailable data is not displayed as zero. Returning to the
+  tab, waking the browser or resuming polling requests a fresh snapshot; inbound
+  session actions remain disabled until it is available. Freshness accounts for
+  the chosen interval and the response budget. A pending kick blocks another
+  kick for the same account and profile.
 
-Below them are the *Connected clients / Active profiles / Total sent / Total received*
-tiles, the per-profile cards and the live-client table (10 s refresh). On narrow screens the
-session list shows cards with the connection details and actions.
+### Statistics history
+
+Open **Settings → Statistics** at the bottom of the sidebar. Recording is
+disabled by default. When enabled, Qeli stores historical observations in
+the separate local SQLite database `/var/lib/qeli/statistics.sqlite3`.
+Use an individual absolute `QELI_STATISTICS_FILE` for multiple instances.
+Keep this database, which contains user names and diagnostic data, in a
+private directory on persistent storage.
+
+The live five-minute chart works independently of recording. The chart
+offers 5 and 15 minutes, 1, 6 and 24 hours; longer windows display averaged
+values while retaining peaks. Default retention: second-level metrics for
+1 hour, minute-level metrics for 30 days, five-minute metrics for 365 days;
+five-minute user traffic for 30 days, daily user aggregates for 365 days,
+and completed sessions for 30 days. All retention periods are configurable.
+Disabling recording retains existing data; expired rows are pruned only
+while recording is enabled.
+
+VPN and WAN rates retain their measured precision before SQLite aggregation;
+the graph formats the values only for display. Previously quantized history is
+not reconstructed. If the current host snapshot is unavailable, stored history
+and its point inspection remain available; a failed history refresh retains the
+last successful window and marks it as stale.
+
+Settings saves are conditional on the revision read when the dialog was opened.
+If another administrator changes the settings, reload and review the new values
+before saving again. In particular, a stale dialog cannot silently re-enable recording.
+
+**Settings → Statistics → Storage limit** allows 16–4096 MiB for the SQLite main
+database, independent of retention. An empty field inherits
+`QELI_STATISTICS_MAX_MIB` or 256 MiB if unset. An explicit setting persists
+in SQLite and takes precedence over that environment default. The current
+database size and separate WAL size are shown in the dialog.
+Near the limit, Qeli recycles space by deleting the oldest statistical rows
+across host metrics, user rollups and completed sessions in bounded batches.
+The retention periods are therefore maxima, not guaranteed history lengths;
+the panel warns when capacity-based eviction has occurred. Freed pages are
+reused. Shrinking an existing larger database is not instantaneous, and old
+database formats may need an offline SQLite vacuum to reduce the physical file.
+If cleanup cannot make enough room, the filesystem has less than 64 MiB free,
+or a 32 MiB WAL cannot be checkpointed, history writes can pause. These checks
+apply to both processes; leave extra disk space for WAL and in-progress writes.
+Authoritative traffic accounting and quotas are never reclaimed.
+
+Completed session history stores the profile, observed start/end time and
+final byte totals after all session writers have stopped. A crash, full
+telemetry queue or inaccessible database may leave gaps. Existing traffic
+accounting and quotas are independent; direct peer traffic is not counted by
+the server. User aggregates reflect sampled increments of persisted counters,
+not billing records. The initial snapshot excludes prior usage. Counters
+created after a successful snapshot include their first interval when the
+creation time is known. Legacy counters still need a baseline.
+Counter resets are marked as discontinuities. The
+configuration archive excludes the history database; back it up separately
+with a consistent SQLite snapshot.
+
+In **Statistics → Users**, select a relative period, specific calendar month,
+or inclusive custom dates (up to 730 calendar days). Leave the user filter
+empty for overall statistics, or select one or several current users for a
+personal or comparative report. The chosen users scope the summary, chart
+and report. The chart can show either direction or total traffic, the entire
+range or just recorded intervals, and can group observations independently
+of the report. Chart granularity is reduced automatically for long ranges.
+In **Settings → Statistics → Report time zone**, select a UTC offset from
+−12:00 to +14:00 in 15-minute increments (UTC by default). Reports use that
+offset for calendar boundaries and session timestamps, with no automatic
+daylight-saving changes. The report heading shows the active offset once.
+
+Choose **By user**, **By period** or **Users by period**. Explicit daily,
+weekly or monthly report grouping is not reduced on long ranges; the server
+paginates the rows instead. For rolling 24-hour history, hourly grouping is
+also available. UTC calendar reports use the original daily archive; other
+offsets use new quarter-hour and still available five-minute observations.
+Quarter-hour records have the same maximum retention as daily history and
+are subject to the same storage cap. Older UTC-only daily totals cannot be
+reconstructed exactly; choose **Show UTC archive** to view those records.
+Rolling 24-hour reports read five-minute observations. Search and table sorting only affect
+the rows. Select a username to open its traffic and completed sessions; a
+user/period row opens precisely that interval.
+
+**Download report (CSV)** exports all matching rows rather than only the
+visible page, with UTC timestamps, exact byte and second counts, and blank
+cells for missing traffic. A report above 100,000 rows or 16 MiB is refused
+without partial output; narrow the date range or select fewer users.
+Statistics follows the shared status-refresh interval in the header. The
+current range advances on the first page; historical ranges and subsequent
+pages keep their end time. Background updates do not interrupt CSV export.
+The server-clock end is pinned while paging and exporting. Only current
+account incarnations are included. Session duration is the sum of recorded
+completed sessions' durations, not unique online time. Missing traffic is
+not zero. The month selector lists recorded months for the current scope.
+Personal history has its own month list and does not change the overall report.
+
+In a personal report, **Sessions** lists profiles across the entire period,
+including those missing from the current page. The server filters completed
+sessions before counting, summing durations, sorting and returning one page.
+These filters do not change the traffic chart. Saving retention settings
+preserves the period. Changing the report offset recalculates calendar boundaries.
+
+In **Statistics → Profiles**, choose **By profile**, **By period** or **Sessions**.
+The server groups completed sessions by their end time. This differs from
+observed user traffic and excludes active sessions. A profile with no matching
+sessions stays selected and yields an empty report. Both reports support
+sorting by column, paging, and CSV export of all matching rows. Profile CSV
+uses Unix seconds and records the report offset in minutes.
+
+The read-only integration endpoints require an administrator token:
+`GET /api/v1/statistics/users`, `GET /api/v1/statistics/profiles` and their
+`/export` variants, plus `GET /api/v1/statistics/sessions/{username}`.
+For sessions use an exact `profile`, `duration` (`all`, `short` under 60 s,
+`medium` 60–599 s or `long` from 600 s) and `sort` (`newest` by default,
+`oldest`, `duration` or `traffic` for combined bytes descending). The response
+includes all period `profiles` and filtered `matching_count` and `duration_secs`.
+Keep the filters and `until` when changing `offset`. Use `traffic=false` to skip
+reloading chart data.
+Session offsets stop at 100,000. The count still includes every match. Narrow
+the date range or filters if another page would exceed that limit. The profile
+calendar lists months with completed sessions for the selected profile and users.
+User search accepts up to 256 Unicode code points. CSV export stays disabled
+until the report reflects the search.
+
+User, profile and personal session reports expose `session_quality` and
+`capacity_eviction`. The warning links to **Settings → Diagnostics**. These
+are recorder and storage indicators, not proof of missing data in the selected
+range. Traffic uses decimal KB, MB and GB; memory and file sizes use KiB,
+MiB and GiB.
+
+Use the returned `until` and `utc_offset_minutes` for subsequent pages and
+exports. The export endpoints return CSV in the JSON field `csv`.
+If the users overview returns a `snapshot`, pass it with the same filters,
+grouping and sort order. The snapshot freezes results as observed at query
+time for up to 15 minutes. Request a fresh overview after eviction or a
+server restart. Without the handle, background writes may change totals.
+On `snapshot_expired:true` the panel retries once without the expired handle.
+If this happens during export, review the new report and request CSV again.
+See [OpenAPI](../../api/openapi.yaml) for query parameters and examples.
+
+**Settings → Diagnostics** shows the actual restart-permission probe timestamp
+and whether the result was cached. A manual recheck becomes available after
+the shared ten-second cooldown. The checks never restart the service or change
+permissions; a stale or incomplete statistics writer is indicated separately.
 
 ### Status
 
@@ -296,7 +438,7 @@ estimate is an upper bound for queue wait inside the server. **Configuration**
 shows tunnel, routing, DNS, masking and buffer settings. In **Direct peers**, you
 can inspect effective policy, paths and grants and pause or resume a pair.
 
-The page polls every five seconds and suspends background polling in a hidden
+The page polls at the header interval and suspends background polling in a hidden
 browser tab. On a read error, the page marks the retained snapshot as stale.
 When polling is paused or the loss snapshot expires, the last-60-seconds card
 shows a dash and old losses no longer put a profile in **Needs attention**.
@@ -331,26 +473,61 @@ and page controls above the list.
 
 **Pause a pair.** Select the profile and both accounts, then enter 1–1,440 minutes. The worker immediately stops issuing and renewing grants for the pair. The panel shows pending revocation until both clients acknowledge or the last grant expires (at most 30 seconds). Clients without acknowledgment support use the expiry bound. The pause survives reconnection and automatic recovery of one profile within the worker. A profile can hold up to 128 simultaneous pauses. Use **Resume pair** to remove the pause. Pauses expire on worker restart. In **Users**, enable **Disable direct peer connections** to persist a ban on direct connections for that account. The INI key is `peer_direct_disabled = true`. Normal VPN access remains available. The panel reports the saved INI value and the worker's effective policy separately, including reload delays and failures. Administrative pair actions are recorded in the server log.
 
-### Per-client actions (Kick, Set bandwidth)
+### Active connection actions
+In **Users**, open an online user's action menu and choose **End sessions**.
+This opens the dashboard dialog. Choose a profile if several are active.
+The panel checks sessions and reconnect support again before submitting.
+**Disable account** is separate: it ends all sessions and blocks even manual
+sign-in until an administrator enables the account again.
+
+Both entry points check every session for that account and profile, including
+other pages. The dialog warns if only some clients support reconnect control.
+If sessions or capabilities change at confirmation, reopen the dialog to
+review the current selection.
+
 Each row of the live-client table carries two operations; both go to the data plane over
 the control socket and take effect immediately.
 
-- **Kick** (`POST /api/clients/{username}/kick`) — after a confirmation, drops every
-  session that user has on that profile. If they aren't connected the panel answers
-  "user … not connected".
-- **Set bandwidth** (`POST /api/clients/{username}/bandwidth`) — a limit in Mbps, whole
-  number, `0` = unlimited. The same cap is applied **independently and concurrently** to
+- **End session** — click the cross on an incoming connection. Both modes end
+  all of this user's sessions on the selected profile, including sessions on
+  other devices. The account stays active.
+  - **End session** (default) allows the client to retry if automatic reconnection
+    is enabled, retries remain and access is still permitted.
+  - **Disconnect without automatic reconnect** stops automatic retries on
+    compatible clients. Start the connection manually to reconnect. This does
+    not block future sign-ins.
+
+  The dialog resets its choice each time it opens. The panel warns when the
+  server or client cannot offer a choice. Older clients may reconnect in either
+  mode. Success confirms that the server ended the sessions, not that every
+  device received the command.
+
+  For `POST /api/clients/{username}/kick` and `POST /api/v1/clients/{username}/kick`,
+  send `{"profile":"main","reconnect_allowed":true}` to allow retries. Passing
+  `false` or omitting the field preserves the original API behavior. Omit
+  `profile` to target all profiles. The clients list reports
+  `kick_reconnect_supported` per session. Older workers omit this field.
+
+- **Set bandwidth** (`POST /api/clients/{username}/bandwidth`) — an individual
+  account limit in Mbps. The dialog displays the effective session limit separately
+  and reads the saved individual override; an inherited group limit is not
+  silently converted into an individual override. Only an explicit `0` clears
+  the override and inherits the group limit (or unlimited when none is set).
+  The same cap is applied **independently and concurrently** to
   upload and download: for example, `50` means up to 50 Mbps in each direction (up to
   100 Mbps aggregate at full duplex). All multipath streams of a session share their
-  direction's allowance; TCP and UDP behave the same. The value is applied to the live
-  sessions **and written to the
-  users file**, so it survives a restart; if that write fails the panel says plainly that
-  the limit only applies to the live session and will be lost on restart. A fractional,
-  negative or oversized value is rejected with an error instead of silently becoming
-  "unlimited".
+  direction's allowance; TCP and UDP behave the same. The value is saved to the
+  users file and applied to all live sessions of that account across profiles.
+  The optional profile identifies the originating profile, not the scope of the
+  change. Blank, fractional, negative and oversized values are rejected. The panel
+  checks the user revision before writing. If the result is unconfirmed, reload
+  current settings before retrying.
 
 ### Backup / Restore
-The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* card.
+The **Backup** and **Restore** buttons are in **Settings → Backups** at the
+bottom of the sidebar. Backup preparation is
+shown in the panel, download errors stay on the dashboard, and a second backup
+request is not dispatched while the first is running.
 
 - **Backup** (`GET /api/backup`) — the browser downloads
   `qeli-backup-<unixtime>.tar.gz`: a portable archive of managed files under **`/etc/qeli`** —
@@ -363,6 +540,9 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   on your machine. If any critical file (identity, `server.conf`, the users database)
   turned out to be unreadable, the download is **refused** with an
   explanation rather than handing you an archive that only looks complete.
+  If the archive passes mandatory validation but tar reports warnings, the
+  panel indicates that some optional files may be missing. Details are written
+  to the server log; review the archive contents before relying on it.
   The active config, users database, existing identity keys and enabled HTTPS panel
   TLS files need absolute paths within `/etc/qeli`. Take a manual backup when critical
   files live elsewhere. A disabled profile with no identity key on disk can be backed up and restored
@@ -406,15 +586,24 @@ The **⤓ Backup** and **⤒ Restore** buttons in the header of the *Host load* 
   the entire archived users database. Accounts created after the backup can be
   lost in either mode. Exact restore preserves hidden operational entries,
   writer lock files and routing hook dependencies. Cancel, Escape, the close
-  button and clicking outside the dialog dismiss it without uploading.
-  Every archive entry must be a regular file or a directory under `qeli/`.
+  button and clicking outside the dialog cancel the restore. The panel uploads
+  the file for a read-only listing before confirmation. The archive accepts
+  regular files and directories under `qeli/` and one optional top-level
+  `statistics.sqlite3` file.
   A path component consisting of `..` is forbidden. Names such as
   `site..east.conf` are supported.
-- **A restore is reversible.** Before publishing anything the server snapshots the
+- Before publishing anything the server snapshots the
   current state to `/etc/qeli/.pre-restore-<tag>.tgz` (`0600`, the newest 5 are kept). If
-  the snapshot can't be taken the restore is **refused** — otherwise the change would be
-  irreversible. To roll back: `tar xzf /etc/qeli/.pre-restore-<tag>.tgz -C /etc` and
-  restart.
+  the snapshot can't be taken the restore is **refused**. The snapshot is intended
+  for manual recovery of the previous tree: extracting it over the live directory
+  does not remove files introduced after it and is not an exact rollback.
+  Review the snapshot and current files before restarting. The panel rejects
+  archives larger than 16 MiB before reading them into memory. After publication,
+  it shows the snapshot path and required restart. Unconfirmed or partial results
+  remain visible on every panel page in the current browser tab. Panel restart
+  actions are blocked until the operator explicitly acknowledges the result on
+  the dashboard after verification; never automatically repeat a restore.
+  A successful saved restore can still be applied with a restart.
 - Extraction goes into a staging directory, never straight into `/etc/qeli`: the content
   is vetted again (no executable files; `post_up`/`post_down` and `password_command`
   **cannot be introduced or changed** by a restore — the same rule the config editor
@@ -446,6 +635,62 @@ finish under the lock; no hard filesystem I/O deadline is promised. Cancelling a
 does not cancel a running restore. A duplicate restore immediately receives HTTP 409,
 including while the first awaits the config lock. [Troubleshooting](TROUBLESHOOTING.md#659-backuprestore-timeout-archive-limit-and-incomplete-snapshot).
 
+
+#### Statistics in backups
+
+Backups exclude statistics by default. When the database exists, even if
+recording is disabled, **Settings → Backups → Include statistics database**
+(`GET /api/backup?statistics=1`) adds a consistent SQLite snapshot including
+committed WAL data. A missing database or an archive over the size limits
+causes the requested download to fail. Back up large databases separately.
+
+Wait for settings to load or retry after an error. Save or discard pending
+statistics changes before restoring. Enabling recording updates database
+availability immediately without opting into backup.
+
+The panel first uses `POST /api/restore?inspect=1` to list the archive without
+changing configuration or history. If the file contains a snapshot, the
+confirmation offers a separate, unchecked **Restore statistics too** option.
+Leaving it unchecked preserves history even for exact restores. Selecting it
+(`statistics=1`, optionally with `exact=1`) replaces metrics, user history
+and completed sessions rather than merging them. The server checks format,
+integrity and the storage limit before publication. A missing or corrupt
+snapshot is rejected. When restoring history, the manual rollback archive
+also includes the previous database if present. Local recording, retention
+and timezone settings are preserved. Recording stays off on a fresh server.
+Statistics do not replace accounting or quotas. With history selected, the server checks
+the SQLite destination for write access and room for the snapshot plus 64 MiB
+before publication and again at import. On `publication_started=true` check
+the files and `rollback_snapshot`; a late failure is still possible.
+
+#### Manual SQLite backup
+
+The default path is `/var/lib/qeli/statistics.sqlite3`. Use the absolute path
+from `QELI_STATISTICS_FILE` if configured. Panel backups and restores require
+the database to live outside `/etc/qeli`. For a live server use
+[SQLite .backup](https://sqlite.org/cli.html), not `cp` of the main file alone:
+recent transactions may still be in the [WAL](https://sqlite.org/wal.html).
+The snapshot contains usernames and connection history. Run this with read
+access to the database in a protected directory with `sqlite3` and `mktemp`:
+
+```sh
+set -eu
+umask 077
+db=/var/lib/qeli/statistics.sqlite3
+test -f "$db"
+backup_dir=$(mktemp -d)
+sqlite3 -readonly "$db" ".backup '$backup_dir/statistics.sqlite3'"
+test "$(sqlite3 -readonly "$backup_dir/statistics.sqlite3" 'PRAGMA integrity_check;')" = ok
+printf '%s\n' "$backup_dir/statistics.sqlite3"
+```
+
+Move the verified snapshot to secure off-server storage. To restore manually,
+stop Qeli and every process using the database. Move the old database and its
+optional `-wal` and `-shm` files together to a separate directory. Install the
+verified snapshot at the configured path with the service owner and mode
+`0600`. Do not reuse the previous WAL or SHM. Start Qeli and review settings
+and reports. Unlike panel restore, replacing the whole file manually also
+restores settings from the snapshot.
 
 ### Failure during archive restoration
 
@@ -486,6 +731,8 @@ Filesystem failures opening/checking locks and tar extraction failures return
 HTTP 500; actual external FileLock contention timeout returns HTTP 409. Structurally
 invalid uploads still return HTTP 400. Pre-publication failure reports
 `publication_started: false` and `rollback_snapshot: null`.
+The panel displays the reason for such an explicit refusal. If the response is
+lost or incomplete, check the current state before retrying.
 If storage becomes read-only after extraction, staging cannot be removed either:
 a private `.restore-staging-*` directory remains with modes 0700/0600. Once storage
 is writable and restore has finished, inspect and remove that temporary directory.
@@ -560,6 +807,9 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
   `handrolled`/`peek`, padding, heartbeat, fragmentation, the automatic Reality/H2 carrier (no user switch), traffic-norm,
   anti-fingerprint, QUIC, **multipath**), performance (limits, rate-limit/
   new-session, TCP/TUN buffers).
+- **Full target probability (UDP):** entering a value manually, including 0.72,
+  pins the probability. Check the option below the field and save the profile
+  to restore adaptive sizing.
 - **Recordizer batching:** profile → Obfuscation → PACKET_MUX recordizer.
   `timed` retains timed accumulation; `opportunistic` sends ready batches without
   waiting for future packets. Delay inputs are disabled but preserved for rollback.
@@ -590,8 +840,13 @@ leak verification are documented in the [IPv6 guide](IPV6.md).
   Reload or leaving the page warns before discarding unsaved work. Before confirmation the
   panel lists changed field paths or raw line numbers. Every changing panel write creates a
   private rollback snapshot in `/etc/qeli/.config-history` (`0700` directory, `0600` files;
-  newest ten retained); **History** validates and restores one while first preserving the
-  current file as another snapshot. A restart is still required for data-plane changes.
+  newest ten retained). Open **Settings → Recovery** from any panel page to restore a
+  snapshot. The server validates it and preserves the current file first. Data-plane
+  changes may require a restart. Archive import remains under Backups.
+  History compares each snapshot to the current INI on disk, showing the current value
+  on the left and the restored value on the right. Secrets are hidden. Expand the first
+  two changes to see the rest of the preview, limited to 32 changes and 12 KiB. Restore
+  replaces the entire file. Reopen history if the file or snapshot changed after review.
 
 Save/restart network preflight runs asynchronously before acquiring the write lock.
 Probes share 15 seconds; after observation, five seconds remain for config-lock admission
@@ -608,6 +863,17 @@ are re-read under the lock. [Details](../reports/audit-0.8.2/AUDIT-Q05-PANEL-TRA
 > sudo qeli install-polkit                 # defaults: user=qeli unit=qeli.service
 > sudo qeli install-polkit --unit qeli-server.service --user vpn   # custom
 > ```
+> The dashboard attention section checks restart authorization without
+> restarting and shows the applicable command on confirmed denial. Results are
+> cached for up to one minute; Check again requests a fresh check after
+> installation (at most once per ten seconds per server). An inconclusive
+> probe is not a denial. Settings → Diagnostics and the dashboard show why
+> the check was inconclusive (missing pkcheck, process information, timeout,
+> execution/I/O failure, unavailable Polkit or D-Bus, or an unexpected exit
+> code) with a corresponding troubleshooting instruction. Commands for an
+> inconclusive check are read-only suggestions; a permission-install command
+> is offered only for confirmed denial. The panel never grants permissions
+> automatically; the real restart checks again.
 > Then `Apply & Restart` works. **Inside a container** systemctl is not available:
 > profile/data-plane changes are applied automatically via the in-process worker
 > restart; a change to the **panel socket** (`web.bind`/`port`/`tls`/`enabled`)
@@ -671,15 +937,15 @@ reads show an error and require a successful reload before saving; they do not
 make initial defaults eligible for a write. If new-profile defaults alone are
 unavailable, the loaded configuration stays editable, while Add remains disabled.
 
-Identity and History show read failures with Reload. A failed refresh retains
-the previous snapshot. A late reply cannot replace a newer opened history window
-or update a destroyed editor. Restoring history uses the current config revision;
-it reloads the restored configuration and does not restart automatically.
+Recovery offers Reload if the list fails to load. Unsaved changes allow preview
+but block restoration. The panel checks both the current configuration and the
+selected snapshot revisions. It reloads the open editor after recovery without
+restarting the server automatically.
 
 The shared confirmation dialog initially focuses Cancel, keeps Tab and Shift+Tab
 inside the dialog, supports Escape and returns focus to the initiating control
 when that control remains available. Closing a nested restore confirmation leaves
-History open.
+the Recovery tab open.
 
 ### Raw INI config editor
 
@@ -728,9 +994,11 @@ It also refuses a custom `auth.users_file` from that snapshot for user operation
 they pinned before will no longer match. In other words rotating means re-issuing the
 config/link to all of that profile's clients, so don't do it "just in case".
 
-The Identity list reads the persisted key. After rotation it shows the new key even
-while the running worker still holds the old one; coordinate client pin updates with
-the explicit worker restart.
+The Identity list shows the saved and confirmed active public keys separately,
+and indicates when a restart is required because the keys differ. If the active
+key cannot be confirmed, the saved one is not presented as active. After an
+unconfirmed rotation, copying and rotating are disabled until keys are read again.
+Coordinate client pin updates with the explicit worker restart.
 
 ### Subnet routes
 
@@ -744,12 +1012,35 @@ a gateway inherits the profile's advertised routes, the preview retains them
 as explicit routes in the new list. The existing limit of 256 pushed routes per account applies.
 
 **Apply routes** saves the entire reviewed update under one users-file
-lock. If the plan changed after preview, run the preview again. Reconnect the
-gateways to receive the new pushed routes. For direct paths, enable server-side
+lock. If the plan changed after preview, run the preview again. A reload request
+is not confirmation of application; verify it before reconnecting the gateways
+to receive the new pushed routes. For direct paths, enable server-side
 direct subnet routing and configure both gateways using the
 [Direct Peer guide](DIRECT-PEER.md#direct-routing-between-ipv4-networks-behind-linux-gateways).
 
 ### Users & groups
+
+The **Restrictions** tab in the user editor controls VPN logins across all
+permitted profiles. By default there is no schedule. Block or allow only
+during up to 32 weekly periods. The start is inclusive and the end exclusive:
+Friday 22:00–06:00 extends into Saturday morning. Select **All day** for a
+full day. The fixed UTC offset is independent of the statistics time zone.
+
+**Allow connections from** (`blocked_until`) sets an inclusive start, and
+**Block connections from** (`allowed_until`) sets an exclusive end. Either bound
+may be omitted. Add a one-time block from `pause_from` (inclusive) to `pause_until`
+(exclusive) to suspend logins regardless of the weekly schedule. Normal rules
+resume afterwards. These timestamps use Unix seconds. The /users response reports
+`access_periods_supported: true` when the new fields are supported. Existing sessions continue
+unless you opt in to disconnect them when access is blocked. The worker checks
+those sessions on policy reload and approximately every 10 seconds. Quotas,
+account expiry and profile permissions still apply independently.
+
+The `access_schedule` key in `[user:name]` holds a single JSON object, e.g.
+`access_schedule = {"mode":"deny","utc_offset_minutes":180,"windows":[{"days":[6,7],"start_minute":0,"end_minute":1440}]}`.
+Use the same field in POST /users or PUT /users/{username}. Omission on update
+preserves the policy; `null` clears it. Upgrade the server and worker before
+using this feature on older deployments.
 
 - **IP reservations.** Create the account, then open its **IP reservations** tab. Set
   an IPv4 and/or IPv6 address from each server profile's pool. An empty field uses
@@ -938,7 +1229,7 @@ successful TUN recreation on a full reconnect to restore custom routes. Hooks re
 panel/API saves. Autostart is not a watchdog for an exited process; use Connect to
 start it again. [A → B recipe](../scenarios/CHAINED-SERVERS.md).
 
-**The status is honest, not "is the process alive".** The list refreshes every 5 s and reads
+**The status is honest, not "is the process alive".** The list refreshes at the header interval and reads
 the Rust client's structured status: **● Connected**, **◌ Connecting…**, **⚠ Error —
 retrying** (the process is alive but the tunnel is looping on reconnect — e.g.
 `reality-tls` with no short_id) or **○ Disconnected**. **Details** shows carrier/tunnel
@@ -974,6 +1265,8 @@ integration API. It records the action, target when supplied, API token name
 or panel administrator, time, and response result. It keeps up to 200 entries in
 `$STATE_DIRECTORY/panel-actions.json` (default `/var/lib/qeli`).
 Request bodies, credentials and response bodies are omitted.
+The panel shows the number of journal write failures since the panel process
+started. A nonzero count means the retained history may be incomplete.
 
 Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
 
@@ -989,8 +1282,8 @@ Shows the **tail of the file** named by `logging.file` (`GET /api/logs`).
   (case-insensitive). A search with no level selected is sent to the server and applied to
   the window it read; the level and the search then filter the already-loaded lines in the
   browser — so filtering works within that recent tail, not across the whole log archive.
-- **Auto-refresh** (a toggle) re-reads every 5 s and scrolls to the bottom; **Refresh**
-  and **Bottom** do the same by hand. The stats bar shows the file path, "showing N / M
+- **Auto-refresh** uses the header interval and follows new entries if you were
+  at the bottom. The stats bar shows the file path, "showing N / M
   lines" and per-level counts; lines are colour-coded by level.
 
 ### Blocked IPs
@@ -1000,7 +1293,7 @@ to edit either policy.
 A dedicated sidebar tab. Lists source IPs **locked by brute-force protection** (repeated
 wrong passwords), split into **two independent journals**: **VPN authentication** and
 **Panel login**. Each entry shows the address, the failure count, and how long until it
-auto-unblocks. **The tab auto-refreshes every 5 s** (background polling, no spinner flicker)
+auto-unblocks. **The tab auto-refreshes at the header interval** (background polling, no spinner flicker)
 and the "until unblock" value **ticks down each second** — expired rows disappear on their
 own, so an active block is visible in real time (previously the list loaded once on open and
 a transient lock was easy to miss). The **Unblock** button releases one address, **Clear
@@ -1280,7 +1573,11 @@ browser's time zone, or select **No expiry**. The form initially selects a date
 90 days ahead. At expiry the server rejects the token. Rotation preserves scope
 and expiry. Successful access updates the last-use timestamp at most once per minute.
 Qeli displays the secret when issuing or rotating the token. Copy it then.
-Use **API → Methods** to search and copy a request.
+Use **API → Methods** to search and copy a request and view its minimum token
+scope. Request examples use time limits without automatically retrying writes.
+The configuration example skips the worker restart when the server confirms
+that it is not required. If token issuance or rotation is unconfirmed, check
+the list and integration before retrying; the generated token cannot be recovered.
 
 If you roll back to an older token verifier, newly issued scoped or expiring
 tokens are rejected. A permanent administrator token remains compatible.

@@ -115,7 +115,7 @@ def main() -> int:
             elif line.startswith("built-on"):
                 # source_date_epoch is a reproducibility input, not a wall-clock build time.
                 # Do not keep a stale hard-coded date or guess a compilation time on refresh.
-                out.append("built-on      : lab .10/.11; independent Windows/macOS and Android A/B jobs; execution timestamps are retained in build journals\n")
+                out.append("built-on      : VM302 (qeli-build); independent Windows/macOS and Android A/B jobs; execution timestamps are retained in build journals\n")
             elif line.startswith(("recorded-at", "source-epoch")):
                 continue
             else:
@@ -149,8 +149,8 @@ def main() -> int:
         "\n"
         "A native source or build recipe has changed since the .so/.dll/.dylib build;\n"
         "the GUI clients may ship cores that do not match this tree. Rebuild them:\n"
-        "  python scripts/build_native_libs_p4.py   # windows + macos, on lab .10\n"
-        "  python scripts/build_android_so_11.py    # android, on lab .11\n"
+        "  python scripts/build_native_libs_p4.py   # windows + macos, on the build VM\n"
+        "  python scripts/build_android_so_11.py    # android, on the build VM\n"
         "then `bash native-libs/verify.sh --update` and\n"
         "`python native-libs/provenance.py --update`.",
         file=sys.stderr,

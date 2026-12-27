@@ -85,6 +85,14 @@ async fn wait_until_cancelled(cancelled: &AtomicBool) {
     }
 }
 
+// The port is supplied separately. A colon is valid only in a bare IPv6 literal.
+pub(super) fn valid_probe_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !host.contains(['[', ']'])
+        && (!host.contains(':') || host.parse::<std::net::Ipv6Addr>().is_ok())
+}
+
 async fn udp_reachability_async(
     config: &ClientConfig,
     host: &str,
@@ -93,6 +101,7 @@ async fn udp_reachability_async(
     if config.server.protocol != "udp" {
         anyhow::bail!("native UDP reachability requires proto = udp");
     }
+    anyhow::ensure!(valid_probe_host(host), "invalid UDP probe host");
     let addresses = resolve_candidates(host, config.server.port, per_attempt_timeout).await?;
     let fragments = Arc::new(build_udp_client_hello_flight(config)?.fragments);
     let obfs_key = if config.obfuscation.mode == "obfs" {
@@ -205,6 +214,16 @@ fn collect_candidates(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<So
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_host_and_endpoint_are_distinct() {
+        for host in ["example.org", "127.0.0.1", "::1", "2001:db8::1"] {
+            assert!(valid_probe_host(host));
+        }
+        for host in ["", "host:443", "[::1]:443", "bad\nname", "a::xyz"] {
+            assert!(!valid_probe_host(host));
+        }
+    }
 
     fn config(port: u16) -> ClientConfig {
         let mut config = ClientConfig::default();

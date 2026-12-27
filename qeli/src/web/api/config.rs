@@ -366,6 +366,39 @@ impl QuickStartIpMode {
     }
 }
 
+// Omission preserves the established default or a manually configured port.
+// An explicit change is validated again under the existing config write lock.
+fn quickstart_requested_port(body: &Value) -> Result<Option<u16>, String> {
+    let Some(value) = body.get("port") else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .map(Some)
+        .ok_or_else(|| "Quick Start port must be an integer from 1 to 65535".into())
+}
+
+fn quickstart_apply_port(profile: &mut crate::config::server::ProfileConfig, port: Option<u16>) {
+    let Some(port) = port else { return };
+    let old = profile.bind.port;
+    if port == old {
+        return;
+    }
+    // Quick Start adds a V6ONLY wildcard companion to its IPv4 wildcard.
+    // Keep that pair on one port; unrelated manually added listeners remain.
+    if profile.bind.address == "0.0.0.0" {
+        let companion = format!("[::]:{old}");
+        for listen in &mut profile.bind.listen {
+            if listen.as_str() == companion.as_str() {
+                *listen = format!("[::]:{port}");
+            }
+        }
+    }
+    profile.bind.port = port;
+}
+
 const QUICKSTART_SPECS: &[QuickStartSpec] = &[
     QuickStartSpec {
         id: "reality-tls",
@@ -584,7 +617,9 @@ fn build_quickstart_profile(
     profile.bind.listen.clear();
     profile.tun.name = format!("vpn{}", spec.index);
     profile.tun.address = format!("10.9.{}.1", spec.index);
-    profile.tun.mtu = 1400;
+    // UDP templates leave more room for carrier encapsulation. Existing profiles
+    // are reused by the caller and the general server default remains unchanged.
+    profile.tun.mtu = if spec.transport == "udp" { 1380 } else { 1400 };
     profile.pool.cidr = format!("10.9.{}.0/24", spec.index);
     profile.dns.enabled = true;
     profile.dns.listen = profile.tun.address.clone();
@@ -1146,6 +1181,17 @@ pub async fn get_quickstart_profile(
         Ok(mode) => mode,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    let requested_port = match query.get("port") {
+        None => None,
+        Some(value) => match value.parse::<u16>().ok().filter(|port| *port != 0) {
+            Some(port) => Some(port),
+            None => {
+                return Ok(Json(super::err_json(
+                    "Quick Start port must be an integer from 1 to 65535",
+                )))
+            }
+        },
+    };
     match quickstart_profile_for_current(
         &mode,
         &current,
@@ -1153,7 +1199,8 @@ pub async fn get_quickstart_profile(
         observed.ipv6_firewall_available,
         requested,
     ) {
-        Ok((profile, short_id, obfs_key, reused)) => {
+        Ok((mut profile, short_id, obfs_key, reused)) => {
+            quickstart_apply_port(&mut profile, requested_port);
             let mut candidate = current.clone();
             candidate.profiles.retain(|item| item.name != profile.name);
             candidate.profiles.push(profile.clone());
@@ -1215,6 +1262,10 @@ pub async fn apply_quickstart_profile(
         Ok(mode) => mode,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    let requested_port = match quickstart_requested_port(&body) {
+        Ok(port) => port,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
     let mut current = match crate::config::parse_server_config(&current_raw) {
         Ok(config) => config,
         Err(error) => {
@@ -1223,7 +1274,7 @@ pub async fn apply_quickstart_profile(
             ))));
         }
     };
-    let (profile, short_id, obfs_key, reused) = match quickstart_profile_for_current(
+    let (mut profile, short_id, obfs_key, reused) = match quickstart_profile_for_current(
         &mode,
         &current,
         observed.host.as_ref(),
@@ -1233,6 +1284,7 @@ pub async fn apply_quickstart_profile(
         Ok(result) => result,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    quickstart_apply_port(&mut profile, requested_port);
     current.profiles.retain(|item| item.name != profile.name);
     current.profiles.push(profile.clone());
     if let Some(error) = validate_config_structure(&current) {
@@ -2984,7 +3036,7 @@ fn valid_history_id(id: &str) -> bool {
         && id != ".conf"
 }
 
-fn read_config_history_entries(dir: &FsPath) -> Result<Vec<Value>, String> {
+fn read_config_history_entries(dir: &FsPath, current: &str) -> Result<Vec<Value>, String> {
     match std::fs::symlink_metadata(dir) {
         Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
             return Err("config history path is not a real directory".to_string());
@@ -2993,7 +3045,7 @@ fn read_config_history_entries(dir: &FsPath) -> Result<Vec<Value>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(format!("inspect config history {}: {error}", dir.display())),
     }
-    let mut entries = Vec::new();
+    let mut snapshots = Vec::new();
     for entry in std::fs::read_dir(dir)
         .map_err(|error| format!("read config history {}: {error}", dir.display()))?
     {
@@ -3009,21 +3061,35 @@ fn read_config_history_entries(dir: &FsPath) -> Result<Vec<Value>, String> {
         if !kind.is_file() || kind.is_symlink() {
             continue;
         }
-        let raw = read_config_text(entry.path())
-            .map_err(|error| format!("read config history entry {id}: {error}"))?;
         let created = id
             .split('-')
             .next()
             .and_then(|part| part.parse::<u64>().ok())
             .unwrap_or(0);
+        snapshots.push((created, id, entry.path()));
+    }
+    snapshots.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut entries = Vec::new();
+    for (created, id, path) in snapshots.into_iter().take(CONFIG_HISTORY_KEEP) {
+        let raw = read_config_text(path)
+            .map_err(|error| format!("read config history entry {id}: {error}"))?;
+        // Compare the actual files, not the next snapshot: pre-save snapshots can
+        // be missing, and several writes can share the same timestamp.
+        let identical = raw == current;
+        let details = if identical {
+            Default::default()
+        } else {
+            super::super::audit::changes::diff(current, &raw)
+        };
         entries.push(json!({
             "id": id,
             "created": created,
             "bytes": raw.len(),
             "revision": config_revision(&raw),
+            "identical": identical,
+            "details": details,
         }));
     }
-    entries.sort_by(|a, b| b["created"].as_u64().cmp(&a["created"].as_u64()));
     Ok(entries)
 }
 
@@ -3044,11 +3110,26 @@ pub async fn list_config_history(
         Ok(dir) => dir,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    let entries = match read_config_history_entries(&dir) {
+    let current = match read_trusted_config_text(FsPath::new(&target), "panel config history") {
+        Ok(raw) => raw,
+        Err(error) => return Ok(Json(super::err_json(error))),
+    };
+    let entries = match read_config_history_entries(&dir, &current) {
         Ok(entries) => entries,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
-    Ok(Json(json!({ "ok": true, "entries": entries })))
+    Ok(Json(json!({
+        "ok": true, "entries": entries, "current_revision": config_revision(&current)
+    })))
+}
+
+fn snapshot_revision_matches(body: &Value, raw: &str) -> bool {
+    // Older API clients only send expected_revision for the current file.
+    body.get("expected_snapshot_revision").is_none_or(|value| {
+        value
+            .as_str()
+            .is_some_and(|expected| expected == config_revision(raw))
+    })
 }
 
 pub async fn restore_config_history(
@@ -3124,6 +3205,11 @@ pub async fn restore_config_history(
         Ok(raw) => raw,
         Err(error) => return Ok(Json(super::err_json(error))),
     };
+    if !snapshot_revision_matches(&body, &raw) {
+        return Ok(Json(super::err_json(
+            "The snapshot changed. Reopen configuration history before restoring.",
+        )));
+    }
     let (parsed, findings) = match crate::config::parse_server_config_reporting(&raw) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -3287,6 +3373,49 @@ mod raw_secret_tests {
     const SAMPLE: &str = "[web]\nusername = admin\npassword_hash = $argon2id$v=19$m=19456,t=2,p=1$abc$def\n\n[user:alice]\npassword_hash = $argon2id$alice\npassword_enc = ZW5jcnlwdGVk\n\n[user:bob]\npassword_hash = $argon2id$bob\n";
 
     #[test]
+    fn quickstart_port_is_optional_validated_and_keeps_unrelated_listeners() {
+        assert_eq!(quickstart_requested_port(&json!({})).unwrap(), None);
+        assert_eq!(
+            quickstart_requested_port(&json!({"port":65535})).unwrap(),
+            Some(65535)
+        );
+        for invalid in [
+            json!(0),
+            json!(65536),
+            json!(-1),
+            json!(1.5),
+            json!("443"),
+            json!(null),
+        ] {
+            assert!(quickstart_requested_port(&json!({"port":invalid})).is_err());
+        }
+        let (mut profile, _, _) = build_quickstart_profile("fake-tls").unwrap();
+        let old = profile.bind.port;
+        profile.bind.listen = vec![format!("[::]:{old}"), "[::1]:22000".into()];
+        quickstart_apply_port(&mut profile, None);
+        assert_eq!(profile.bind.port, old);
+        quickstart_apply_port(&mut profile, Some(23456));
+        assert_eq!(profile.bind.port, 23456);
+        assert_eq!(profile.bind.listen, vec!["[::]:23456", "[::1]:22000"]);
+    }
+
+    #[test]
+    fn quickstart_custom_port_goes_through_configured_listener_collision_check() {
+        let mut current = crate::config::parse_server_config("[profile:placeholder]\n").unwrap();
+        current.profiles.clear();
+        current.web.enabled = false;
+        let (one, _, _) = build_quickstart_profile("fake-tls").unwrap();
+        let (mut other, _, _) = build_quickstart_profile("obfs-ws").unwrap();
+        let collision = one.bind.port;
+        current.profiles.push(one);
+        current.profiles.push(other.clone());
+        assert!(crate::server::validate_profiles(&current).is_ok());
+        quickstart_apply_port(&mut other, Some(collision));
+        current.profiles[1] = other;
+        assert!(crate::server::validate_profiles(&current).is_err());
+    }
+
+    #[test]
     fn config_revision_covers_exact_file_bytes() {
         let a = config_revision("[web]\nport = 8080\n");
         assert_eq!(a.len(), 64);
@@ -3367,19 +3496,47 @@ mod raw_secret_tests {
             std::process::id(),
             rand::random::<u64>()
         ));
-        assert!(read_config_history_entries(&dir).unwrap().is_empty());
+        assert!(read_config_history_entries(&dir, "").unwrap().is_empty());
         std::fs::create_dir(&dir).unwrap();
         let entry = dir.join("1780000000-aabbccddeeff.conf");
         std::fs::write(&entry, b"[web]\n").unwrap();
-        let listed = read_config_history_entries(&dir).unwrap();
+        let listed = read_config_history_entries(&dir, "[web]\n").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["id"], "1780000000-aabbccddeeff.conf");
         std::fs::write(&entry, [0xff]).unwrap();
-        assert!(read_config_history_entries(&dir)
+        assert_eq!(listed[0]["identical"], true);
+        assert!(read_config_history_entries(&dir, "")
             .unwrap_err()
             .contains("read config history entry"));
         std::fs::remove_file(&entry).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn config_history_compares_current_to_snapshot_without_exposing_credentials() {
+        let dir = std::env::temp_dir().join(format!("qeli-preview-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("1780000000-aabbccddeeff.conf");
+        let snapshot = "[web]\nport = 8080\npassword_hash = old-secret\n";
+        let current = "[web]\nport = 9080\npassword_hash = new-secret\n";
+        std::fs::write(&path, snapshot).unwrap();
+        let listed = read_config_history_entries(&dir, current).unwrap();
+        let changes = listed[0]["details"]["changes"].as_array().unwrap();
+        let port = changes.iter().find(|c| c["field"] == "[web] port").unwrap();
+        assert_eq!(port["before"], "9080");
+        assert_eq!(port["after"], "8080");
+        assert!(changes.iter().any(|c| c["redacted"] == true));
+        assert!(!listed[0].to_string().contains("secret"));
+        let request = json!({"expected_snapshot_revision": listed[0]["revision"]});
+        assert!(snapshot_revision_matches(&request, snapshot));
+        assert!(!snapshot_revision_matches(&request, current));
+        assert!(!snapshot_revision_matches(
+            &json!({"expected_snapshot_revision":null}),
+            snapshot
+        ));
+        assert!(snapshot_revision_matches(&json!({}), snapshot));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -3645,6 +3802,12 @@ mod raw_secret_tests {
                 spec.port
             );
             let (profile, sid, obfs_key) = build_quickstart_profile(spec.id).unwrap();
+            assert_eq!(
+                profile.tun.mtu,
+                if spec.transport == "udp" { 1380 } else { 1400 },
+                "{}: Quick Start MTU",
+                spec.id
+            );
             assert_eq!(sid.is_some(), spec.needs_short_id);
             assert_eq!(obfs_key.is_some(), spec.needs_obfs_key);
             assert!(
@@ -3715,8 +3878,11 @@ mod raw_secret_tests {
     fn quickstart_page_checks_the_bind_that_relaunch_will_preserve() {
         let page = include_str!("../templates/quickstart.html");
         assert!(
-            page.contains("const effectivePort = existingProfile?.bind?.port ?? m.port"),
-            "relaunch collision check drifted back to the card's default port"
+            page.contains("if(draft.port===null)draft.port=existingProfile?.bind?.port ?? m.port")
+                && page.contains("const effectivePort=draft.port")
+                && page.contains("port:String(effectivePort)")
+                && page.contains("expected_revision: revision, ip_mode: ipMode, port"),
+            "relaunch must default to the saved port, validate the selected port and send it on confirmation"
         );
         assert!(
             page.contains(
@@ -4231,6 +4397,43 @@ mod raw_secret_tests {
         );
         assert!(normalized.routing.ipv6.ndp_proxy_interface.is_empty());
         assert_eq!(normalized.dns.listen_ipv6, normalized.tun.ipv6_address);
+    }
+
+    #[test]
+    fn udp_quickstart_mtu_for_new_and_existing_profiles() {
+        let host = native_ipv6_host();
+        for id in ["udp-fake-tls", "udp-quic", "udp-obfs"] {
+            for mode in [
+                QuickStartIpMode::Ipv4,
+                QuickStartIpMode::Dual,
+                QuickStartIpMode::Ipv6,
+            ] {
+                let mut current =
+                    crate::config::parse_server_config("[profile:placeholder]\n").unwrap();
+                current.profiles.clear();
+                let (profile, _, _, reused) =
+                    quickstart_profile_for_current(id, &current, Some(&host), true, Some(mode))
+                        .unwrap();
+                assert!(!reused);
+                assert_eq!(profile.tun.mtu, 1380, "{id} {mode:?}");
+                current.profiles = vec![profile];
+                for saved in [1400, 1337] {
+                    current.profiles[0].tun.mtu = saved;
+                    for requested in [None, Some(QuickStartIpMode::Auto), Some(mode)] {
+                        let (profile, _, _, reused) = quickstart_profile_for_current(
+                            id,
+                            &current,
+                            Some(&host),
+                            true,
+                            requested,
+                        )
+                        .unwrap();
+                        assert!(reused);
+                        assert_eq!(profile.tun.mtu, saved, "{id} {requested:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -12,9 +12,69 @@ pub(crate) enum DownlinkDrop {
 
 #[derive(Default)]
 pub(crate) struct DownlinkCounters {
+    pub(crate) pool: PoolPressure,
     pool_exhausted: AtomicU64,
     queue_full: AtomicU64,
     disconnected: AtomicU64,
+}
+
+// A miss counts a packet once, even if returning its input record immediately
+// frees a slot. Recovery measures slot acquisition, before the TUN queue send.
+#[derive(Default)]
+pub(crate) struct PoolPressure {
+    initial_misses: AtomicU64,
+    recovered: AtomicU64,
+    waits: AtomicU64,
+    wait_us: AtomicU64,
+    timeouts: AtomicU64,
+    cancelled_waits: AtomicU64,
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "client")))]
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct PoolSnapshot {
+    pub initial_misses: u64,
+    pub recovered: u64,
+    pub waits: u64,
+    pub wait_us: u64,
+    pub timeouts: u64,
+    pub cancelled_waits: u64,
+}
+
+impl PoolPressure {
+    pub(crate) fn miss(&self) {
+        self.initial_misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn recover(&self) {
+        self.recovered.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn waited(&self, elapsed: std::time::Duration) {
+        self.waits.fetch_add(1, Ordering::Relaxed);
+        self.wait_us
+            .fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn timeout(&self) {
+        self.timeouts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled_waits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, all(target_os = "linux", feature = "client")))]
+    pub(crate) fn snapshot(&self) -> PoolSnapshot {
+        PoolSnapshot {
+            initial_misses: self.initial_misses.load(Ordering::Relaxed),
+            recovered: self.recovered.load(Ordering::Relaxed),
+            waits: self.waits.load(Ordering::Relaxed),
+            wait_us: self.wait_us.load(Ordering::Relaxed),
+            timeouts: self.timeouts.load(Ordering::Relaxed),
+            cancelled_waits: self.cancelled_waits.load(Ordering::Relaxed),
+        }
+    }
 }
 
 // The Linux client's status writer consumes snapshots; native adapters only note losses.

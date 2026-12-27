@@ -55,6 +55,11 @@ pub enum Framing {
 
 pub struct PacketCodec {
     cipher: RecordCipher,
+    #[cfg(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    ))]
+    ring_aead: Option<Box<crate::crypto::cipher::RingRecordAead>>,
     counter: u64,
     /// 4-byte random seed mixed into every nonce. Unique per session/key.
     /// Prevents nonce reuse across reconnects that might accidentally reuse the same counter.
@@ -79,13 +84,31 @@ pub struct PacketCodec {
 
 /// Round function for the nonce PRP: first 6 bytes of SHA256(key‖round‖half).
 fn prp_round(key: &[u8; 32], round: u8, half: &[u8; 6]) -> [u8; 6] {
-    let mut h = Sha256::new();
-    h.update(key);
-    h.update([round]);
-    h.update(half);
-    let d = h.finalize();
+    #[cfg(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    ))]
+    let digest = {
+        let mut input = zeroize::Zeroizing::new([0u8; 32 + 1 + 6]);
+        input[..32].copy_from_slice(key);
+        input[32] = round;
+        input[33..].copy_from_slice(half);
+        ring::digest::digest(&ring::digest::SHA256, &input[..])
+    };
+    #[cfg(not(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    )))]
+    let digest = {
+        let mut h = Sha256::new();
+        h.update(key);
+        h.update([round]);
+        h.update(half);
+        h.finalize()
+    };
+    let bytes: &[u8] = digest.as_ref();
     let mut out = [0u8; 6];
-    out.copy_from_slice(&d[..6]);
+    out.copy_from_slice(&bytes[..6]);
     out
 }
 
@@ -253,6 +276,22 @@ impl ReplayWindow {
     }
 }
 
+/// Fixed framing overhead for one codec. Path and wrapper limits stay dynamic.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordPayloadLimits {
+    base_len: usize,
+    format_ceiling: usize,
+}
+
+impl RecordPayloadLimits {
+    pub(crate) fn max_data(self, max_record_len: usize) -> Result<usize, PacketError> {
+        max_record_len
+            .min(self.format_ceiling)
+            .checked_sub(self.base_len)
+            .map(|size| size.min(MAX_TUNNEL_MTU))
+            .ok_or(PacketError::PacketTooLarge)
+    }
+}
 impl PacketCodec {
     fn record_sizes(
         &self,
@@ -323,22 +362,39 @@ impl PacketCodec {
         &self,
         max_record_len: usize,
     ) -> Result<usize, PacketError> {
+        self.record_payload_limits()?.max_data(max_record_len)
+    }
+
+    pub(crate) fn record_payload_limits(&self) -> Result<RecordPayloadLimits, PacketError> {
         let base_len = self.encrypted_record_len(0, 0)?;
-        if base_len > max_record_len {
-            return Err(PacketError::PacketTooLarge);
-        }
         let (_, _, header_len) = self.record_sizes(0, 0)?;
         let format_ceiling = header_len
             .checked_add(MAX_RECORD_SIZE)
             .ok_or(PacketError::PacketTooLarge)?;
-        Ok(max_record_len
-            .min(format_ceiling)
-            .saturating_sub(base_len)
-            .min(MAX_TUNNEL_MTU))
+        Ok(RecordPayloadLimits {
+            base_len,
+            format_ceiling,
+        })
     }
 
     pub fn new(key: [u8; 32]) -> Self {
         Self::with_cipher(&key, RecordCipher::new(&key))
+    }
+
+    /// Use the native Linux record AEAD provider when the build already links it.
+    #[cfg(any(feature = "server", feature = "client"))]
+    pub(crate) fn new_with_native_aead(key: [u8; 32], framing: Framing) -> Self {
+        let mut codec = Self::new(key);
+        codec.framing = framing;
+        #[cfg(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        ))]
+        {
+            let provider = crate::crypto::cipher::RingRecordAead::new(&key);
+            codec.ring_aead = Some(Box::new(provider));
+        }
+        codec
     }
 
     #[cfg(feature = "experimental-peer-client")]
@@ -357,6 +413,11 @@ impl PacketCodec {
         };
         PacketCodec {
             cipher,
+            #[cfg(all(
+                any(feature = "server", feature = "native-record-aead"),
+                target_os = "linux"
+            ))]
+            ring_aead: None,
             counter: 0,
             nonce_seed,
             nonce_prp_key,
@@ -432,10 +493,7 @@ impl PacketCodec {
 
         self.counter = self.counter.wrapping_add(1);
 
-        let tag = match self
-            .cipher
-            .encrypt_in_place_detached(&nonce, &mut record[ct_start..])
-        {
+        let tag = match self.seal_record(&nonce, &mut record[ct_start..]) {
             Ok(tag) => tag,
             Err(_) => {
                 record.clear();
@@ -445,6 +503,21 @@ impl PacketCodec {
         record.extend_from_slice(&tag);
 
         Ok(())
+    }
+
+    fn seal_record(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        body: &mut [u8],
+    ) -> Result<[u8; TAG_SIZE], crate::crypto::cipher::CryptoError> {
+        #[cfg(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        ))]
+        if let Some(sealer) = &self.ring_aead {
+            return sealer.seal(nonce, body);
+        }
+        self.cipher.encrypt_in_place_detached(nonce, body)
     }
 
     /// Allocating compatibility wrapper for control/handshake paths and external callers.
@@ -535,9 +608,26 @@ impl PacketCodec {
             .get(tag_start..record_len)
             .and_then(|s| s.try_into().ok())
             .ok_or(PacketError::PacketTooShort)?;
-        self.cipher
-            .decrypt_in_place_detached(&nonce, &mut record[nonce_end..tag_start], &tag)
-            .map_err(|_| PacketError::DecryptFailed)?;
+        #[cfg(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        ))]
+        let opened = match &self.ring_aead {
+            Some(provider) => provider.open(&nonce, &mut record[nonce_end..tag_start], &tag),
+            None => self.cipher.decrypt_in_place_detached(
+                &nonce,
+                &mut record[nonce_end..tag_start],
+                &tag,
+            ),
+        };
+        #[cfg(not(all(
+            any(feature = "server", feature = "native-record-aead"),
+            target_os = "linux"
+        )))]
+        let opened =
+            self.cipher
+                .decrypt_in_place_detached(&nonce, &mut record[nonce_end..tag_start], &tag);
+        opened.map_err(|_| PacketError::DecryptFailed)?;
 
         let plaintext_len = tag_start - nonce_end;
         if plaintext_len < COUNTER_SIZE + 2 {
@@ -1070,8 +1160,13 @@ mod tests {
             PacketCodec::new([0x31; 32]),
             PacketCodec::new_raw([0x32; 32]),
         ] {
-            for budget in [512usize, 1232, TLS_RECORD_HEADER + MAX_RECORD_SIZE] {
+            let limits = codec.record_payload_limits().unwrap();
+            let overhead = codec.encrypted_record_len(0, 0).unwrap();
+            assert!(limits.max_data(overhead - 1).is_err());
+            assert_eq!(limits.max_data(overhead).unwrap(), 0);
+            for budget in [1400usize, 512, 1232, TLS_RECORD_HEADER + MAX_RECORD_SIZE] {
                 let cap = codec.max_data_for_record_budget(budget).unwrap();
+                assert_eq!(limits.max_data(budget).unwrap(), cap);
                 let mut record = Vec::new();
                 codec
                     .encrypt_packet_into(&vec![0xA5; cap], &[], &mut record)
@@ -1100,6 +1195,49 @@ mod tests {
             .unwrap();
 
         assert_eq!(record, expected);
+    }
+
+    #[cfg(all(
+        any(feature = "server", feature = "native-record-aead"),
+        target_os = "linux"
+    ))]
+    #[test]
+    fn linux_native_aead_matches_the_existing_backend() {
+        let key = [0x27; 32];
+        let seed = [2, 4, 6, 8];
+        let prp_key = [0xA6; 32];
+        for framing in [Framing::Tls, Framing::Raw] {
+            let mut reference = conformance_codec(key, seed, prp_key, framing == Framing::Raw);
+            let mut sender = PacketCodec::new_with_native_aead(key, framing);
+            let mut receiver = PacketCodec::new_with_native_aead(key, framing);
+            sender.nonce_seed = seed;
+            sender.nonce_prp_key = prp_key;
+            let mut record = Vec::new();
+            for (len, padding_len) in [(0, 0), (64, 0), (1200, 37), (1400, 128), (8000, 64)] {
+                let payload = vec![0xA5; len];
+                let padding = vec![0x5A; padding_len];
+                let expected = reference.encrypt_packet(&payload, &padding).unwrap();
+                sender
+                    .encrypt_packet_into(&payload, &padding, &mut record)
+                    .unwrap();
+                assert_eq!(record, expected);
+
+                let mut invalid = expected.clone();
+                *invalid.last_mut().unwrap() ^= 1;
+                assert!(matches!(
+                    receiver.decrypt_packet_in_place(&mut invalid),
+                    Err(PacketError::DecryptFailed)
+                ));
+                assert!(invalid.is_empty());
+
+                receiver.decrypt_packet_in_place(&mut record).unwrap();
+                assert_eq!(record, payload);
+                assert!(matches!(
+                    receiver.decrypt_packet(&expected),
+                    Err(PacketError::ReplayDetected)
+                ));
+            }
+        }
     }
 
     #[test]

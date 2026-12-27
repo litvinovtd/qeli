@@ -18,6 +18,7 @@ public static class Program
         return verb switch
         {
             "selftest" => SelfTest(),
+            "profiles" => SelfTest(profilesOnly: true),
             "profile-store-race-child" => ProfileStoreProcessConformance.RunChild(rest),
             "packetbench" => PacketCodecBenchmark.Run("csharp-conformance", rest),
             _ => Usage(),
@@ -26,11 +27,11 @@ public static class Program
 
     private static int Usage()
     {
-        Console.WriteLine("Usage: QeliConformance [selftest | packetbench [--ci]]");
+        Console.WriteLine("Usage: QeliConformance [selftest | profiles | packetbench [--ci]]");
         return 2;
     }
 
-    private static int SelfTest()
+    private static int SelfTest(bool profilesOnly = false)
     {
         int failed = 0;
         void Check(string name, bool ok)
@@ -40,6 +41,15 @@ public static class Program
         }
 
         Console.WriteLine("qeli managed conformance self-test");
+
+        ProfileEditorConformance.Run(Check);
+        if (profilesOnly)
+        {
+            LinkConformance.Run(Check);
+            ConfigBoundaryConformance.Run(Check);
+            ProfileStoreConformance.Run(Check);
+            return failed == 0 ? 0 : 1;
+        }
 
         var application = typeof(Program).Assembly;
         string applicationVersion = application.GetCustomAttributes(false)

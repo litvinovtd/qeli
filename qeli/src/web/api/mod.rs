@@ -97,6 +97,24 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // Host + tunnel metrics (dashboard observability)
         .route("/system", get(system::get_system))
         .route("/metrics", get(system::get_metrics))
+        .route(
+            "/statistics/settings",
+            get(system::statistics_settings).post(system::save_statistics_settings),
+        )
+        .route(
+            "/statistics/sessions/{username}",
+            get(system::statistics_sessions),
+        )
+        .route("/statistics/users", get(system::statistics_users))
+        .route("/statistics/profiles", get(system::statistics_profiles))
+        .route(
+            "/statistics/profiles/export",
+            get(system::statistics_profiles_export),
+        )
+        .route(
+            "/statistics/users/export",
+            get(system::statistics_users_export),
+        )
         .route("/transport/health", get(transport::health))
         .route("/transport/tcp", get(transport::tcp_diagnostics))
         .route("/transport/office-routes/preview", post(offices::preview))
@@ -106,7 +124,8 @@ pub fn routes() -> Router<Arc<ServerState>> {
             get(transport::peers).post(transport::pause_peer_pair),
         )
         // Per-user lifetime usage + data caps / expiry (Tier-2)
-        .route("/usage", get(usage::get_usage))
+        .route("/usage", get(usage::get_panel_usage))
+        .route("/usage/summary", get(usage::summary))
         .route("/usage/{username}/limit", post(usage::set_limit))
         .route("/usage/{username}/reset", post(usage::reset_usage))
         .route("/clients/{username}/kick", post(status::kick_client))
@@ -179,6 +198,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // Server control
         .route("/server/restart", post(control::restart))
         .route("/server/full-restart", post(control::full_restart))
+        .route("/server/restart-advisory", get(control::restart_advisory))
         // Off-box backup of /etc/qeli (config + users + identity) as a .tar.gz
         .route("/backup", get(backup::download_backup))
         // Restore /etc/qeli from an uploaded backup .tar.gz (reversible)
@@ -199,7 +219,7 @@ pub fn routes() -> Router<Arc<ServerState>> {
         // (which would leak into access logs and browser history).
         .route("/share", post(share::share_link))
         // Client manager — outbound tunnels this box dials to other qeli servers
-        .route("/client/profiles", get(client::list_profiles))
+        .route("/client/profiles", get(client::list_panel_profiles))
         .route("/client/profiles", post(client::save_profile))
         .route("/client/import", post(client::import_link))
         .route("/client/preview", post(client::preview_profile))

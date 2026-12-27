@@ -20,7 +20,7 @@ scope that covers the methods used by the integration.
 
 ## Additional methods in 0.8.7
 
-In the upcoming 0.8.7, an `admin` token can use these `/api/v1` methods.
+Starting with 0.8.7, an `admin` token can use these `/api/v1` methods.
 
 | Method | Purpose |
 |---|---|

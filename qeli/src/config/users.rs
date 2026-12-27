@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
+mod access;
+pub use access::AccessSchedule;
+
 /// Bound the routing configuration and batch work per account by its input size.
 const CLIENT_SUBNET_BUDGET_BYTES: usize = 16 * 1024;
 
@@ -71,6 +74,9 @@ pub struct UserEntry {
     /// Keep this account on server forwarding while preserving VPN access.
     #[serde(default)]
     pub peer_direct_disabled: bool,
+    /// Optional server-side policy. Omission preserves legacy unrestricted access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_schedule: Option<AccessSchedule>,
     #[serde(default)]
     pub allowed_networks: Vec<String>,
     #[serde(default)]
@@ -196,12 +202,17 @@ fn validate_users_instance_names(doc: &crate::config::format::IniDoc) -> anyhow:
     Ok(())
 }
 
+const MAX_USERS_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 impl UsersDb {
     /// Validate access-control values that cannot be represented by the INI
     /// parser's scalar type checks. A typo here must refuse the database rather
     /// than reach the runtime's deny-all fallback and unexpectedly lock a user out.
     pub fn validate_access_controls(&self) -> anyhow::Result<()> {
         for user in &self.users {
+            if let Some(schedule) = &user.access_schedule {
+                schedule.validate()?;
+            }
             if let Some(id) = &user.usage_id {
                 anyhow::ensure!(
                     id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
@@ -252,8 +263,9 @@ impl UsersDb {
     }
 
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let content = std::fs::read_to_string(path.as_ref())?;
-        Self::parse_strict(&content, path)
+        let (contents, _) =
+            crate::config_source::load_bounded(path.as_ref(), MAX_USERS_FILE_BYTES)?.into_parts();
+        Self::parse_strict(&contents, path)
     }
 
     pub fn find_user(&self, username: &str) -> Option<&UserEntry> {
@@ -274,7 +286,12 @@ impl UsersDb {
     /// всем. `write_atomic` сохраняет права исходного файла (0600 не расширяется).
     pub fn save(&self, path: impl AsRef<Path>) -> anyhow::Result<()> {
         self.validate_network_fields()?;
-        crate::util::write_atomic_private(path, self.to_ini_string().as_bytes())
+        let contents = self.to_ini_string();
+        anyhow::ensure!(
+            contents.len() as u64 <= MAX_USERS_FILE_BYTES,
+            "users database exceeds {MAX_USERS_FILE_BYTES} bytes"
+        );
+        crate::util::write_atomic_private(path, contents.as_bytes())
     }
 
     /// Apply one change to the users file as a cross-process read-modify-write.
@@ -318,61 +335,19 @@ impl UsersDb {
         // empty DB, because the `save()` below would then persist that empty DB over the
         // real users file — wiping every account. Distinguish NotFound (ok → default)
         // from any other read/parse error (abort the write, leave the file untouched).
-        let mut db = match std::fs::read_to_string(path) {
-            Ok(content) => {
-                let doc = crate::config::format::IniDoc::parse(&content).map_err(|e| {
-                    anyhow::anyhow!(
-                        "refusing to modify the users DB: '{}' is present but unparseable ({e}) \
-                         — not overwriting it with an empty database",
-                        path.display()
-                    )
-                })?;
-                // The WRITE path must be at least as strict as the load path.
-                //
-                // `load()` refuses a file with unreadable values, because a limit that will
-                // not parse falls back to 0 and 0 means NO LIMIT. This path only checked that
-                // the file was syntactically parseable — so a file the server would refuse to
-                // start on could still be opened here through the panel or `add-client`,
-                // silently converted (`max_sessions = ten` → 0), and then written BACK by the
-                // `save()` below. The unreadable value would be gone from the file and the
-                // restriction gone with it, having passed through the one code path that
-                // holds the write lock. A read-only refusal on one side and a rewrite on the
-                // other is worse than either being lenient. (Audit 2026-08-02, §3 of the
-                // follow-up.)
-                // ORDER MATTERS, and getting it wrong makes both checks silently vacuous:
-                // `bad_values` and the read-tracking behind `unread_keys` are populated BY the
-                // readers inside `from_ini`, so asking a freshly-parsed document reports
-                // nothing at all. The load path above has always done this correctly; this one
-                // asked first and answered into the void, which is worse than not checking —
-                // it looks checked.
-                validate_users_instance_names(&doc)?;
-                let db = UsersDb::from_ini(&doc);
-                let bad = doc.bad_values();
-                if !bad.is_empty() {
-                    anyhow::bail!(
-                        "refusing to modify the users DB: '{}' has {} unreadable value(s), and \
-                         saving would replace them with defaults that mean NO LIMIT:\n  {}",
-                        path.display(),
-                        bad.len(),
-                        bad.join("\n  ")
-                    );
-                }
-                // Same reasoning as the value check above, and the same reason it belongs on
-                // the WRITE path too: a misspelled key is invisible to the codec that rewrites
-                // this file, so saving would drop the line and take the operator's last clue
-                // with it.
-                reject_unread_keys(&doc, path)?;
-                db.validate_network_fields()?;
-                db
+        let mut db = match Self::load(path) {
+            Ok(db) => db,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                UsersDb::default()
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => UsersDb::default(),
-            Err(e) => {
-                return Err(anyhow::anyhow!(
-                    "refusing to modify the users DB: cannot read '{}' ({e}) — not \
-                     overwriting it with an empty database",
-                    path.display()
-                ));
-            }
+            Err(error) => anyhow::bail!(
+                "refusing to modify the users DB at '{}': {error:#}",
+                path.display()
+            ),
         };
         db.validate_access_controls()?;
         let out = change(&mut db)?;
@@ -432,6 +407,9 @@ impl UsersDb {
         for user in &self.users {
             if !crate::util::is_valid_ident(&user.username) {
                 anyhow::bail!("username {:?} is invalid", user.username);
+            }
+            if let Some(schedule) = &user.access_schedule {
+                schedule.validate()?;
             }
             for profile in &user.profiles {
                 if !crate::util::is_valid_profile_name(profile) {
@@ -577,6 +555,18 @@ fn default_enabled() -> bool {
 }
 
 impl UserEntry {
+    pub fn permits_login_at(&self, now: i64) -> bool {
+        self.access_schedule
+            .as_ref()
+            .is_none_or(|policy| policy.permits(now))
+    }
+
+    pub fn permits_session_at(&self, now: i64) -> bool {
+        self.access_schedule
+            .as_ref()
+            .is_none_or(|policy| !policy.disconnect_active || policy.permits(now))
+    }
+
     pub fn new_usage_id() -> String {
         format!("{:032x}", rand::random::<u128>())
     }
@@ -639,6 +629,30 @@ impl UserEntry {
 #[cfg(test)]
 mod load_tests {
     use super::*;
+
+    #[test]
+    fn schedule_survives_ini_and_invalid_values_never_open_access() {
+        let value = r#"{"utc_offset_minutes":180,"mode":"deny","windows":[{"days":[1,5],"start_minute":1320,"end_minute":420}],"disconnect_active":true}"#;
+        let input = format!("[user:alice]\naccess_schedule = {value}\n");
+        let db = UsersDb::parse_strict(&input, "users.conf").unwrap();
+        let saved = db.to_ini_string();
+        let again = UsersDb::parse_strict(&saved, "users.conf").unwrap();
+        assert_eq!(again.users[0].access_schedule, db.users[0].access_schedule);
+        assert!(UsersDb::parse_strict(
+            &format!("{input}access_schedule = {value}\n"),
+            "users.conf"
+        )
+        .is_err());
+        for bad in ["null", "{}", "{broken", &value.replace("1320", "420")] {
+            let bad_input = format!("[user:alice]\naccess_schedule={bad}\n");
+            assert!(UsersDb::parse_strict(&bad_input, "users.conf").is_err());
+            let raw = UsersDb::from_ini(&crate::config::format::IniDoc::parse(&bad_input).unwrap());
+            assert!(!raw.users[0].permits_login_at(0));
+        }
+        let old = UsersDb::parse_strict("[user:alice]\nenabled=true\n", "users.conf").unwrap();
+        assert!(old.users[0].permits_login_at(0));
+        assert!(!old.to_ini_string().contains("access_schedule"));
+    }
 
     #[test]
     fn creation_dates_survive_ini_json_and_unrelated_edits() {

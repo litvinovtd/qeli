@@ -40,11 +40,20 @@ async function run(component) {
     const next={...old,details:{changes:[{field:'[user:alice] enabled',before:'true',after:'false',redacted:false}],truncated:true}};
     assert.equal(m.operationHasDetails(next),true);assert.equal(m.operationDetailsTruncated(next),true);
     assert.equal(m.operationValue({before:null},'before'),'Not set');
-    assert.equal(m.operationValue({after:''},'after'),'Empty value');
+    assert.equal(m.operationValue({field:'[user:alice] enabled',after:'',redacted:false},'after'),'Empty value');
+    assert.equal(m.operationValue({after:''},'after'),'Hidden');
     assert.equal(m.operationValue({after:'do-not-display',redacted:true},'after'),'Hidden');
-    assert.equal(m.operationValue({field:'[user:alice]',after:'present'},'after'),'Present');
+    assert.equal(m.operationValue({field:'[user:alice]',after:'present',redacted:false},'after'),'Present');
     assert(m.operationResult({...old,accepted:false,outcome:'saved_unconfirmed'}).includes('Saved without worker confirmation'));
     assert(!html.includes('x-html='));assert(html.includes('x-text="change.field"'));
+  });
+  await check('journal write failures remain visible even if a later read fails', async()=>{
+    let response={ok:true,entries:[entry(1)],write_failures:2};
+    const {model:m,html}=component('logs.html','logsPage',{apiFetch:async()=>response});
+    await m.loadOperations();assert.equal(m.operationWriteFailures,2);
+    response={ok:false,error:'fixture'};await m.loadOperations();assert.equal(m.operationWriteFailures,2);
+    response={ok:true,entries:[],write_failures:0};await m.loadOperations();assert.equal(m.operationWriteFailures,0);
+    assert.match(html,/operationWriteFailures > 0/);
   });
   return passed;
 }

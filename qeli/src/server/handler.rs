@@ -166,9 +166,6 @@ impl RateBucket {
     }
 }
 
-/// (plaintext writer-channel, shared bounded pool) selected for an outgoing flow.
-pub(crate) type StreamPick = (mpsc::Sender<PooledBuffer>, BufferPool);
-
 #[cfg(feature = "experimental-roaming")]
 pub(crate) struct TerminalManagementWrite {
     pub(crate) frames: Vec<Vec<u8>>,
@@ -683,56 +680,68 @@ impl SessionShared {
         lock_or_recover(&self.client_info, "reported_client").clone()
     }
 
-    /// Pick the (codec, writer, record pool) of the bonded stream this packet's flow is pinned
-    /// to (`flow_hash`). Pinning a flow to one stream keeps that inner connection's
-    /// packets ordered (round-robin striping reordered them); returns `None` only
-    /// if every stream has detached (session is dying).
-    pub(crate) fn pick_stream(&self, flow_hash: u64) -> Option<StreamPick> {
+    #[cfg(feature = "experimental-roaming")]
+    pub(super) fn pick_ready_stream(
+        streams: &[StreamHandle],
+        max_streams: u32,
+        flow_hash: impl FnOnce() -> u64,
+    ) -> Option<&StreamHandle> {
+        let ready = streams.iter().filter(|stream| stream.ready);
+        let mut candidates = ready.clone();
+        let first = candidates.next()?;
+        if candidates.next().is_none() {
+            return Some(first);
+        }
+        let width = max_streams.max(1);
+        let desired = (flow_hash() % u64::from(width)) as u32;
+        // Keep exact slot priority, then walk clockwise over the ready slots.
+        ready
+            .clone()
+            .find(|stream| stream.logical_slot_id == desired)
+            .or_else(|| {
+                ready.min_by_key(|stream| {
+                    let slot = stream.logical_slot_id % width;
+                    (slot + width - desired) % width
+                })
+            })
+    }
+    /// Pick the available writer for an outgoing flow. Evaluate its hash only
+    /// when the stream selection needs it.
+    pub(super) fn pick_stream(
+        &self,
+        flow_hash: impl FnOnce() -> u64,
+    ) -> Option<mpsc::Sender<PooledBuffer>> {
         let streams = lock_or_recover(&self.streams, "pick_stream");
         #[cfg(feature = "experimental-roaming")]
         if self.tcp_roaming.is_some() {
-            let ready = streams.iter().filter(|stream| stream.ready);
-            let ready_count = ready.clone().count();
-            if ready_count == 0 {
-                return None;
-            }
-            let width = self.max_streams.max(1);
-            let desired = (flow_hash % u64::from(width)) as u32;
-            let selected = streams
-                .iter()
-                .filter(|stream| stream.ready)
-                .find(|stream| stream.logical_slot_id == desired)
-                .or_else(|| {
-                    // Walk clockwise through stable slot ids. Adding/removing another slot does
-                    // not renumber the survivors, so only flows owned by an unavailable slot move.
-                    streams
-                        .iter()
-                        .filter(|stream| stream.ready)
-                        .min_by_key(|stream| {
-                            let slot = stream.logical_slot_id % width;
-                            (slot + width - desired) % width
-                        })
-                })?;
-            return Some((selected.writer.clone(), self.wire_pool.clone()));
+            return Self::pick_ready_stream(&streams, self.max_streams, flow_hash)
+                .map(|selected| selected.writer.clone());
         }
 
         // Preserve the exact legacy scheduler for normal and feature-disabled sessions. Merely
         // compiling roaming support must not alter stream selection for existing clients.
-        if streams.is_empty() {
-            return None;
-        }
-        let i = (flow_hash % streams.len() as u64) as usize;
-        Some((streams[i].writer.clone(), self.wire_pool.clone()))
+        let stream = match streams.as_slice() {
+            [] => return None,
+            [only] => only,
+            streams => &streams[(flow_hash() % streams.len() as u64) as usize],
+        };
+        Some(stream.writer.clone())
     }
 
     /// Count a routed plaintext packet once when its writer accepts it. This is
     /// shared by TCP and UDP and excludes carrier overhead and protocol control traffic.
-    pub(super) fn queue_downlink(&self, writer: &mpsc::Sender<PooledBuffer>, packet: PooledBuffer) {
+    pub(super) fn queue_downlink(
+        &self,
+        writer: &mpsc::Sender<PooledBuffer>,
+        packet: PooledBuffer,
+    ) -> bool {
         let len = packet.len() as u64;
         if writer.try_send(packet).is_ok() {
             self.bytes_sent.fetch_add(len, Ordering::Relaxed);
+            true
         } else {
             self.dropped.record(1);
+            false
         }
     }
 
@@ -765,14 +774,19 @@ impl SessionShared {
                 (KickReason::Administrative, "Session revoked")
             }
         };
-        self.send_revoked_kick(reason, message).await;
+        self.send_revoked_kick(reason, message, false).await;
     }
 
     #[cfg(feature = "experimental-roaming")]
-    pub(super) async fn send_administrative_kick(&self) {
+    pub(super) async fn send_administrative_kick(&self, reconnect_allowed: bool) {
         self.send_revoked_kick(
             crate::protocol::control_v2::KickReason::Administrative,
-            "Disconnected by the server administrator",
+            if reconnect_allowed {
+                "Session closed by the server administrator"
+            } else {
+                "Disconnected by the server administrator"
+            },
+            reconnect_allowed,
         )
         .await;
     }
@@ -782,12 +796,13 @@ impl SessionShared {
         &self,
         reason: crate::protocol::control_v2::KickReason,
         message: &str,
+        reconnect_allowed: bool,
     ) {
         use crate::protocol::control_v2::{Kick, ManagementEvent};
         let event = ManagementEvent::Kick(Kick {
             reason,
             message: message.to_string(),
-            reconnect_allowed: false,
+            reconnect_allowed,
         });
         let _ = self.deliver_management(&event, true).await;
     }
@@ -1788,9 +1803,6 @@ where
                     &tun_tx.profile_policy,
                 ));
                 if sessions.client_routes.len() > route_count {
-                    profile
-                        .has_client_subnets
-                        .store(true, std::sync::atomic::Ordering::Release);
                     server_state
                         .profile_iroutes_seen
                         .store(true, std::sync::atomic::Ordering::Release);
@@ -1903,6 +1915,12 @@ where
                 .ndp_ready
                 .store(true, std::sync::atomic::Ordering::Release);
 
+            super::statistics::session_started(
+                session.session_id,
+                &session.username,
+                &session.usage_key,
+                &profile.name,
+            );
             server_state.usage.track(
                 session.session_id,
                 &session.usage_key,
@@ -2124,12 +2142,12 @@ async fn qeli_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let resume_secret = ();
     let (mut server_tx, mut server_rx) = if plain {
         (
-            PacketCodec::new_raw(server_to_client),
+            PacketCodec::new_with_native_aead(server_to_client, Framing::Raw),
             PacketCodec::new_raw(client_to_server),
         )
     } else {
         (
-            PacketCodec::new(server_to_client),
+            PacketCodec::new_with_native_aead(server_to_client, Framing::Tls),
             PacketCodec::new(client_to_server),
         )
     };
@@ -3006,24 +3024,36 @@ async fn forward_server_uplink_packet(
     if packet.is_empty() {
         return true;
     }
-    if !session.src_guard.allows_packet(&packet) {
-        log::debug!(
-            "dropped packet from '{}' - disallowed inner source {} (expected {} or a routed subnet)",
-            crate::util::log_identity(&session.username),
-            crate::server::acl::packet_source(&packet)
-                .map(|source| source.to_string())
-                .unwrap_or_else(|| "<malformed>".to_string()),
-            session.client_ip
-        );
-        return true;
-    }
-    if !session.dst_acl.is_unrestricted() && !session.dst_acl.allows_packet(&packet) {
-        log::debug!(
-            "ACL: dropped packet from '{}' - destination not in allowed_networks",
-            crate::util::log_identity(&session.username)
-        );
-        return true;
-    }
+    forward_server_ip(packet, profile, session, tun_tx, bytes_recv, stream_id).await
+}
+
+async fn forward_server_ip(
+    packet: ServerTunPacket,
+    profile: &ProfileRuntime,
+    session: &SessionShared,
+    tun_tx: &TunIngress,
+    bytes_recv: &AtomicU64,
+    stream_id: u64,
+) -> bool {
+    let packet = match super::acl::CheckedPacket::check(
+        packet,
+        Some(&session.src_guard),
+        &session.dst_acl,
+    ) {
+        Ok(packet) => packet,
+        Err(super::acl::Rejection::Source(source)) => {
+            log::debug!("dropped packet from '{}' - disallowed inner source {} (expected {} or a routed subnet)",
+                    crate::util::log_identity(&session.username), source, session.client_ip);
+            return true;
+        }
+        Err(reason) => {
+            log::debug!(
+                "TCP ingress rejected packet from '{}' ({reason:?})",
+                crate::util::log_identity(&session.username)
+            );
+            return true;
+        }
+    };
     let limit = session.bandwidth_limit_mbps.load(Ordering::Relaxed);
     let delay = session.rates.upload.consume(packet.len() as u64 * 8, limit);
     if !delay.is_zero() {
@@ -3549,8 +3579,8 @@ async fn run_stream<R, W>(
                 )
                 .expect("validated TCP recordizer configuration")
             });
-            let mut mux_rx =
-                recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
+            let mut mux_packets = Vec::new();
+            let mut mux_rx = recordizer_runtime.map(crate::protocol::recordizer::Reassembler::new);
             'reader: loop {
                 // Idle streams must not reserve the shared TUN pool. Read one prefix byte
                 // before acquiring a slot; the rest of the record retains the same bounded
@@ -3578,7 +3608,14 @@ async fn run_stream<R, W>(
                                 // (and its pool IP) alive past the rx-dead reaper.
                                 last_rx.store(now, Ordering::Relaxed);
                                 #[cfg(feature = "experimental-peer-control")]
-                                if super::peer_control::handle_frame(&profile_r, session_r.session_id, addr_r.ip(), &plaintext).await {
+                                if super::peer_control::handle_frame(
+                                    &profile_r,
+                                    session_r.session_id,
+                                    addr_r.ip(),
+                                    &plaintext,
+                                )
+                                .await
+                                {
                                     continue;
                                 }
                                 // Priority terminal controls bypass PACKET_MUX_V1. Recognize a
@@ -3597,8 +3634,33 @@ async fn run_stream<R, W>(
                                     if plaintext.is_empty() {
                                         continue;
                                     }
-                                    let packets = match reassembler.decode(&plaintext) {
-                                        Ok(packets) => packets,
+                                    // A complete single packet keeps its original pool permit. Multi-packet
+                                    // records must release the input before any asynchronous forwarding.
+                                    match reassembler
+                                        .decode_single_whole_in_place(plaintext.as_vec_mut())
+                                    {
+                                        Ok(true) => {
+                                            mux_packets.push(ServerTunPacket::Pooled(plaintext))
+                                        }
+                                        Ok(false) => {
+                                            let result = reassembler.decode_owned_with(
+                                                &plaintext,
+                                                |packet| {
+                                                    mux_packets.push(ServerTunPacket::Fragment(
+                                                        packet.into_owned(),
+                                                    ));
+                                                },
+                                            );
+                                            drop(plaintext);
+                                            if let Err(error) = result {
+                                                log::debug!(
+                                                    "recordizer decode error from {}: {}",
+                                                    addr_r,
+                                                    error
+                                                );
+                                                continue;
+                                            }
+                                        }
                                         Err(error) => {
                                             log::debug!(
                                                 "recordizer decode error from {}: {}",
@@ -3607,11 +3669,10 @@ async fn run_stream<R, W>(
                                             );
                                             continue;
                                         }
-                                    };
-                                    drop(plaintext);
-                                    for packet in packets {
+                                    }
+                                    for packet in mux_packets.drain(..) {
                                         if !forward_server_uplink_packet(
-                                            ServerTunPacket::Fragment(packet),
+                                            packet,
                                             #[cfg(feature = "experimental-peer-control")]
                                             addr_r,
                                             &profile_r,
@@ -3625,67 +3686,24 @@ async fn run_stream<R, W>(
                                             break 'reader;
                                         }
                                     }
+                                    // Do not retain an unusually large descriptor array for the session.
+                                    if mux_packets.capacity() > 64 {
+                                        mux_packets = Vec::new();
+                                    }
                                     continue;
                                 }
-                                if !plaintext.is_empty() {
-                                    // Destination ACL (`allowed_networks`). Checked AFTER
-                                    // AEAD/replay (so only authenticated traffic is judged)
-                                    // and BEFORE the TUN. Unrestricted sessions — the
-                                    // default — short-circuit and pay nothing.
-                                    // Source guard first: a forged source is a lie
-                                    // about identity, so judge it before anything that
-                                    // reasons about this session's rights.
-                                    if !session_r.src_guard.allows_packet(&plaintext) {
-                                        log::debug!(
-                                            "dropped packet from '{}' — disallowed inner source {} (expected {} or a routed subnet)",
-                                            crate::util::log_identity(&session_r.username),
-                                            crate::server::acl::packet_source(&plaintext)
-                                                .map(|source| source.to_string())
-                                                .unwrap_or_else(|| "<malformed>".to_string()),
-                                            session_r.client_ip
-                                        );
-                                        continue;
-                                    }
-                                    if !session_r.dst_acl.is_unrestricted()
-                                        && !session_r.dst_acl.allows_packet(&plaintext)
-                                    {
-                                        log::debug!(
-                                            "ACL: dropped packet from '{}' — destination not in allowed_networks",
-                                            crate::util::log_identity(&session_r.username)
-                                        );
-                                        continue;
-                                    }
-                                    // Throttle client->server upload against the aggregate
-                                    // per-session upload bucket. It is shared by all bonded
-                                    // readers but independent from the download allowance.
-                                    let limit =
-                                        session_r.bandwidth_limit_mbps.load(Ordering::Relaxed);
-                                    let delay = session_r
-                                        .rates
-                                        .upload
-                                        .consume(plaintext.len() as u64 * 8, limit);
-                                    if !delay.is_zero() {
-                                        tokio::time::sleep(delay).await;
-                                    }
-                                    bytes_recv.fetch_add(plaintext.len() as u64, Ordering::Relaxed);
-                                    crate::trace::record(
-                                        crate::trace::Dir::Rx,
-                                        "server.stream",
-                                        plaintext.len(),
+                                if !plaintext.is_empty()
+                                    && !forward_server_ip(
+                                        ServerTunPacket::Pooled(plaintext),
+                                        &profile_r,
+                                        &session_r,
+                                        &tun_tx,
+                                        &bytes_recv,
                                         stream_id,
-                                    );
-                                    if tun_tx
-                                        .send_client_packet(
-                                            &profile_r,
-                                            session_r.session_id,
-                                            session_r.exit_access,
-                                            ServerTunPacket::Pooled(plaintext),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
+                                    )
+                                    .await
+                                {
+                                    break 'reader;
                                 }
                             }
                             Err(e) => log::debug!("Decrypt error from {}: {}", addr_r, e),
@@ -4693,26 +4711,6 @@ pub fn build_handshake_records(
     })
 }
 
-/// Build the server's auth-proof message. In `hide_identity`
-/// (require_client_key_proof) mode the static public key is NOT put on the wire
-/// — only the proof; otherwise `static_pub‖proof` for TOFU clients.
-pub fn build_server_auth_msg(
-    static_kp: &crate::crypto::StaticKeypair,
-    client_pub: &crate::crypto::PublicKey,
-    ephemeral_shared: &[u8; 32],
-    transcript_hash: &[u8; 32],
-    hide_identity: bool,
-) -> Vec<u8> {
-    build_server_auth_msg_with_capabilities(
-        static_kp,
-        client_pub,
-        ephemeral_shared,
-        transcript_hash,
-        hide_identity,
-        crate::protocol::capabilities::implemented_server_capabilities(),
-    )
-}
-
 pub fn build_server_auth_msg_with_capabilities(
     static_kp: &crate::crypto::StaticKeypair,
     client_pub: &crate::crypto::PublicKey,
@@ -4830,6 +4828,7 @@ pub(super) async fn handshake_until<T>(
 pub(crate) struct VerifiedAuth {
     pub(crate) usage_key: String,
     revision: String,
+    access_schedule: Option<crate::config::users::AccessSchedule>,
     group: Option<crate::config::users::GroupTemplate>,
 }
 
@@ -4838,6 +4837,7 @@ impl VerifiedAuth {
         Self {
             usage_key: user.usage_account_key().into_owned(),
             revision: crate::web::api::user_revision(user),
+            access_schedule: user.access_schedule.clone(),
             group: user
                 .group
                 .as_ref()
@@ -4849,6 +4849,7 @@ impl VerifiedAuth {
     fn matches(&self, db: &crate::config::users::UsersDb, username: &str, profile: &str) -> bool {
         db.find_user(username).is_some_and(|user| {
             user.allowed_on_profile(profile)
+                && user.permits_login_at(crate::server::usage::now_unix())
                 && crate::web::api::user_revision(user) == self.revision
                 && user.group.as_ref().and_then(|name| db.groups.get(name)) == self.group.as_ref()
                 && user
@@ -5106,6 +5107,15 @@ pub(crate) async fn verify_client_auth(
     // Tier-2: data-cap / expiry enforcement. A rejection here is an ordinary auth
     // failure on the wire (same as a disabled account / wrong password), so every
     // client handles it unchanged — no protocol change, no client rebuild.
+    // Both transports share this check. Do not count a scheduled denial as a
+    // failed password attempt, and re-check the boundary when committing auth.
+    if verified
+        .access_schedule
+        .as_ref()
+        .is_some_and(|policy| !policy.permits(crate::server::usage::now_unix()))
+    {
+        return Err(anyhow::anyhow!("outside the account access schedule"));
+    }
     if let Some(exp) = expire_at {
         if crate::server::usage::now_unix() >= exp {
             log::warn!(
@@ -6217,7 +6227,7 @@ pub(super) fn register_client_subnets(
         if !is_default {
             programmed.push(r.cidr.clone());
         }
-        sessions.client_routes.push(r);
+        sessions.register_client_route(r);
     }
     programmed
 }
@@ -6683,6 +6693,23 @@ mod handshake_deadline_tests {
         let guard = verified.revalidate(&state, "fixture", "vpn").await.unwrap();
         assert!(state.users_db.try_write().is_err());
         drop(guard);
+
+        let mut restricted = account.clone();
+        restricted.access_schedule = Some(
+            serde_json::from_value(serde_json::json!({
+                "mode":"deny","utc_offset_minutes":0,"windows":[],
+                "blocked_until":253402300799_i64
+            }))
+            .unwrap(),
+        );
+        let mut blocked_db = db.clone();
+        blocked_db.users[0] = restricted.clone();
+        // The policy has not changed, but the account is still outside its window.
+        assert!(!VerifiedAuth::new(&restricted, &blocked_db).matches(
+            &blocked_db,
+            "fixture",
+            "vpn"
+        ));
 
         for update in [
             UserEntry {

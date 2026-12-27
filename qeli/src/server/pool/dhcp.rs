@@ -8,6 +8,7 @@ use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;
@@ -195,6 +196,40 @@ impl DhcpJournal {
         Ok((scopes, legacy))
     }
 
+    pub(crate) fn persist_change<T>(
+        &self,
+        pool: &tokio::sync::Mutex<IpPool>,
+        change: impl FnOnce(&mut IpPool) -> Option<T>,
+    ) -> anyhow::Result<Option<T>> {
+        self.persist_change_with(pool, change, |leases| self.save(leases))
+    }
+
+    fn persist_change_with<T>(
+        &self,
+        pool: &tokio::sync::Mutex<IpPool>,
+        change: impl FnOnce(&mut IpPool) -> Option<T>,
+        write: impl FnOnce(&DhcpLeases) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Option<T>> {
+        let prepared = {
+            let mut active = pool.blocking_lock();
+            active.prepare_dhcp_change(change)
+        };
+        let Some((result, snapshot)) = prepared else {
+            return Ok(None);
+        };
+        let publication = write(&snapshot.after);
+        let keep = publication.is_ok()
+            || publication
+                .as_ref()
+                .err()
+                .is_some_and(atomic_write_was_published);
+        let freed = snapshot.freed(keep);
+        pool.blocking_lock().settle_dhcp_change(keep, freed);
+        publication
+            .map(|()| Some(result))
+            .map_err(|error| error.context("Persisting DHCP lease state"))
+    }
+
     fn save(&self, leases: &DhcpLeases) -> anyhow::Result<()> {
         self.directory.verify()?;
         let now = Instant::now();
@@ -334,7 +369,47 @@ impl DhcpLeases {
     }
 }
 
+struct DhcpSnapshot {
+    before: Arc<DhcpLeases>,
+    after: Arc<DhcpLeases>,
+}
+
+impl DhcpSnapshot {
+    fn freed(&self, keep: bool) -> Vec<u32> {
+        let (old, new) = if keep {
+            (&self.before, &self.after)
+        } else {
+            (&self.after, &self.before)
+        };
+        old.by_address
+            .keys()
+            .copied()
+            .filter(|address| !new.is_held(*address))
+            .collect()
+    }
+}
+
 impl IpPool {
+    fn dhcp_mut(&mut self) -> &mut DhcpLeases {
+        Arc::make_mut(&mut self.dhcp)
+    }
+
+    pub(super) fn dhcp_held(&self, address: u32) -> bool {
+        self.dhcp.is_held(address)
+            || self
+                .dhcp_before_write
+                .as_ref()
+                .is_some_and(|leases| leases.is_held(address))
+    }
+
+    pub(super) fn dhcp_held_at(&self, address: u32, now: Instant) -> bool {
+        if self.dhcp_before_write.is_some() {
+            self.dhcp_held(address)
+        } else {
+            self.dhcp.is_held_at(address, now)
+        }
+    }
+
     fn restore_dhcp(
         &mut self,
         entries: Vec<SavedHold>,
@@ -369,38 +444,76 @@ impl IpPool {
                 },
             );
         }
-        self.dhcp = leases;
+        self.dhcp = Arc::new(leases);
         Ok(())
     }
 
-    // Keep the pool locked through publication so DHCP and VPN allocation observe the
-    // same state. After a successful rename, keep the published holds even if fsync fails.
-    pub(crate) fn persist_dhcp_change<T>(
+    fn prepare_dhcp_change<T>(
+        &mut self,
+        change: impl FnOnce(&mut IpPool) -> Option<T>,
+    ) -> Option<(T, DhcpSnapshot)> {
+        assert!(
+            self.dhcp_before_write.is_none(),
+            "DHCP writer owns the journal gate"
+        );
+        let before = self.dhcp.clone();
+        let result = change(self)?;
+        // A tentative claim and the previous hold must both exclude VPN allocation
+        // until the write either commits or rolls back. The cloned Arcs are immutable.
+        self.dhcp_before_write = Some(before.clone());
+        Some((
+            result,
+            DhcpSnapshot {
+                before,
+                after: self.dhcp.clone(),
+            },
+        ))
+    }
+
+    fn settle_dhcp_change(&mut self, keep: bool, freed: Vec<u32>) {
+        let before = self.dhcp_before_write.take().expect("prepared DHCP change");
+        if !keep {
+            self.dhcp = before;
+        }
+        for address in freed {
+            // A VPN allocation can discard an unavailable free-list entry while
+            // the journal write is in flight. Return newly free addresses at settlement.
+            self.remember_freed(address);
+        }
+    }
+
+    #[cfg(test)]
+    fn persist_dhcp_change<T>(
         &mut self,
         journal: &DhcpJournal,
         change: impl FnOnce(&mut IpPool) -> Option<T>,
     ) -> anyhow::Result<Option<T>> {
-        let previous = self.dhcp.clone();
-        let changed = change(self);
-        if changed.is_some() {
-            if let Err(error) = journal.save(&self.dhcp) {
-                if !atomic_write_was_published(&error) {
-                    self.dhcp = previous;
-                }
-                return Err(error.context("Persisting DHCP lease state"));
-            }
-        }
-        Ok(changed)
+        let Some((result, snapshot)) = self.prepare_dhcp_change(change) else {
+            return Ok(None);
+        };
+        let publication = journal.save(&snapshot.after);
+        let keep = publication.is_ok()
+            || publication
+                .as_ref()
+                .err()
+                .is_some_and(atomic_write_was_published);
+        self.settle_dhcp_change(keep, snapshot.freed(keep));
+        publication
+            .map(|()| Some(result))
+            .map_err(|error| error.context("Persisting DHCP lease state"))
     }
 
     pub(crate) fn reap_expired_dhcp(&mut self, now: Instant) -> usize {
+        if self.dhcp_before_write.is_some() {
+            return 0;
+        }
         let mut leases = 0;
         while let Some(&(expires, address)) = self.dhcp.deadlines.first() {
             if expires > now {
                 break;
             }
             leases += usize::from(self.dhcp.by_address[&address].mac.is_some());
-            self.dhcp.remove_hold(address);
+            self.dhcp_mut().remove_hold(address);
             self.remember_freed(address);
         }
         leases
@@ -434,7 +547,7 @@ impl IpPool {
             if offer || previous.committed {
                 expires = expires.max(previous.expires);
             }
-            self.dhcp.set_hold(
+            self.dhcp_mut().set_hold(
                 address,
                 Hold {
                     mac: Some(mac),
@@ -458,13 +571,13 @@ impl IpPool {
             let address = (start..=hi)
                 .chain(lo..start)
                 .find(|&address| self.ipv4_available(address))?;
-            self.dhcp.next = address.checked_add(1);
+            self.dhcp_mut().next = address.checked_add(1);
             address
         } else {
             return None;
         };
-        self.dhcp.by_mac.insert(mac, address);
-        self.dhcp.set_hold(
+        self.dhcp_mut().by_mac.insert(mac, address);
+        self.dhcp_mut().set_hold(
             address,
             Hold {
                 mac: Some(mac),
@@ -488,8 +601,8 @@ impl IpPool {
             return false;
         }
         if let Some(duration) = quarantine {
-            self.dhcp.by_mac.remove(&mac);
-            self.dhcp.set_hold(
+            self.dhcp_mut().by_mac.remove(&mac);
+            self.dhcp_mut().set_hold(
                 address,
                 Hold {
                     mac: None,
@@ -498,7 +611,7 @@ impl IpPool {
                 },
             );
         } else {
-            self.dhcp.remove_hold(address);
+            self.dhcp_mut().remove_hold(address);
             self.remember_freed(address);
         }
         true
@@ -523,6 +636,53 @@ impl IpPool {
 mod tests {
     use super::*;
     use crate::config::server::{IpMode, PoolConfig};
+
+    #[test]
+    fn in_flight_dhcp_publication_does_not_lock_vpn_pool_and_rollback_preserves_the_lease() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let config = crate::config::server::ProfileConfig::baseline();
+        let mut pool = IpPool::new(&config.pool).unwrap();
+        let journal = DhcpJournal::open(directory.path(), "pending", &mut pool).unwrap();
+        let mac = [2, 0, 0, 0, 0, 7];
+        let address: Ipv4Addr = "10.9.0.100".parse().unwrap();
+        let host = u32::from(address);
+        let now = Instant::now();
+        assert_eq!(
+            pool.allocate_dhcp(
+                mac,
+                host..=host,
+                Some(address),
+                false,
+                Duration::from_secs(60),
+                now
+            ),
+            Some(address)
+        );
+        let pool = Arc::new(tokio::sync::Mutex::new(pool));
+        let (started, staged) = std::sync::mpsc::channel();
+        let (allow, wait) = std::sync::mpsc::channel();
+        let write_pool = pool.clone();
+        let writer = std::thread::spawn(move || {
+            journal.persist_change_with(
+                &write_pool,
+                |pool| pool.release_dhcp(mac, address, now, None).then_some(()),
+                |_| {
+                    started.send(())?;
+                    wait.recv_timeout(Duration::from_secs(3))?;
+                    anyhow::bail!("disk is unavailable")
+                },
+            )
+        });
+        staged.recv_timeout(Duration::from_secs(3)).unwrap();
+        {
+            let mut active = pool.try_lock().expect("disk I/O must not hold the pool");
+            assert!(active.allocate_fixed("conflict", address).is_none());
+            assert!(active.allocate("another").is_some());
+        }
+        allow.send(()).unwrap();
+        assert!(writer.join().unwrap().is_err());
+        assert_eq!(pool.blocking_lock().dhcp_lease(mac).unwrap().0, address);
+    }
 
     #[test]
     fn overlapping_pool_changes_preserve_holds_and_do_not_restore_released_addresses() {

@@ -20,6 +20,16 @@ pub(crate) struct PooledUdpDatagram {
 }
 
 impl PooledUdpDatagram {
+    #[cfg(feature = "server")]
+    pub(crate) fn into_recycled_buffer(mut self) -> BytesMut {
+        let mut bytes = self
+            .bytes
+            .take()
+            .expect("UDP receive slot exists until drop");
+        bytes.clear();
+        bytes
+    }
+
     pub(crate) fn new(bytes: BytesMut, recycler: mpsc::Sender<BytesMut>) -> Self {
         Self {
             bytes: Some(bytes),

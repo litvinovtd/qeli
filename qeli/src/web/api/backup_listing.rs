@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5_000;
 const MAX_LINE: usize = 8 * 1024;
 const MAX_STDERR: usize = 16 * 1024;
@@ -17,6 +17,7 @@ struct Listing {
     entries: usize,
     bytes: u64,
     members: Option<HashSet<String>>,
+    statistics: bool,
 }
 
 impl Listing {
@@ -77,7 +78,12 @@ impl Listing {
                 .split_once(char::is_whitespace)
                 .map_or("", |(_, rest)| rest.trim_start());
         }
-        if name.is_empty()
+        if name == super::STATS_MEMBER {
+            if self.statistics || !line.starts_with('-') {
+                return Err("refused: statistics snapshot must be a single regular file".into());
+            }
+            self.statistics = true;
+        } else if name.is_empty()
             || name.starts_with('/')
             || name.split('/').any(|component| component == "..")
             || !(name == "qeli" || name.starts_with("qeli/"))
@@ -127,10 +133,10 @@ fn nonblocking(pipe: &impl AsRawFd) -> Result<(), String> {
 
 #[cfg(test)]
 fn run(command: Command, deadline: Duration) -> Result<usize, String> {
-    run_until(command, Instant::now() + deadline)
+    run_until(command, Instant::now() + deadline).map(|(count, _)| count)
 }
 
-fn run_until(mut command: Command, until: Instant) -> Result<usize, String> {
+fn run_until(mut command: Command, until: Instant) -> Result<(usize, bool), String> {
     if Instant::now() >= until {
         return Err("tar listing timed out".into());
     }
@@ -197,14 +203,14 @@ fn run_until(mut command: Command, until: Instant) -> Result<usize, String> {
                         String::from_utf8_lossy(&errors)
                     ));
                 }
-                return listing.finish();
+                return listing.finish().map(|count| (count, listing.statistics));
             }
         }
         std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-pub(super) fn validate_archive(path: &str, until: Instant) -> Result<usize, String> {
+pub(super) fn validate_archive(path: &str, until: Instant) -> Result<(usize, bool), String> {
     let mut command = super::tar_command();
     command.args(["tzvf", path]);
     run_until(command, until)
@@ -281,7 +287,7 @@ mod tests {
             let bytes = std::fs::read(&archive).unwrap();
             let generated = generated_members(&bytes, Instant::now() + Duration::from_secs(30));
             if count == 1 {
-                assert_eq!(result.unwrap(), 1);
+                assert_eq!(result.unwrap(), (1, false));
                 assert_eq!(generated.unwrap(), HashSet::from(["qeli".into()]));
             } else {
                 assert!(result.unwrap_err().contains("entries"));
@@ -304,6 +310,22 @@ mod tests {
             .members
             .unwrap()
             .contains("qeli/clients/site..east.conf"));
+    }
+
+    #[test]
+    fn statistics_are_only_allowed_as_one_top_level_regular_file() {
+        let row = b"-rw------- root/root 8192 date time statistics.sqlite3\n";
+        let mut listing = Listing::default();
+        listing.feed(row).unwrap();
+        assert!(listing.statistics);
+        assert!(listing.feed(row).is_err());
+        for invalid in [
+            b"drwx------ root/root 0 date time statistics.sqlite3\n".as_slice(),
+            b"-rw------- root/root 0 date time statistics.sqlite3-wal\n",
+            b"-rw------- root/root 0 date time statistics.sqlite3/db\n",
+        ] {
+            assert!(Listing::default().feed(invalid).is_err());
+        }
     }
 
     #[test]

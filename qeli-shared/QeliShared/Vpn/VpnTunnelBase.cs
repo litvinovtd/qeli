@@ -2369,13 +2369,12 @@ public abstract class VpnTunnelBase
     /// </summary>
     protected virtual bool NativeWintunOwnership => false;
 
-    protected const ulong NativeIpv6SystemPlanCapabilities =
-        (1UL << 8) | (1UL << 9) | (1UL << 10);
+    protected const ulong NativeIpv6SystemPlanCapabilities = NativeTransportCore.PlatformIpv6SystemPlan;
     protected virtual void ConfigureNativePeerFirewall(ulong handle, VpnConfig config) { }
 
-    protected const ulong NativeIpv6KillSwitchCapability = 1UL << 11;
-    protected const ulong NativeRoamingPathCapabilities = (1UL << 12) | (1UL << 13);
-    protected const ulong NativePathRefreshCapability = 1UL << 14;
+    protected const ulong NativeIpv6KillSwitchCapability = NativeTransportCore.PlatformIpv6KillSwitch;
+    protected const ulong NativeRoamingPathCapabilities = NativeTransportCore.PlatformRoamingPath;
+    protected const ulong NativePathRefreshCapability = NativeTransportCore.PlatformPathRefresh;
 
     /// <summary>IPv6 platform operations this concrete adapter can apply completely for
     /// the selected profile.</summary>

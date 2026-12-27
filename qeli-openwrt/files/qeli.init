@@ -223,6 +223,11 @@ render_conf_file() {
 	config_get key        main key
 	config_get_bool bind_static main bind_static 1   # H-1 on by default (needs a pinned key)
 	config_get mode       main mode       fake-tls
+	case "$proto:$mode" in
+		udp:plain|udp:reality-tls)
+			logger -t qeli "ERROR: plain and reality-tls require TCP"
+			return 1 ;;
+	esac
 	config_get sni        main sni
 	config_get front      main front
 	config_get_bool quic  main quic       0
@@ -537,6 +542,16 @@ recover_config_transaction() {
 	retire_config_transaction "$transaction"
 }
 
+admit_client_config() {
+	# Let the same client that procd will start parse the candidate before
+	# changing firewall state or replacing the last working configuration.
+	"$BIN" --config "$1" --print-gateway-owner >/dev/null 2>&1 || {
+		logger -t qeli "ERROR: client rejected the generated configuration"
+		return 1
+	}
+	sync_firewall_device "$@"
+}
+
 # Keep the `qeli` firewall zone pointing at the CURRENT tun device.
 #
 # The zone is created once at install (qeli.firewall.uci-defaults) from whatever
@@ -765,7 +780,7 @@ qeli_start_service() {
         fi
     fi
     ensure_state_dir || return 1
-    render_conf sync_firewall_device || return 1
+    render_conf admit_client_config || return 1
 
 	procd_open_instance qeli
 	procd_set_param command "$BIN" --config "$CONF"

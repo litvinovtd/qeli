@@ -616,10 +616,12 @@ actor IOSRoamingController {
 
     private func bind(_ command: QeliPathCommand) throws {
         var candidate = try candidate(for: command)
-        guard !candidate.bound, let fd = command.socketFD,
+        guard let fd = command.socketFD,
               let index = command.path.interfaceIndex,
               let name = command.path.networkToken?.split(separator: ":").first.map(String.init)
-        else { throw IOSRoamingError.invalidState("invalid or repeated iOS BIND") }
+        else { throw IOSRoamingError.invalidState("invalid iOS BIND") }
+        candidate.bound = false
+        candidates[command.candidateID] = candidate
         try IOSRoamingSocket.bind(
             borrowedFD: fd, interfaceName: name, interfaceIndex: index,
             localAddresses: command.path.localAddresses)

@@ -143,6 +143,20 @@ pub fn fragment_record(
     record_id: u64,
     max_payload: usize,
 ) -> Result<Vec<Vec<u8>>, DataFragError> {
+    let mut fragments = Vec::new();
+    fragment_record_into(record, key, record_id, max_payload, &mut fragments)?;
+    Ok(fragments)
+}
+
+/// Rebuild the entire set on each attempt. Only allocation capacity survives
+/// changes of path, record ID or framing.
+pub(crate) fn fragment_record_into(
+    record: &[u8],
+    key: &[u8; 32],
+    record_id: u64,
+    max_payload: usize,
+    fragments: &mut Vec<Vec<u8>>,
+) -> Result<(), DataFragError> {
     if max_payload == 0 {
         return Err(DataFragError::BudgetTooSmall);
     }
@@ -158,13 +172,15 @@ pub fn fragment_record(
     }
     let count = count as u16;
     let total_len = record.len() as u32;
-    let mut fragments = Vec::with_capacity(usize::from(count));
+    fragments.resize_with(usize::from(count), Vec::new);
     for (index, payload) in record.chunks(max_payload).enumerate() {
         let offset = index
             .checked_mul(max_payload)
             .and_then(|value| u32::try_from(value).ok())
             .ok_or(DataFragError::RecordTooLarge)?;
-        let mut datagram = Vec::with_capacity(HEADER_LEN + payload.len());
+        let datagram = &mut fragments[index];
+        datagram.clear();
+        datagram.reserve(HEADER_LEN + payload.len());
         datagram.extend_from_slice(&MAGIC);
         datagram.push(VERSION);
         datagram.push(FLAGS);
@@ -174,12 +190,11 @@ pub fn fragment_record(
         datagram.extend_from_slice(&(index as u16).to_le_bytes());
         datagram.extend_from_slice(&count.to_le_bytes());
         datagram.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-        let tag = fragment_tag(key, &datagram, payload);
+        let tag = fragment_tag(key, datagram, payload);
         datagram.extend_from_slice(&tag);
         datagram.extend_from_slice(payload);
-        fragments.push(datagram);
     }
-    Ok(fragments)
+    Ok(())
 }
 
 fn fragment_tag(key: &[u8; 32], header: &[u8], payload: &[u8]) -> [u8; TAG_LEN] {
@@ -404,6 +419,22 @@ mod tests {
 
     const KEY: [u8; 32] = [0x42; 32];
 
+    #[test]
+    fn fragment_scratch_rebuilds_wrapped_slots_for_each_budget_and_id() {
+        let record = vec![3; 1400];
+        let mut slots = Vec::new();
+        fragment_record_into(&record, &KEY, 1, 400, &mut slots).unwrap();
+        let ptr = slots[0].as_ptr();
+        for slot in &mut slots {
+            slot.fill(0);
+        }
+        fragment_record_into(&record, &KEY, 2, 350, &mut slots).unwrap();
+        assert_eq!(slots[0].as_ptr(), ptr);
+        assert_eq!(slots, fragment_record(&record, &KEY, 2, 350).unwrap());
+        fragment_record_into(&record, &KEY, 3, 700, &mut slots).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots, fragment_record(&record, &KEY, 3, 700).unwrap());
+    }
     #[test]
     fn manual_udp_limit_includes_every_data_fragment_and_transport_wrapper() {
         for size in [548usize, 1232, 1400, 1472, 8972, 65507] {

@@ -55,7 +55,7 @@ x-qeli-guide:
       - Issue a dedicated token for each integration under **API → API tokens → Create token**. The secret is available when issued or rotated. Choose an access scope and optional lifetime. Qeli stores a digest. A token stops working when it expires, is revoked or is rotated. Cookie sessions and login are independent.
       - Use HTTPS, including TLS through a configured trusted reverse proxy. Local HTTP through an SSH tunnel also works when the panel binds to loopback. The panel’s `web.allowed_ips` list applies to API routes. Panel requests with `Origin` or `Referer` are subject to origin checking. The Bearer interface has its own token check.
       - The general HTTP body limit is 16 MiB, login is 8 KiB, and token management is 4 KiB. Individual fields and files can have additional limits. Omit the body for a bodyless request. An example with `{}` requires a JSON object.
-      - Shared routes are grouped by purpose. Examples use `qapi` for `/api/v1` and `qpanel` for `/api`. The panel counterpart of `GET /api/v1/methods` is `GET /api/tokens/methods`. Every other v1 method has a panel route with the same suffix and HTTP method. Use the versioned address for integrations.
+      - Shared routes are grouped by purpose. Examples use `qapi` for `/api/v1` and `qpanel` for `/api`. The panel counterpart of `GET /api/v1/methods` is `GET /api/tokens/methods`. Other v1 methods have a corresponding panel route. The panel usage and outbound-profile lists have independent partial-data contracts; the dashboard usage summary is panel-only. Use the versioned address for integrations.
 
       The local CLI shares the same store. `qeli api-token create NAME`, `list`, `rotate NAME`, and `revoke NAME` operate on `$STATE_DIRECTORY/api-tokens.json` (default `/var/lib/qeli/api-tokens.json`). Run as the Qeli service user with the same state directory. See the [panel guide](https://github.com/litvinovtd/qeli/blob/dev/docs/eng/manuals/PANEL.md) for deployment details.
 
@@ -195,6 +195,8 @@ x-qeli-guide:
       | `invalid_user_revision` | 200, PUT or DELETE of `/users/{username}` | The supplied revision is malformed. Use the opaque `revision` from the account's GET. |
       | `user_revision_conflict` | 200, PUT or DELETE of `/users/{username}` | The account changed or was removed. Read it again before retrying. `current_revision:null` indicates that the account is absent. |
       | `token_revision_conflict` | 409, PUT or DELETE of `/api/tokens` | The selected token changed or was revoked. Reload the list and review the current token before retrying. |
+      | `statistics_revision_required` | 200, POST `/api/statistics/settings` | Read the revision from GET and include it in X-Qeli-Revision. |
+      | `statistics_revision_conflict` | 200, POST `/api/statistics/settings` | The settings changed; reload and review before saving again. |
       | `user_revision_required` | 200, POST `/share` | A password reset requires the account revision from GET or the preceding share response. |
       | `group_revision_conflict` | 200, PUT or DELETE of `/groups/{name}` | The group changed, was removed, or already exists. Read `/groups` before retrying. |
       | `full_restart_required` | 200, `POST /server/restart` | A setting read only at startup changed. Apply it with a full Qeli process restart. |
@@ -231,6 +233,7 @@ x-qeli-guide:
       | `username`, `created_at` | String account key and a creation timestamp assigned by the server. PUT takes the name from the path. |
       | `password`, `password_hash` | Request strings. A nonempty password takes precedence. An empty field leaves the password unchanged on PUT. Argon2 hashes are validated. |
       | `enabled`, `peer_direct_disabled` | Booleans with creation defaults `true` and `false`. Disabling Direct Peer still permits VPN access under normal profile policy. |
+      | `access_schedule` | Optional weekly login policy. Omit to keep the current policy on update, or send `null` to remove it. |
       | `static_ip`, `static_ipv6` | String or `null`. IPv4 and IPv6 values are validated for duplicate assignments and profile compatibility. |
       | `group` | Group name or `null`. |
       | `max_sessions`, `bandwidth.limit_mbps`, `bandwidth.burst_mbps` | Integers from 0 to 4,294,967,295. Zero for sessions or speed allows profile or group policy to take effect. `burst_mbps` is stored for compatibility. |
@@ -320,7 +323,7 @@ x-qeli-guide:
       - Создайте отдельный токен для каждой интеграции в панели **API → Токены API → Создать токен**. Копия секрета доступна при выпуске и перевыпуске. Выберите права токена и при необходимости задайте срок действия. Qeli хранит хеш. Действие токена прекращается при истечении срока, отзыве или перевыпуске. Смена cookie или парольный вход управляются отдельно.
       - Используйте HTTPS, в том числе через настроенный доверенный reverse proxy. Допустимо локальное HTTP-соединение через SSH-туннель, если панель слушает loopback. Список `web.allowed_ips` применяется также к API. Для запросов панели с `Origin` или `Referer` действует проверка источника. Bearer-контур использует отдельную проверку токена.
       - Обычный лимит HTTP-тела — 16 МиБ, вход — 8 КиБ, управление токенами — 4 КиБ. У отдельных полей и файлов есть дополнительные ограничения. Для запроса без тела не отправляйте JSON. Если пример содержит `{}`, метод ожидает именно JSON-объект.
-      - Методы, общие с браузерной панелью, сгруппированы по назначению. Для адресов ниже `qapi` подставляет `/api/v1`; `qpanel` подставляет `/api`. У `GET /api/v1/methods` аналог на панели — `GET /api/tokens/methods`. У всех других методов v1 есть одноимённый метод панели с тем же суффиксом и HTTP-методом. Интеграциям используйте версионированный адрес.
+      - Методы, общие с браузерной панелью, сгруппированы по назначению. Для адресов ниже `qapi` подставляет `/api/v1`; `qpanel` подставляет `/api`. У `GET /api/v1/methods` аналог на панели — `GET /api/tokens/methods`. У других методов v1 есть соответствующие маршруты панели. Списки учёта трафика и исходящих профилей панели имеют отдельные контракты частичных данных, а сводка дашборда доступна только панели. Интеграциям используйте версионированный адрес.
 
       Локальный CLI использует то же хранилище. Команды `qeli api-token create NAME`, `list`, `rotate NAME` и `revoke NAME` работают с `$STATE_DIRECTORY/api-tokens.json` (по умолчанию `/var/lib/qeli/api-tokens.json`). Запускайте их от пользователя службы с тем же каталогом состояния. Подробности в [руководстве панели](https://github.com/litvinovtd/qeli/blob/dev/docs/ru/manuals/PANEL.md).
 
@@ -460,6 +463,8 @@ x-qeli-guide:
       | `invalid_user_revision` | 200, PUT или DELETE для `/users/{username}` | Передана некорректная ревизия. Возьмите поле `revision` из GET этой учётной записи. |
       | `user_revision_conflict` | 200, PUT или DELETE для `/users/{username}` | Учётная запись изменилась или была удалена. Перечитайте её перед повтором. `current_revision:null` означает, что записи уже нет. |
       | `token_revision_conflict` | 409, PUT или DELETE для `/api/tokens` | Выбранный токен заменён или отозван. Обновите список и проверьте актуальный токен перед повтором. |
+      | `statistics_revision_required` | 200, POST `/api/statistics/settings` | Получите ревизию из GET и передайте её в X-Qeli-Revision. |
+      | `statistics_revision_conflict` | 200, POST `/api/statistics/settings` | Настройки изменились; перечитайте и проверьте их перед сохранением. |
       | `user_revision_required` | 200, POST `/share` | Для сброса пароля нужна ревизия записи из GET или предыдущего ответа на запрос ссылки. |
       | `group_revision_conflict` | 200, PUT или DELETE для `/groups/{name}` | Группа изменилась, была удалена или уже существует. Прочитайте `/groups` перед повтором. |
       | `full_restart_required` | 200, `POST /server/restart` | Изменились настройки, которые Qeli читает при запуске. Примените их полным перезапуском процесса. |
@@ -496,6 +501,7 @@ x-qeli-guide:
       | `username`, `created_at` | Строковый ключ учётной записи, дата выдаётся при создании. В запросе PUT имя берётся из пути. |
       | `password`, `password_hash` | Входные строки, пароль имеет приоритет при наличии обоих. Для PUT пустое значение не меняет пароль. Argon2-хеш проверяется. |
       | `enabled`, `peer_direct_disabled` | Булевы, новые учётные записи получают `true` и `false`. Запрет Direct Peer оставляет обычный доступ по правилам профиля. |
+      | `access_schedule` | Необязательное расписание входа. При обновлении пропустите поле, чтобы сохранить правила, или передайте `null` для удаления. |
       | `static_ip`, `static_ipv6` | Строка или `null`. IPv4 и IPv6 проверяются на совпадения и совместимость с профилями. |
       | `group` | Имя группы или `null`. |
       | `max_sessions`, `bandwidth.limit_mbps`, `bandwidth.burst_mbps` | Целые от 0 до 4 294 967 295. Ноль для числа сессий или скорости позволяет действовать профилю или группе. `burst_mbps` хранится для совместимости. |
@@ -578,11 +584,11 @@ paths:
       - Catalog, status and metrics
       summary: List the published API methods
       description: Returns the complete v1 catalog. `version` is the API version. Each entry contains an HTTP verb,
-        a path without `base_path`, and descriptions in both languages. The example shows one of 60 entries.
+        a path without `base_path`, descriptions in both languages, and its minimum `required_scope`. The example shows one entry.
       x-qeli-ru:
         summary: Список опубликованных методов API
         description: Полный каталог v1. `version` обозначает версию API. Каждый элемент содержит HTTP-метод, путь
-          без `base_path` и краткое описание на двух языках. Фрагмент ответа показывает одну запись из 60.
+          без `base_path`, краткое описание на двух языках и минимальные права `required_scope`. Фрагмент показывает одну запись.
       x-qeli-examples:
         requestEn: qapi GET /methods
         requestRu: qapi GET /methods
@@ -595,7 +601,8 @@ paths:
                 "method": "GET",
                 "path": "/api/v1/methods",
                 "en": "List the published API methods.",
-                "ru": "Список опубликованных методов API."
+                "ru": "Список опубликованных методов API.",
+                "required_scope": "admin"
               }
             ]
           }
@@ -695,7 +702,7 @@ paths:
             "config_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "restart_id": null,
             "restart_error": null,
-            "version": "0.8.7",
+            "version": "0.8.8",
             "hostname": "vpn-1",
             "update_check": false,
             "install_kind": "deb",
@@ -781,6 +788,7 @@ paths:
             "ok": true,
             "t": 1796724000,
             "uptime_secs": 3600,
+            "service_started_at": 1796721000,
             "cpu_pct": 12.5,
             "cores": 4,
             "mem_used": 1073741824,
@@ -813,24 +821,620 @@ paths:
       tags:
       - Catalog, status and metrics
       summary: Read host and tunnel metrics
-      description: In-memory history of up to 300 points at about one-second intervals, oldest first. The list can
-        be empty at startup. `clients` counts sessions and rates are in Mbit/s.
+      description: Defaults to the live in-memory history of up to 300 one-second points.
+        Longer periods use optional SQLite history with averaged values and peak fields.
+        Empty or partial history is possible; recording is off by default. Rates are in Mbit/s without one-decimal quantization. The until field is the server-side window end, independent of the current system snapshot.
       x-qeli-ru:
         summary: Метрики сервера и туннелей
-        description: История в памяти, до 300 точек с шагом около секунды, от старой к новой. После запуска массив
-          может быть пустым. `clients` — число сессий, а скорости — Мбит/с.
+        description: По умолчанию до 300 секундных точек из оперативной памяти.
+          Длительные периоды используют необязательную историю SQLite со средними и пиковыми значениями.
+          История может быть неполной; запись по умолчанию выключена. Скорости в Мбит/с без округления до десятых. Поле until задаёт конец окна по времени сервера независимо от запроса текущих метрик.
+      parameters:
+      - name: period
+        in: query
+        required: false
+        schema:
+          type: integer
+          enum: [300, 900, 3600, 21600, 86400]
+          default: 300
       x-qeli-examples:
         requestEn: qapi GET /metrics
         requestRu: qapi GET /metrics
         response: |-
           {
             "ok": true,
+            "until": 1796724000,
             "points": [{"t":1796724000,"up_mbps":2.4,"down_mbps":8.1,"cpu_pct":12.5,"mem_pct":25,"clients":1}]
           }
         responseLanguage: json
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Metrics'
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/statistics/users:
+    get:
+      operationId: get-api-v1-statistics-users
+      tags: ['Catalog, status and metrics']
+      summary: Aggregate recorded user statistics
+      description: Requires an administrator token. Overview of current account incarnations. Calendar dates follow the configured or requested UTC offset. A JSON-encoded list of up to 50 selected usernames scopes the summary, chart and report; searching and sorting affect only the table. The chart adapts to at most 100 buckets, independently of explicit detailed report grouping. Mode users summarizes each user, periods groups selected users by time, and user_periods returns individual user/period rows. Non-UTC calendar reports use quarter-hour or available five-minute observations; older UTC daily totals remain accessible with utc_offset_minutes=0. Rolling 24-hour reports use five-minute observations. Missing traffic is null. Session totals include only recorded sessions ending in the interval. Timestamps remain Unix seconds.
+      x-qeli-ru:
+        summary: Сводка записанной статистики пользователей
+        description: Нужен токен администратора. Только существующие учётные записи. Даты определяются по заданному смещению UTC. Список selected из 50 имён ограничивает сводку, график и отчёт. Режимы — по пользователям, по периодам и по сочетанию пользователя с периодом. График независимо ограничен 100 точками. При ненулевом смещении используются 15-минутные или доступные пятиминутные наблюдения; старые суточные итоги доступны при utc_offset_minutes=0. Скользящие 24 часа используют пятиминутные наблюдения. Отсутствие наблюдения обозначается null.
+      x-qeli-examples:
+        requestEn: qapi GET '/statistics/users?month=2026-11&limit=50'
+        requestRu: qapi GET '/statistics/users?month=2026-11&limit=50'
+        response: |-
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"utc_offset_minutes":0,"configured_utc_offset_minutes":0,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"report":{"mode":"users","bucket":"day"},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+        responseLanguage: json
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+        description: Mutually exclusive with month and from/to.
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+        description: Calendar month in the report time zone intersecting the last 730 days.
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar start date in the report time zone, paired with to.
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar end date; maximum 730 calendar days.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Override the configured fixed report offset; 0 selects the UTC archive. Repeat on paging and export.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+        description: JSON-encoded array of up to 50 exact current usernames; empty means all.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [users, periods, user_periods], default: users}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Report grouping independently of chart; hour is supported for rolling 24-hour mode.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin returned end time on subsequent pages.
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: search
+        in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
+        schema: {type: string, maxLength: 256}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc], default: traffic_desc}
+      - name: recorded_only
+        in: query
+        schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: A bounded user statistics overview or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
+                  server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  recording: {type: boolean}
+                  database_exists: {type: boolean}
+                  storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  summary:
+                    type: object
+                    properties:
+                      accounts: {type: integer, minimum: 0}
+                      recorded_users: {type: integer, minimum: 0}
+                      down_bytes: {type: [integer, 'null'], minimum: 0}
+                      up_bytes: {type: [integer, 'null'], minimum: 0}
+                      connections: {type: [integer, 'null'], minimum: 0}
+                      discontinuities: {type: integer, minimum: 0}
+                      completed_sessions: {type: integer, minimum: 0}
+                      duration_secs: {type: integer, minimum: 0}
+                      traffic_first: {type: [integer, 'null'], minimum: 0}
+                      traffic_last: {type: [integer, 'null'], minimum: 0}
+                  chart:
+                    type: object
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      step_secs: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                      points:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/UserStatisticsPoint'}
+                  report:
+                    type: object
+                    properties:
+                      mode: {type: string, enum: [users, periods, user_periods]}
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                  rows:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      properties:
+                        username: {type: string}
+                        t: {type: integer, minimum: 0, description: UTC bucket timestamp for period reports.}
+                        since: {type: integer, minimum: 0}
+                        until: {type: integer, minimum: 0}
+                        recorded: {type: boolean}
+                        down_bytes: {type: [integer, 'null'], minimum: 0}
+                        up_bytes: {type: [integer, 'null'], minimum: 0}
+                        connections: {type: [integer, 'null'], minimum: 0}
+                        discontinuities: {type: [integer, 'null'], minimum: 0}
+                        completed_sessions: {type: integer, minimum: 0}
+                        duration_secs: {type: integer, minimum: 0}
+                  page: {type: integer, minimum: 1}
+                  page_size: {type: integer, minimum: 1, maximum: 100}
+                  pages: {type: integer, minimum: 1}
+                  matching_count: {type: integer, minimum: 0}
+                  error: {type: string}
+                  snapshot_expired:
+                    type: boolean
+                    description: If true, reload without snapshot and review the refreshed report before requesting a new export.
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/statistics/users/export:
+    get:
+      operationId: get-api-v1-statistics-users-export
+      tags: ['Catalog, status and metrics']
+      summary: Export filtered traffic report as CSV
+      description: Requires an administrator token. Exports all matching report rows, not just the visible page, using the same date, user, grouping and sorting filters. UTF-8 CSV contains exact byte/second counts and UTC timestamps; missing traffic cells are blank. Bounded to 100000 rows and 16 MiB; larger requests fail without a partial result. Statistics only, not billing.
+      x-qeli-ru:
+        summary: Выгрузить отфильтрованный отчёт CSV
+        description: Нужен токен администратора. Все строки отчёта, а не только текущая страница. Точные байты и секунды, UTC, пустые поля без наблюдений. Ограничение 100000 строк и 16 МиБ; слишком большие отчёты возвращают ошибку без неполной выгрузки.
+      x-qeli-examples:
+        requestEn: qapi GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
+        requestRu: qapi GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
+        response: |-
+          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"utc_offset_minutes":0,"csv":"\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes,connections,completed_sessions,duration_seconds,counter_discontinuities\r\n"}
+        responseLanguage: json
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Repeat the overview chart grouping when reusing a snapshot.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin the end returned by the overview.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Pin the report offset returned by the overview. CSV timestamps are absolute UTC instants.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+      - name: mode
+        in: query
+        schema: {type: string, enum: [users, periods, user_periods], default: users}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+      - name: search
+        in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
+        schema: {type: string, maxLength: 256}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc], default: traffic_desc}
+      - name: recorded_only
+        in: query
+        schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: Complete CSV report or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  csv: {type: string, maxLength: 16777216}
+                  rows: {type: integer, minimum: 0, maximum: 100000}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
+                  error: {type: string}
+                  snapshot_expired:
+                    type: boolean
+                    description: If true, reload without snapshot and review the refreshed report before requesting a new export.
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/statistics/sessions/{username}:
+    get:
+      operationId: get-api-v1-statistics-sessions-username
+      tags: ['Catalog, status and metrics']
+      summary: Read completed session traffic history
+      description: Requires an administrator token. Best-effort telemetry. Returns session rows, not billing records; no direct peer bytes or retrospective data. With traffic=true, also returns observed account traffic buckets for a range of at most 730 days. Use days without since for a server-clock-relative window; repeat the returned until on subsequent pages. Session quality is global, not specific to this user. Session filters apply before pagination, not to traffic buckets. Profiles cover the full unfiltered period; matching_count and duration_secs cover all matching sessions.
+      x-qeli-ru:
+        summary: История трафика завершённых сессий
+        description: Нужен токен администратора. Диагностическая история без прямых байтов и данных за период выключенной записи. При traffic=true также возвращаются агрегаты наблюдаемого трафика учётной записи за период не более 730 дней. days без since задаёт окно по часам сервера; для следующих страниц повторите возвращённый until. session_quality описывает общую полноту записи, не конкретного пользователя. Фильтры сессий применяются до пагинации и не меняют график трафика. profiles охватывает весь период без фильтров, matching_count и duration_secs — все подходящие сессии.
+      x-qeli-examples:
+        requestEn: qapi GET '/statistics/sessions/alice?days=30&profile=main&duration=medium&sort=traffic&limit=50&traffic=true'
+        requestRu: qapi GET '/statistics/sessions/alice?days=30&profile=main&duration=medium&sort=traffic&limit=50&traffic=true'
+        response: |-
+          {"ok":true,"profiles":["main"],"matching_count":1,"duration_secs":100,"has_more":false,"recording":true,"since":1794132100,"until":1796724100,"server_time":1796724100,"utc_offset_minutes":0,"session_quality":{"recording_since":1796720000,"worker_current":true,"observing_since":1796720005,"last_seen":1796724100,"dropped_sessions":0,"gap_from":1796720000,"gap_to":1796720005},"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}],"traffic":{"points":[],"step_secs":86400,"recording":true}}
+        responseLanguage: json
+      parameters:
+      - name: username
+        in: path
+        required: true
+        schema: {type: string}
+      - name: since
+        in: query
+        schema: {type: integer, minimum: 0}
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Defaults to server time; pin this value on later pages.
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730}
+        description: Relative window in days, mutually exclusive with since.
+        x-qeli-ru: Длительность окна в днях; нельзя передавать вместе с since.
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: offset
+        in: query
+        description: Zero-based session offset. Counts may exceed the addressable window. Narrow the date range or filters if the next offset would exceed 100000.
+        schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
+      - name: profile
+        in: query
+        schema: {type: string}
+        description: Exact profile name. Omit for all profiles.
+        x-qeli-ru: Точное имя профиля. Без параметра — все профили.
+      - name: duration
+        in: query
+        schema: {type: string, enum: [all, short, medium, long], default: all}
+        description: Short is under 60 seconds, medium is 60–599 seconds and long is at least 600 seconds.
+        x-qeli-ru: short — менее 60 секунд, medium — 60–599 секунд, long — от 600 секунд.
+      - name: sort
+        in: query
+        schema: {type: string, enum: [newest, oldest, duration, traffic], default: newest}
+        description: Order by end time, longest first or largest combined traffic first.
+        x-qeli-ru: По времени завершения, по убыванию длительности или суммы байтов обоих направлений.
+      - name: traffic
+        in: query
+        schema: {type: boolean, default: false}
+        description: Include observed traffic buckets for the requested interval.
+        x-qeli-ru: Добавить интервальные наблюдения трафика за указанный период.
+      - name: rollup
+        in: query
+        schema: {type: boolean, default: false}
+        description: With traffic=true, use bounded hourly, daily, weekly or monthly chart buckets instead of legacy hourly/daily buckets.
+        x-qeli-ru: При traffic=true агрегировать историю по часам, дням, неделям или месяцам.
+      - name: calendar
+        in: query
+        schema: {type: boolean, default: false}
+        description: With rollup=true use calendar observations in the report offset, including a single calendar day.
+        x-qeli-ru: При rollup=true использовать календарные агрегаты в выбранном часовом поясе, включая один день.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: With rollup=true use this fixed UTC offset; repeat the value returned by the overview.
+      responses:
+        '200':
+          description: Completed session records or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  has_more: {type: boolean}
+                  profiles: {type: array, uniqueItems: true, items: {type: string}}
+                  matching_count: {type: integer, minimum: 0}
+                  duration_secs: {type: integer, minimum: 0}
+                  recording: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        session_id: {type: string}
+                        profile: {type: string}
+                        started: {type: integer}
+                        ended: {type: integer}
+                        down_bytes: {type: integer}
+                        up_bytes: {type: integer}
+                  traffic:
+                    type: object
+                    description: Optional observations; absent buckets are not interpreted as zero.
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      step_secs: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                      recording: {type: boolean}
+                      points:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            t: {type: integer, minimum: 0}
+                            down_bytes: {type: integer, minimum: 0}
+                            up_bytes: {type: integer, minimum: 0}
+                            sessions: {type: integer, minimum: 0}
+                            discontinuities: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/statistics/profiles:
+    get:
+      operationId: get-api-v1-statistics-profiles
+      tags: ['Catalog, status and metrics']
+      summary: Read completed session statistics by profile
+      description: Requires an administrator token. Counts completed sessions of current accounts by end time, not live traffic. The optional profile and selected filters apply to summary, chart, rows and CSV. An absent profile returns no rows. The profiles selector lists profiles in the selected window before filtering by profile. Mode profiles groups by profile, periods by time, sessions returns individual records. Use the returned until and utc_offset_minutes to pin the window. Sort period uses the end time in sessions.
+      x-qeli-ru:
+        summary: Статистика завершённых сессий по профилям
+        description: Нужен токен администратора. Только завершённые сессии текущих учётных записей по времени окончания. Фильтры profile и selected действуют на итоги, график, таблицу и CSV. Если профиль отсутствует, выборка пуста. Список profiles включает профили за период до применения фильтра profile. Режимы profiles, periods и sessions группируют по профилю, периоду или показывают отдельные сессии. Для следующих страниц повторите until и utc_offset_minutes.
+      x-qeli-examples:
+        requestEn: qapi GET '/statistics/profiles?month=2026-11&limit=50'
+        requestRu: qapi GET '/statistics/profiles?month=2026-11&limit=50'
+        response: |-
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"utc_offset_minutes":0,"configured_utc_offset_minutes":0,"recording":false,"database_exists":false,"storage_error":null,"summary":{"accounts":0,"profiles":0,"down_bytes":0,"up_bytes":0,"completed_sessions":0,"duration_secs":0},"chart":{"bucket":"day","points":[]},"report":{"mode":"profiles","bucket":"day"},"profiles":[],"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+        responseLanguage: json
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+        description: Mutually exclusive with month and from/to.
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+        description: Calendar month in the report time zone intersecting the last 730 days.
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar start date in the report time zone, paired with to.
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar end date; maximum 730 calendar days.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Override the configured fixed report offset; 0 selects the UTC archive. Repeat on paging and export.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+        description: JSON-encoded array of up to 50 exact current usernames; empty means all.
+      - name: profile
+        in: query
+        schema: {type: string}
+        description: Exact profile name. Omit for all profiles.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [profiles, periods, sessions], default: profiles}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Report grouping independently of chart; hour is supported for rolling 24-hour mode.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin returned end time on subsequent pages.
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [profile_asc, profile_desc, username_asc, username_desc, started_asc, started_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc]}
+        description: Profile in profiles or sessions, username and started only in sessions, period in periods or sessions, sessions count in grouped modes. Default traffic_desc for profiles, period_desc otherwise.
+      responses:
+        '200':
+          description: A bounded profile statistics overview or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  recording: {type: boolean}
+                  database_exists: {type: boolean}
+                  storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  profiles: {type: array, items: {type: string}}
+                  summary:
+                    type: object
+                    properties:
+                      accounts: {type: integer, minimum: 0}
+                      profiles: {type: integer, minimum: 0}
+                      down_bytes: {type: integer, minimum: 0}
+                      up_bytes: {type: integer, minimum: 0}
+                      completed_sessions: {type: integer, minimum: 0}
+                      duration_secs: {type: integer, minimum: 0}
+                  report:
+                    type: object
+                    properties:
+                      mode: {type: string, enum: [profiles, periods, sessions]}
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                  chart:
+                    type: object
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      points:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: object
+                          properties:
+                            t: {type: integer, minimum: 0}
+                            down_bytes: {type: integer, minimum: 0}
+                            up_bytes: {type: integer, minimum: 0}
+                  rows:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      properties:
+                        profile: {type: string}
+                        username: {type: string}
+                        started: {type: integer, minimum: 0}
+                        ended: {type: integer, minimum: 0}
+                        t: {type: integer, minimum: 0}
+                        down_bytes: {type: integer, minimum: 0}
+                        up_bytes: {type: integer, minimum: 0}
+                        completed_sessions: {type: integer, minimum: 0}
+                        duration_secs: {type: integer, minimum: 0}
+                  page: {type: integer, minimum: 1}
+                  page_size: {type: integer, minimum: 1, maximum: 100}
+                  pages: {type: integer, minimum: 1}
+                  matching_count: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/BearerRequired'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/statistics/profiles/export:
+    get:
+      operationId: get-api-v1-statistics-profiles-export
+      tags: ['Catalog, status and metrics']
+      summary: Export completed session statistics by profile
+      description: Requires an administrator token. Full filtered report as CSV in JSON. Unix seconds and exact bytes. At most 100000 rows and 16 MiB, without truncation. Repeat the overview filters and window.
+      x-qeli-ru:
+        summary: Выгрузить статистику профилей
+        description: Нужен токен администратора. Все строки с выбранными фильтрами, CSV в JSON. Время в секундах Unix, объёмы в байтах. Максимум 100000 строк и 16 МиБ без усечения. Повторите фильтры и границы отчёта.
+      x-qeli-examples:
+        requestEn: qapi GET '/statistics/profiles/export?from=2026-11-01&to=2026-11-30&mode=periods&group=day'
+        requestRu: qapi GET '/statistics/profiles/export?from=2026-11-01&to=2026-11-30&mode=periods&group=day'
+        response: |-
+          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"utc_offset_minutes":0,"csv":"\ufeffprofile,username,started_unix,period_or_end_unix,to_clients_bytes,from_clients_bytes,total_bytes,completed_sessions,duration_seconds,utc_offset_minutes\r\n"}
+        responseLanguage: json
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin the end returned by the overview.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Pin the report offset returned by the overview. CSV timestamps are Unix seconds.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+      - name: profile
+        in: query
+        schema: {type: string}
+        description: Exact profile name. Omit for all profiles.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [profiles, periods, sessions], default: profiles}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [profile_asc, profile_desc, username_asc, username_desc, started_asc, started_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc]}
+        description: Profile in profiles or sessions, username and started only in sessions, period in periods or sessions, sessions count in grouped modes. Default traffic_desc for profiles, period_desc otherwise.
+      responses:
+        '200':
+          description: Complete CSV report or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  csv: {type: string, maxLength: 16777216}
+                  rows: {type: integer, minimum: 0, maximum: 100000}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  error: {type: string}
         '401':
           $ref: '#/components/responses/BearerRequired'
         '403':
@@ -902,10 +1506,10 @@ paths:
       tags:
       - Catalog, status and metrics
       summary: "Read administrative operations"
-      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Entries may include details with masked before and after values. Requires an administrator token."
+      description: "List up to 200 recorded operations, newest first. A null actor denotes panel authentication. accepted reflects the returned operation result when available. Entries may include details with masked before and after values. write_failures counts failed journal writes since panel start. Requires an administrator token."
       x-qeli-ru:
         summary: "Журнал действий администратора"
-        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. details может содержать значения до и после изменения с маскировкой секретов. Нужен токен администратора."
+        description: "До 200 записанных операций, от новых к старым. actor равен null при аутентификации через панель. accepted отражает результат запроса, если его удалось определить. details может содержать значения до и после изменения с маскировкой секретов. write_failures — ошибки записи журнала с запуска панели. Нужен токен администратора."
       x-qeli-examples:
         requestEn: "qapi GET '/logs/operations'"
         requestRu: "qapi GET '/logs/operations'"
@@ -913,6 +1517,7 @@ paths:
         response: |-
           {
             "ok": true,
+            "write_failures": 0,
             "entries": [
               {
                 "at": 1790000000,
@@ -1591,21 +2196,28 @@ paths:
       operationId: post-api-v1-clients-username-kick
       tags:
       - Sessions, traffic and quotas
-      summary: Disconnect a user. Set profile to target one profile, or omit it to target all
-      description: Closes the account’s current sessions. Send a JSON object. `{}` or an empty `profile` targets
-        all profiles. No matching session yields `ok:false`. An account that remains authorized can connect again.
+      summary: 'End sessions. Set profile to target one profile, or omit it for all. Set reconnect_allowed to true to permit automatic reconnect (default: false)'
+      description: >-
+        Ends all current sessions of the account on the selected profile, without disabling the account.
+        An omitted or empty profile targets all profiles. Set reconnect_allowed to true to permit automatic
+        reconnection. The client must have retries enabled and still be authorized. By default, compatible
+        clients stop retrying until started manually. Older clients may reconnect in either mode.
+        No matching session yields ok:false.
       x-qeli-ru:
-        summary: Отключить пользователя. Укажите profile для одного профиля или опустите его для всех
-        description: Завершает текущие сессии учётной записи. Передайте JSON-объект. `{}` или пустой `profile` выбирает
-          все профили. Если подходящих сессий нет, вернётся `ok:false`. Пользователь с действующими правами может
-          подключиться заново.
+        summary: 'Завершить сессии. Укажите profile для одного профиля или опустите его для всех. Передайте reconnect_allowed: true, чтобы разрешить автопереподключение (по умолчанию false)'
+        description: >-
+          Завершает все текущие сессии учётной записи в выбранном профиле, не отключая саму запись.
+          Пустой или отсутствующий profile означает все профили. Для автопереподключения передайте
+          reconnect_allowed со значением true. У клиента должны быть включены повторные попытки и сохранён
+          доступ. По умолчанию совместимый клиент прекращает попытки до ручного запуска. Старые клиенты
+          могут переподключиться в обоих режимах. Если подходящих сессий нет, вернётся ok:false.
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/kick \
-            --json '{"profile":"main"}'
+            --json '{"profile":"main","reconnect_allowed":true}'
         requestRu: |-
           qapi POST /clients/alice/kick \
-            --json '{"profile":"main"}'
+            --json '{"profile":"main","reconnect_allowed":true}'
         response: |-
           {
             "ok": true,
@@ -1629,6 +2241,7 @@ paths:
               $ref: '#/components/schemas/ClientCommand'
             example:
               profile: main
+              reconnect_allowed: true
       responses:
         '200':
           $ref: '#/components/responses/PostApiV1ClientsUsernameKick'
@@ -1650,19 +2263,19 @@ paths:
       operationId: post-api-v1-clients-username-bandwidth
       tags:
       - Sessions, traffic and quotas
-      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the personal override. Optional
-        profile filters the live update
-      description: Saves the account-wide limit in users INI before updating the selected live sessions. Optional
-        `profile` limits the immediate update to that profile. v1 requires an integer `mbps` from 0 to 4,294,967,295.
+      summary: Save the account bandwidth cap and apply it to all live sessions. Send explicit mbps, or 0 to inherit the group limit.
+      description: Saves the account-wide limit in users INI before updating all live sessions of that account.
+        Optional `profile` identifies and validates the originating profile; it does not restrict the live update.
+        Both routes require an integer `mbps` from 0 to 4,294,967,295. Omitted, null, fractional and negative values are rejected.
         Zero removes the personal override and immediately applies any inherited group limit.
-        The panel route treats omitted or `null` `mbps` as zero.
+        An optional X-Qeli-Revision header checks the account revision before writing.
       x-qeli-ru:
-        summary: Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или
-          0, чтобы снять индивидуальное ограничение. Параметр profile ограничивает применение к активным сессиям
-        description: Сохраняет лимит учётной записи в users INI перед применением к выбранным активным сессиям.
-          Необязательный `profile` ограничивает немедленное применение этим профилем. Для v1 требуется целое
-          `mbps` от 0 до 4 294 967 295. Ноль снимает индивидуальное ограничение и сразу применяет лимит группы,
-          если он задан. Маршрут панели трактует пропуск `mbps` или `null` как ноль.
+        summary: Сохранить лимит скорости учётной записи и применить его ко всем активным сессиям. Передайте mbps или 0 для наследования группы.
+        description: Сохраняет общий лимит учётной записи в users INI перед применением ко всем её активным сессиям.
+          Необязательный `profile` проверяет исходный профиль, но не ограничивает применение. В обоих маршрутах требуется целое
+          `mbps` от 0 до 4 294 967 295; пропуск, null, дробное и отрицательное значения отклоняются.
+          Ноль снимает индивидуальное ограничение и сразу применяет лимит группы, если он задан.
+          Необязательный заголовок X-Qeli-Revision проверяет ревизию пользователя перед записью.
       x-qeli-examples:
         requestEn: |-
           qapi POST /clients/alice/bandwidth \
@@ -1685,6 +2298,13 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Optional revision from the current user record.
+        x-qeli-ru: Необязательная ревизия текущей учётной записи.
       requestBody:
         required: true
         content:
@@ -2987,13 +3607,15 @@ paths:
       summary: Preview a Quick Start profile
       description: Prepares the requested profile and checks server compatibility. The `ip_mode` query accepts `auto`,
         `ipv4`, `dual`, or `ipv6`. `sid` and `obfs_key` can be `null`; `reused:true` means an existing profile was
-        reused. The profile example is abbreviated. Preview reserves neither the port nor generated values. Use
+        reused. Optional `port` selects the primary listener port (1–65535). Omission retains the current or preset port.
+        The profile example is abbreviated. Preview reserves neither the port nor generated values. Use
         the POST response for provisioning.
       x-qeli-ru:
         summary: Предпросмотр профиля быстрого старта
         description: Готовит профиль для указанного режима и проверяет его применимость к серверу. `ip_mode` в query
           принимает `auto`, `ipv4`, `dual`, `ipv6`. `sid` и `obfs_key` могут быть `null`; `reused:true` означает
-          использование существующего профиля. Профиль в примере сокращён. Предпросмотр не резервирует порт и не
+          использование существующего профиля. Необязательный `port` задаёт основной порт (1–65535); без него сохраняется текущий или стандартный порт.
+          Профиль в примере сокращён. Предпросмотр не резервирует порт и не
           фиксирует сгенерированные значения. Для использования берите данные из ответа POST.
       x-qeli-examples:
         requestEn: qapi GET '/config/quickstart/plain?ip_mode=ipv4'
@@ -3047,6 +3669,13 @@ paths:
         description: Requested tunnel address family.
         x-qeli-ru: Семейство адресов внутри туннеля.
         example: ipv4
+      - name: port
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 65535}
+        description: Optional primary listener port. Configured listener collisions are validated.
+        x-qeli-ru: Необязательный основной порт; проверяются конфликты слушателей в конфигурации.
+        example: 8447
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1ConfigQuickstartMode'
@@ -3064,13 +3693,13 @@ paths:
       - Server configuration and Quick Start
       summary: Save a Quick Start profile. Apply separately
       description: Creates a profile or enables an existing one while keeping its credentials. Take `rev` from GET
-        `/config`. The body contains `expected_revision` and optional `ip_mode`. The server validates the current
+        `/config`. The body contains `expected_revision` and optional `ip_mode` and `port`. The server validates the current
         network again and saves INI. Response values include `sid` and `obfs_key` where applicable. Restart the
         VPN worker to apply the profile.
       x-qeli-ru:
         summary: Сохранить профиль быстрого старта. Применяется отдельным действием
         description: Создаёт профиль или включает существующий, сохраняя его реквизиты. Возьмите `rev` из GET `/config`.
-          Тело содержит `expected_revision` и необязательный `ip_mode`. Сервер снова проверяет текущую сеть и записывает
+          Тело содержит `expected_revision` и необязательные `ip_mode` и `port`. Сервер снова проверяет текущую сеть и записывает
           INI. Ответ содержит итоговые значения, включая `sid` и `obfs_key` для режимов, где они нужны. Применение
           профиля к VPN требует перезапуска.
       x-qeli-examples:
@@ -3267,24 +3896,33 @@ paths:
       summary: List configuration rollback snapshots
       description: Lists up to 10 normally retained snapshots, newest first. Use `id` for rollback. `bytes` is original
         INI size, `created` is Unix seconds from the name, and `revision` is the snapshot hash. The snapshot contents
-        are omitted.
+        are omitted. Each entry compares the current file at `current_revision` to the snapshot. `details.changes`
+        contains up to 32 redacted field differences in restore order. An empty list need not mean identical bytes.
       x-qeli-ru:
         summary: Список снимков для отката конфигурации
         description: Читает до 10 штатно сохраняемых снимков, новые выше. `id` используется для отката, `bytes`
           — размер исходного INI, `created` — Unix-секунды из имени, `revision` — хеш снимка. Тело снимка этим методом
-          не передаётся.
+          не передаётся. Для каждого снимка `details.changes` показывает до 32 изменений от текущей ревизии
+          `current_revision` к снимку. Секреты скрыты. Пустой список не означает побайтового совпадения.
       x-qeli-examples:
         requestEn: qapi GET /config/history
         requestRu: qapi GET /config/history
         response: |-
           {
             "ok": true,
+            "current_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "entries": [
               {
                 "id": "1796724000-aaaaaaaaaaaa.conf",
                 "created": 1796724000,
                 "bytes": 5418,
-                "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "identical": false,
+                "details": {
+                  "changes": [
+                    {"field":"[web] port","before":"9080","after":"8080","redacted":false}
+                  ]
+                }
               }
             ]
           }
@@ -3307,12 +3945,14 @@ paths:
       description: Restores snapshot `id`. Pass `rev` from current GET `/config`, since revision checking applies
         to the file being replaced. The current INI is captured in `rollback_snapshot` if it changes. Old snapshots
         must pass current config and host-network checks. Compatible settings can apply immediately. Check `requires_restart` before restarting.
+        Send the snapshot revision as `expected_snapshot_revision` to reject a changed snapshot after review.
       x-qeli-ru:
         summary: 'Восстановить снимок. JSON: expected_revision. Применение выполняется отдельно'
         description: Восстанавливает снимок `id`. Передайте `rev` из текущего GET `/config`, поскольку проверяется
           ревизия заменяемого файла. Текущий INI сохраняется в `rollback_snapshot`, если меняется. Старый снимок
           проходит текущую проверку конфигурации и сети, иначе возвращается ошибка. Совместимые настройки могут примениться
-          сразу. Необходимость перезапуска показывает `requires_restart`.
+          сразу. Необходимость перезапуска показывает `requires_restart`. Чтобы исключить подмену после просмотра,
+          передайте ревизию самого снимка в `expected_snapshot_revision`.
       x-qeli-examples:
         requestEn: |-
           qapi POST /config/history/1796724000-aaaaaaaaaaaa.conf/restore \
@@ -3348,7 +3988,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RevisionRequired'
+              $ref: '#/components/schemas/ConfigHistoryRestore'
             example:
               expected_revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
       responses:
@@ -3475,12 +4115,14 @@ paths:
       summary: List profile identity public keys
       description: Reads each configured profile’s public X25519 identity. A missing key can be generated on first
         access. Individual profile failures appear in `profiles[].error`. `bind` is the listen endpoint, and `public_key`
-        is 64 hex characters for client pinning.
+        is the saved key (64 hex characters for client pinning). active_public_key reports the key confirmed by the running worker,
+        or null when inactive or unconfirmed; active_state distinguishes these cases.
       x-qeli-ru:
         summary: Публичные ключи профилей сервера
         description: Читает открытый X25519-ключ каждого настроенного профиля. При первом обращении может создать
           отсутствующий ключ. Ошибка отдельного профиля представлена `profiles[].error`. `bind` — адрес прослушивания,
-          `public_key` — 64 шестнадцатеричных символа для закрепления на клиенте.
+          `public_key` — сохранённый ключ из 64 шестнадцатеричных символов. active_public_key — ключ, подтверждённый
+          работающим воркером, либо null; active_state различает неактивный профиль и отсутствие подтверждения.
       x-qeli-examples:
         requestEn: qapi GET /identity
         requestRu: qapi GET /identity
@@ -3491,7 +4133,9 @@ paths:
               {
                 "name": "main",
                 "bind": "udp://0.0.0.0:8448",
-                "public_key": "1111111111111111111111111111111111111111111111111111111111111111"
+                "public_key": "1111111111111111111111111111111111111111111111111111111111111111",
+                "active_state": "active",
+                "active_public_key": "1111111111111111111111111111111111111111111111111111111111111111"
               }
             ]
           }
@@ -3965,6 +4609,13 @@ paths:
           Content-Type: application/gzip
           Content-Disposition: attachment; filename="qeli-backup-1796724000.tar.gz"
         responseLanguage: http
+      parameters:
+      - name: statistics
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
+        description: Include a consistent SQLite snapshot as top-level statistics.sqlite3. Missing databases fail the request.
+        x-qeli-ru: Добавить снимок SQLite как statistics.sqlite3 в корне архива. При отсутствии базы запрос отклоняется.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Backup'
@@ -3990,20 +4641,28 @@ paths:
         and keeps other files on disk. Both modes replace the entire archived users database.
         `exact=true` also removes absent managed files, including nested files, and preserves local operational
         state and routing hook dependencies.
+        With statistics=true, history is replaced independently of exact. With inspect=true,
+        the response includes only ok and has_statistics; no changes are made.
+        Before publication the selected statistics destination must be writable and have room for the snapshot plus 64 MiB free.
         The server validates the archive and takes a local snapshot first. Restart after success. HTTP 400 covers
         rejected archive or input, 409 covers conflicts or contention, and 500 covers server faults. If `publication_started:true`,
         some files may be on disk. Check `rollback_snapshot` and current state before retrying.
+        An explicit error with `publication_started:false` and no rollback snapshot confirms rejection before
+        publication. Missing or incomplete responses do not establish that the restore failed before publication.
         The five-snapshot retention limit also applies to failed publications and preserves the snapshot in the response.
       x-qeli-ru:
         summary: Восстановить конфигурацию из tar.gz. Параметр exact=true также удаляет файлы, которых нет в архиве
-        description: Передайте байты tar.gz как тело. До 16 МиБ сжатых данных, до 64 МиБ после распаковки и не более
+        description: Передайте байты tar.gz как тело. Параметр statistics=true заменяет историю независимо
+          от exact. При inspect=true сервер возвращает только ok и has_statistics без изменений. Перед публикацией при выборе статистики проверяются запись в целевую БД и запас места под снимок плюс 64 МиБ. До 16 МиБ сжатых данных, до 64 МиБ после распаковки и не более
           5 000 записей. `exact` в query принимает `true/false`, `1/0`, `yes/no`. По умолчанию файлы из архива накладываются
           поверх текущих. Оба режима заменяют базу пользователей из архива целиком. `exact=true` дополнительно удаляет
           отсутствующие в архиве управляемые файлы, в том числе вложенные, и сохраняет локальное служебное состояние
           и зависимости хуков маршрутизации. Перед записью сервер проверяет архив и сохраняет локальный снимок.
           После успеха требуется перезапуск. HTTP 400 означает отклонённый архив или запрос, 409 — конфликт или
           занятость, 500 — серверную ошибку. Если вернулся `publication_started:true`, часть изменений могла попасть
-          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора. При ошибке публикации также действует
+          на диск. Проверьте `rollback_snapshot` и текущее состояние до повтора. Явная ошибка с
+          `publication_started:false` без снимка отката означает отказ до записи. Отсутствие ответа
+          или неполный ответ этого не гарантирует. При ошибке публикации также действует
           лимит в пять снимков. Снимок из текущего ответа сохраняется.
       x-qeli-examples:
         requestEn: |-
@@ -4015,10 +4674,25 @@ paths:
         response: |-
           {
             "ok": true,
-            "message": "restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz). OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged. Restart the server to apply."
+            "message": "restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz). OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive were kept. User records are not merged. Restart the server to apply.",
+            "restart_required": true,
+            "statistics_restored": false,
+            "rollback_snapshot": "/etc/qeli/.pre-restore-1796724000-2311-1.tgz"
           }
         responseLanguage: json
       parameters:
+      - name: statistics
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
+        description: Replace history from statistics.sqlite3, preserving local settings. Absent or invalid snapshots fail before publication.
+        x-qeli-ru: Заменить историю из statistics.sqlite3, сохранив местные настройки. Отсутствие или повреждение снимка прерывает восстановление.
+      - name: inspect
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
+        description: Only list the archive and return has_statistics. No publication, even if exact or statistics is set.
+        x-qeli-ru: Только проверить список файлов и вернуть has_statistics. Ничего не восстанавливать даже при exact или statistics.
       - name: exact
         in: query
         required: false
@@ -4067,7 +4741,9 @@ paths:
       - Server-side outgoing tunnels
       summary: List outgoing tunnel profiles and their current state
       description: Lists profiles this Qeli server runs as a client. `connected` means the process is alive, while
-        `state` is `up`, `connecting`, `error`, or `down`. `tun_ip` can appear after connection. `diagnostics` contains
+        `state` is `up`, `connecting`, `error`, or `down`. `running_wire` describes the transport and mode
+        from the active process startup, while the top-level `proto` and `mode` describe the saved INI.
+        `tun_ip` can appear after connection. `diagnostics` contains
         the client status snapshot when available, including the last snapshot after the process stops. `log_tail`
         contains recent lines. Only a fresh snapshot from the current process can report `up`. The
         server sets `diagnostics_stale` when freshness can be evaluated and reports unconfirmed shutdown
@@ -4075,7 +4751,9 @@ paths:
       x-qeli-ru:
         summary: Исходящие туннели и их текущее состояние
         description: Список профилей, которые этот Qeli-сервер сам запускает как клиент. `connected` сообщает, жив
-          ли процесс, а `state` — `up`, `connecting`, `error` или `down`. `tun_ip` может появиться после подключения.
+          ли процесс, а `state` — `up`, `connecting`, `error` или `down`. `running_wire` содержит транспорт и
+          режим, с которыми запущен процесс; верхнеуровневые `proto` и `mode` относятся к сохранённому INI.
+          `tun_ip` может появиться после подключения.
           `diagnostics` содержит снимок состояния клиента при наличии, в том числе последний снимок после остановки.
           `log_tail` — последние строки. Для `up` нужен свежий снимок текущего процесса. Сервер
           отмечает устаревший снимок в `diagnostics_stale` и сообщает о неподтверждённой очистке
@@ -4952,7 +5630,8 @@ paths:
                 "method": "GET",
                 "path": "/api/v1/methods",
                 "en": "List the published API methods.",
-                "ru": "Список опубликованных методов API."
+                "ru": "Список опубликованных методов API.",
+                "required_scope": "admin"
               }
             ]
           }
@@ -5069,6 +5748,14 @@ paths:
         summary: Метрики сервера и туннелей
         description: Маршрут панели для операции `GET /api/v1/metrics`.
       x-qeli-alias-for: /api/v1/metrics
+      parameters:
+      - name: period
+        in: query
+        required: false
+        schema:
+          type: integer
+          enum: [300, 900, 3600, 21600, 86400]
+          default: 300
       security:
       - panelSession: []
       - panelBasic: []
@@ -5081,6 +5768,679 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/LockedOut'
+  /api/statistics/settings:
+    get:
+      operationId: get-api-statistics-settings
+      tags: ['Catalog, status and metrics']
+      summary: Read historical statistics settings
+      description: Panel-only settings; no database is created on a fresh install with default settings and recording disabled. Pass revision on subsequent writes. Storage reports the effective database limit and separate WAL size. Capacity eviction removes the oldest history in bounded batches when space runs low. Session quality is diagnostic, not authoritative accounting.
+      x-qeli-ru:
+        summary: Настройки хранения статистики
+        description: Настройки панели; по умолчанию при выключенной записи база не создаётся. Передайте revision при сохранении. storage показывает лимит базы и отдельный размер WAL. При заполнении удаляются самые старые записи истории. session_quality относится к диагностике, а не к учёту трафика.
+      x-qeli-examples:
+        requestEn: qpanel GET /statistics/settings
+        requestRu: qpanel GET /statistics/settings
+        response: |-
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0},"revision":0,"database_exists":false,"error":null,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0},"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null}}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      responses:
+        '200':
+          description: Current settings or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  storage: {$ref: '#/components/schemas/StatisticsStorage'}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  revision: {type: integer, minimum: 0}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  database_exists: {type: boolean}
+                  backup_statistics_supported: {type: boolean}
+                  error: {type: [string, 'null']}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: post-api-statistics-settings
+      tags: ['Catalog, status and metrics']
+      summary: Save historical statistics settings
+      description: Apply the opt-in recording and retention settings without changing accounting or quotas. A missing or stale X-Qeli-Revision returns ok=false with kind statistics_revision_required or statistics_revision_conflict without modifying settings. Reload and review before retrying.
+      x-qeli-ru:
+        summary: Сохранить настройки статистики
+        description: Применяет настройки записи и хранения без изменения учёта и квот. При отсутствии или конфликте ревизии возвращает ok=false и kind statistics_revision_required или statistics_revision_conflict без записи. Перечитайте и проверьте настройки перед повтором.
+      x-qeli-examples:
+        requestEn: |-
+          rev=$(qpanel GET /statistics/settings | jq -er .revision)
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0}'
+        requestRu: |-
+          rev=$(qpanel GET /statistics/settings | jq -er .revision)
+          qpanel POST /statistics/settings --header "X-Qeli-Revision: $rev" --json '{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0}'
+        response: |-
+          {"ok":true,"settings":{"enabled":false,"raw_hours":1,"minute_days":30,"five_minute_days":365,"user_five_minute_days":30,"user_daily_days":365,"session_days":30,"max_mib":null,"report_utc_offset_minutes":0},"revision":0,"database_exists":false,"storage":{"default_max_mib":256,"max_mib":256,"database_bytes":0,"wal_bytes":0}}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: X-Qeli-Revision
+        in: header
+        required: true
+        schema: {type: integer, minimum: 0}
+        description: Revision returned by GET /api/statistics/settings.
+        x-qeli-ru: Ревизия из GET /api/statistics/settings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatisticsSettings'
+      responses:
+        '200':
+          description: Saved settings or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  settings: {$ref: '#/components/schemas/StatisticsSettings'}
+                  storage: {$ref: '#/components/schemas/StatisticsStorage'}
+                  revision: {type: integer, minimum: 0}
+                  kind: {type: string, enum: [statistics_revision_conflict, statistics_revision_required]}
+                  database_exists: {type: boolean}
+                  error: {type: [string, 'null']}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/users:
+    get:
+      operationId: get-api-statistics-users
+      tags: ['Catalog, status and metrics']
+      summary: Aggregate recorded user statistics
+      description: Overview of current account incarnations. Calendar dates follow the configured or requested UTC offset. A JSON-encoded list of up to 50 selected usernames scopes the summary, chart and report; searching and sorting affect only the table. The chart adapts to at most 100 buckets, independently of explicit detailed report grouping. Mode users summarizes each user, periods groups selected users by time, and user_periods returns individual user/period rows. Non-UTC calendar reports use quarter-hour or available five-minute observations; older UTC daily totals remain accessible with utc_offset_minutes=0. Rolling 24-hour reports use five-minute observations. Missing traffic is null. Session totals include only recorded sessions ending in the interval. Timestamps remain Unix seconds.
+      x-qeli-ru:
+        summary: Сводка записанной статистики пользователей
+        description: Только существующие учётные записи. Даты определяются по заданному смещению UTC. Список selected из 50 имён ограничивает сводку, график и отчёт. Режимы — по пользователям, по периодам и по сочетанию пользователя с периодом. График независимо ограничен 100 точками. При ненулевом смещении используются 15-минутные или доступные пятиминутные наблюдения; старые суточные итоги доступны при utc_offset_minutes=0. Скользящие 24 часа используют пятиминутные наблюдения. Отсутствие наблюдения обозначается null.
+      x-qeli-alias-for: /api/v1/statistics/users
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/users?month=2026-11&limit=50'
+        requestRu: qpanel GET '/statistics/users?month=2026-11&limit=50'
+        response: |-
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"utc_offset_minutes":0,"configured_utc_offset_minutes":0,"recording":false,"database_exists":false,"storage_error":null,"capacity_eviction":{"last_eviction":null,"deleted_rows":0},"session_quality":{"recording_since":null,"worker_current":false,"observing_since":null,"last_seen":null,"dropped_sessions":0,"gap_from":null,"gap_to":null},"summary":{"accounts":0,"recorded_users":0,"down_bytes":null,"up_bytes":null,"connections":null,"discontinuities":0,"completed_sessions":0,"duration_secs":0,"traffic_first":null,"traffic_last":null},"chart":{"bucket":"day","step_secs":86400,"points":[]},"report":{"mode":"users","bucket":"day"},"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+        description: Mutually exclusive with month and from/to.
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+        description: Calendar month in the report time zone intersecting the last 730 days.
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar start date in the report time zone, paired with to.
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar end date; maximum 730 calendar days.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Override the configured fixed report offset; 0 selects the UTC archive. Repeat on paging and export.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+        description: JSON-encoded array of up to 50 exact current usernames; empty means all.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [users, periods, user_periods], default: users}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Report grouping independently of chart; hour is supported for rolling 24-hour mode.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin returned end time on subsequent pages.
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: search
+        in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
+        schema: {type: string, maxLength: 256}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc], default: traffic_desc}
+      - name: recorded_only
+        in: query
+        schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: A bounded user statistics overview or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
+                  server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  recording: {type: boolean}
+                  database_exists: {type: boolean}
+                  storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  summary:
+                    type: object
+                    properties:
+                      accounts: {type: integer, minimum: 0}
+                      recorded_users: {type: integer, minimum: 0}
+                      down_bytes: {type: [integer, 'null'], minimum: 0}
+                      up_bytes: {type: [integer, 'null'], minimum: 0}
+                      connections: {type: [integer, 'null'], minimum: 0}
+                      discontinuities: {type: integer, minimum: 0}
+                      completed_sessions: {type: integer, minimum: 0}
+                      duration_secs: {type: integer, minimum: 0}
+                      traffic_first: {type: [integer, 'null'], minimum: 0}
+                      traffic_last: {type: [integer, 'null'], minimum: 0}
+                  chart:
+                    type: object
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      step_secs: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                      points:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/UserStatisticsPoint'}
+                  report:
+                    type: object
+                    properties:
+                      mode: {type: string, enum: [users, periods, user_periods]}
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                  rows:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      properties:
+                        username: {type: string}
+                        t: {type: integer, minimum: 0, description: UTC bucket timestamp for period reports.}
+                        since: {type: integer, minimum: 0}
+                        until: {type: integer, minimum: 0}
+                        recorded: {type: boolean}
+                        down_bytes: {type: [integer, 'null'], minimum: 0}
+                        up_bytes: {type: [integer, 'null'], minimum: 0}
+                        connections: {type: [integer, 'null'], minimum: 0}
+                        discontinuities: {type: [integer, 'null'], minimum: 0}
+                        completed_sessions: {type: integer, minimum: 0}
+                        duration_secs: {type: integer, minimum: 0}
+                  page: {type: integer, minimum: 1}
+                  page_size: {type: integer, minimum: 1, maximum: 100}
+                  pages: {type: integer, minimum: 1}
+                  matching_count: {type: integer, minimum: 0}
+                  error: {type: string}
+                  snapshot_expired:
+                    type: boolean
+                    description: If true, reload without snapshot and review the refreshed report before requesting a new export.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/users/export:
+    get:
+      operationId: get-api-statistics-users-export
+      tags: ['Catalog, status and metrics']
+      summary: Export filtered traffic report as CSV
+      description: Exports all matching report rows, not just the visible page, using the same date, user, grouping and sorting filters. UTF-8 CSV contains exact byte/second counts and UTC timestamps; missing traffic cells are blank. Bounded to 100000 rows and 16 MiB; larger requests fail without a partial result. Statistics only, not billing.
+      x-qeli-ru:
+        summary: Выгрузить отфильтрованный отчёт CSV
+        description: Все строки отчёта, а не только текущая страница. Точные байты и секунды, UTC, пустые поля без наблюдений. Ограничение 100000 строк и 16 МиБ; слишком большие отчёты возвращают ошибку без неполной выгрузки.
+      x-qeli-alias-for: /api/v1/statistics/users/export
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
+        requestRu: qpanel GET '/statistics/users/export?from=2026-11-01&to=2026-11-30&mode=user_periods&group=day'
+        response: |-
+          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"utc_offset_minutes":0,"csv":"\ufefffrom_utc,to_utc,username,total_bytes,to_clients_bytes,from_clients_bytes,connections,completed_sessions,duration_seconds,counter_discontinuities\r\n"}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+      - name: snapshot
+        in: query
+        schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+        description: Reuse the overview snapshot with the same filters, sort, grouping, until and UTC offset. Valid up to 15 minutes. Refresh the overview after expiry or eviction.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Repeat the overview chart grouping when reusing a snapshot.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin the end returned by the overview.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Pin the report offset returned by the overview. CSV timestamps are absolute UTC instants.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+      - name: mode
+        in: query
+        schema: {type: string, enum: [users, periods, user_periods], default: users}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+      - name: search
+        in: query
+        description: At most 256 Unicode code points. Apply the same search to the overview and CSV export.
+        schema: {type: string, maxLength: 256}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [username_asc, username_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc], default: traffic_desc}
+      - name: recorded_only
+        in: query
+        schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: Complete CSV report or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  csv: {type: string, maxLength: 16777216}
+                  rows: {type: integer, minimum: 0, maximum: 100000}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  snapshot: {type: string, pattern: '^[a-f0-9]{32}$'}
+                  error: {type: string}
+                  snapshot_expired:
+                    type: boolean
+                    description: If true, reload without snapshot and review the refreshed report before requesting a new export.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/sessions/{username}:
+    get:
+      operationId: get-api-statistics-sessions-username
+      tags: ['Catalog, status and metrics']
+      summary: Read completed session traffic history
+      description: Best-effort telemetry. Returns session rows, not billing records; no direct peer bytes or retrospective data. With traffic=true, also returns observed account traffic buckets for a range of at most 730 days. Use days without since for a server-clock-relative window; repeat the returned until on subsequent pages. Session quality is global, not specific to this user. Session filters apply before pagination, not to traffic buckets. Profiles cover the full unfiltered period; matching_count and duration_secs cover all matching sessions.
+      x-qeli-ru:
+        summary: История трафика завершённых сессий
+        description: Диагностическая история без прямых байтов и данных за период выключенной записи. При traffic=true также возвращаются агрегаты наблюдаемого трафика учётной записи за период не более 730 дней. days без since задаёт окно по часам сервера; для следующих страниц повторите возвращённый until. session_quality описывает общую полноту записи, не конкретного пользователя. Фильтры сессий применяются до пагинации и не меняют график трафика. profiles охватывает весь период без фильтров, matching_count и duration_secs — все подходящие сессии.
+      x-qeli-alias-for: /api/v1/statistics/sessions/{username}
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/sessions/alice?days=30&profile=main&duration=medium&sort=traffic&limit=50&traffic=true'
+        requestRu: qpanel GET '/statistics/sessions/alice?days=30&profile=main&duration=medium&sort=traffic&limit=50&traffic=true'
+        response: |-
+          {"ok":true,"profiles":["main"],"matching_count":1,"duration_secs":100,"has_more":false,"recording":true,"since":1794132100,"until":1796724100,"server_time":1796724100,"utc_offset_minutes":0,"session_quality":{"recording_since":1796720000,"worker_current":true,"observing_since":1796720005,"last_seen":1796724100,"dropped_sessions":0,"gap_from":1796720000,"gap_to":1796720005},"sessions":[{"session_id":"0011223344556677","profile":"main","started":1796724000,"ended":1796724100,"down_bytes":1024,"up_bytes":512}],"traffic":{"points":[],"step_secs":86400,"recording":true}}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: username
+        in: path
+        required: true
+        schema: {type: string}
+      - name: since
+        in: query
+        schema: {type: integer, minimum: 0}
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Defaults to server time; pin this value on later pages.
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730}
+        description: Relative window in days, mutually exclusive with since.
+        x-qeli-ru: Длительность окна в днях; нельзя передавать вместе с since.
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: offset
+        in: query
+        description: Zero-based session offset. Counts may exceed the addressable window. Narrow the date range or filters if the next offset would exceed 100000.
+        schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
+      - name: profile
+        in: query
+        schema: {type: string}
+        description: Exact profile name. Omit for all profiles.
+        x-qeli-ru: Точное имя профиля. Без параметра — все профили.
+      - name: duration
+        in: query
+        schema: {type: string, enum: [all, short, medium, long], default: all}
+        description: Short is under 60 seconds, medium is 60–599 seconds and long is at least 600 seconds.
+        x-qeli-ru: short — менее 60 секунд, medium — 60–599 секунд, long — от 600 секунд.
+      - name: sort
+        in: query
+        schema: {type: string, enum: [newest, oldest, duration, traffic], default: newest}
+        description: Order by end time, longest first or largest combined traffic first.
+        x-qeli-ru: По времени завершения, по убыванию длительности или суммы байтов обоих направлений.
+      - name: traffic
+        in: query
+        schema: {type: boolean, default: false}
+        description: Include observed traffic buckets for the requested interval.
+        x-qeli-ru: Добавить интервальные наблюдения трафика за указанный период.
+      - name: rollup
+        in: query
+        schema: {type: boolean, default: false}
+        description: With traffic=true, use bounded hourly, daily, weekly or monthly chart buckets instead of legacy hourly/daily buckets.
+        x-qeli-ru: При traffic=true агрегировать историю по часам, дням, неделям или месяцам.
+      - name: calendar
+        in: query
+        schema: {type: boolean, default: false}
+        description: With rollup=true use calendar observations in the report offset, including a single calendar day.
+        x-qeli-ru: При rollup=true использовать календарные агрегаты в выбранном часовом поясе, включая один день.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: With rollup=true use this fixed UTC offset; repeat the value returned by the overview.
+      responses:
+        '200':
+          description: Completed session records or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  has_more: {type: boolean}
+                  profiles: {type: array, uniqueItems: true, items: {type: string}}
+                  matching_count: {type: integer, minimum: 0}
+                  duration_secs: {type: integer, minimum: 0}
+                  recording: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        session_id: {type: string}
+                        profile: {type: string}
+                        started: {type: integer}
+                        ended: {type: integer}
+                        down_bytes: {type: integer}
+                        up_bytes: {type: integer}
+                  traffic:
+                    type: object
+                    description: Optional observations; absent buckets are not interpreted as zero.
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      step_secs: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                      recording: {type: boolean}
+                      points:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            t: {type: integer, minimum: 0}
+                            down_bytes: {type: integer, minimum: 0}
+                            up_bytes: {type: integer, minimum: 0}
+                            sessions: {type: integer, minimum: 0}
+                            discontinuities: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/profiles:
+    get:
+      operationId: get-api-statistics-profiles
+      tags: ['Catalog, status and metrics']
+      summary: Read completed session statistics by profile
+      description: Counts completed sessions of current accounts by end time, not live traffic. The optional profile and selected filters apply to summary, chart, rows and CSV. An absent profile returns no rows. The profiles selector lists profiles in the selected window before filtering by profile. Mode profiles groups by profile, periods by time, sessions returns individual records. Use the returned until and utc_offset_minutes to pin the window. Sort period uses the end time in sessions.
+      x-qeli-ru:
+        summary: Статистика завершённых сессий по профилям
+        description: Только завершённые сессии текущих учётных записей по времени окончания. Фильтры profile и selected действуют на итоги, график, таблицу и CSV. Если профиль отсутствует, выборка пуста. Список profiles включает профили за период до применения фильтра profile. Режимы profiles, periods и sessions группируют по профилю, периоду или показывают отдельные сессии. Для следующих страниц повторите until и utc_offset_minutes.
+      x-qeli-alias-for: /api/v1/statistics/profiles
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/profiles?month=2026-11&limit=50'
+        requestRu: qpanel GET '/statistics/profiles?month=2026-11&limit=50'
+        response: |-
+          {"ok":true,"since":1793491200,"until":1796083199,"server_time":1796724100,"utc_offset_minutes":0,"configured_utc_offset_minutes":0,"recording":false,"database_exists":false,"storage_error":null,"summary":{"accounts":0,"profiles":0,"down_bytes":0,"up_bytes":0,"completed_sessions":0,"duration_secs":0},"chart":{"bucket":"day","points":[]},"report":{"mode":"profiles","bucket":"day"},"profiles":[],"rows":[],"page":1,"page_size":50,"pages":1,"matching_count":0}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+        description: Mutually exclusive with month and from/to.
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+        description: Calendar month in the report time zone intersecting the last 730 days.
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar start date in the report time zone, paired with to.
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+        description: Inclusive calendar end date; maximum 730 calendar days.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Override the configured fixed report offset; 0 selects the UTC archive. Repeat on paging and export.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+        description: JSON-encoded array of up to 50 exact current usernames; empty means all.
+      - name: profile
+        in: query
+        schema: {type: string}
+        description: Exact profile name. Omit for all profiles.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [profiles, periods, sessions], default: profiles}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Report grouping independently of chart; hour is supported for rolling 24-hour mode.
+      - name: chart_group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+        description: Requested chart grouping; coarsened when necessary to stay within 100 chart points.
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin returned end time on subsequent pages.
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [profile_asc, profile_desc, username_asc, username_desc, started_asc, started_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc]}
+        description: Profile in profiles or sessions, username and started only in sessions, period in periods or sessions, sessions count in grouped modes. Default traffic_desc for profiles, period_desc otherwise.
+      responses:
+        '200':
+          description: A bounded profile statistics overview or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  server_time: {type: integer, minimum: 0}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  configured_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  recording: {type: boolean}
+                  database_exists: {type: boolean}
+                  storage_error: {type: [string, 'null']}
+                  capacity_eviction: {$ref: '#/components/schemas/StatisticsCapacityEviction'}
+                  session_quality: {$ref: '#/components/schemas/SessionHistoryQuality'}
+                  profiles: {type: array, items: {type: string}}
+                  summary:
+                    type: object
+                    properties:
+                      accounts: {type: integer, minimum: 0}
+                      profiles: {type: integer, minimum: 0}
+                      down_bytes: {type: integer, minimum: 0}
+                      up_bytes: {type: integer, minimum: 0}
+                      completed_sessions: {type: integer, minimum: 0}
+                      duration_secs: {type: integer, minimum: 0}
+                  report:
+                    type: object
+                    properties:
+                      mode: {type: string, enum: [profiles, periods, sessions]}
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                  chart:
+                    type: object
+                    properties:
+                      bucket: {type: string, enum: [hour, day, week, month]}
+                      points:
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: object
+                          properties:
+                            t: {type: integer, minimum: 0}
+                            down_bytes: {type: integer, minimum: 0}
+                            up_bytes: {type: integer, minimum: 0}
+                  rows:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      properties:
+                        profile: {type: string}
+                        username: {type: string}
+                        started: {type: integer, minimum: 0}
+                        ended: {type: integer, minimum: 0}
+                        t: {type: integer, minimum: 0}
+                        down_bytes: {type: integer, minimum: 0}
+                        up_bytes: {type: integer, minimum: 0}
+                        completed_sessions: {type: integer, minimum: 0}
+                        duration_secs: {type: integer, minimum: 0}
+                  page: {type: integer, minimum: 1}
+                  page_size: {type: integer, minimum: 1, maximum: 100}
+                  pages: {type: integer, minimum: 1}
+                  matching_count: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/statistics/profiles/export:
+    get:
+      operationId: get-api-statistics-profiles-export
+      tags: ['Catalog, status and metrics']
+      summary: Export completed session statistics by profile
+      description: Full filtered report as CSV in JSON. Unix seconds and exact bytes. At most 100000 rows and 16 MiB, without truncation. Repeat the overview filters and window.
+      x-qeli-ru:
+        summary: Выгрузить статистику профилей
+        description: Все строки с выбранными фильтрами, CSV в JSON. Время в секундах Unix, объёмы в байтах. Максимум 100000 строк и 16 МиБ без усечения. Повторите фильтры и границы отчёта.
+      x-qeli-alias-for: /api/v1/statistics/profiles/export
+      x-qeli-examples:
+        requestEn: qpanel GET '/statistics/profiles/export?from=2026-11-01&to=2026-11-30&mode=periods&group=day'
+        requestRu: qpanel GET '/statistics/profiles/export?from=2026-11-01&to=2026-11-30&mode=periods&group=day'
+        response: |-
+          {"ok":true,"rows":0,"since":1793491200,"until":1796083199,"utc_offset_minutes":0,"csv":"\ufeffprofile,username,started_unix,period_or_end_unix,to_clients_bytes,from_clients_bytes,total_bytes,completed_sessions,duration_seconds,utc_offset_minutes\r\n"}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      parameters:
+      - name: days
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 730, default: 30}
+      - name: month
+        in: query
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'}
+      - name: from
+        in: query
+        schema: {type: string, format: date}
+      - name: to
+        in: query
+        schema: {type: string, format: date}
+      - name: until
+        in: query
+        schema: {type: integer, minimum: 0}
+        description: Pin the end returned by the overview.
+      - name: utc_offset_minutes
+        in: query
+        schema: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        description: Pin the report offset returned by the overview. CSV timestamps are Unix seconds.
+      - name: selected
+        in: query
+        schema: {type: string, maxLength: 8192}
+      - name: profile
+        in: query
+        schema: {type: string}
+        description: Exact profile name. Omit for all profiles.
+      - name: mode
+        in: query
+        schema: {type: string, enum: [profiles, periods, sessions], default: profiles}
+      - name: group
+        in: query
+        schema: {type: string, enum: [auto, hour, day, week, month], default: auto}
+      - name: sort
+        in: query
+        schema: {type: string, enum: [profile_asc, profile_desc, username_asc, username_desc, started_asc, started_desc, traffic_asc, traffic_desc, down_asc, down_desc, up_asc, up_desc, sessions_asc, sessions_desc, duration_asc, duration_desc, period_asc, period_desc]}
+        description: Profile in profiles or sessions, username and started only in sessions, period in periods or sessions, sessions count in grouped modes. Default traffic_desc for profiles, period_desc otherwise.
+      responses:
+        '200':
+          description: Complete CSV report or an API error.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  csv: {type: string, maxLength: 16777216}
+                  rows: {type: integer, minimum: 0, maximum: 100000}
+                  utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+                  since: {type: integer, minimum: 0}
+                  until: {type: integer, minimum: 0}
+                  error: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/transport/health:
     get:
       operationId: get-api-transport-health
@@ -5268,10 +6628,10 @@ paths:
       operationId: post-api-clients-username-kick
       tags:
       - Sessions, traffic and quotas
-      summary: Disconnect a user. Set profile to target one profile, or omit it to target all
+      summary: 'End sessions. Set profile to target one profile, or omit it for all. Set reconnect_allowed to true to permit automatic reconnect (default: false)'
       description: Panel route for the operation documented at `POST /api/v1/clients/{username}/kick`.
       x-qeli-ru:
-        summary: Отключить пользователя. Укажите profile для одного профиля или опустите его для всех
+        summary: 'Завершить сессии. Укажите profile для одного профиля или опустите его для всех. Передайте reconnect_allowed: true, чтобы разрешить автопереподключение (по умолчанию false)'
         description: Маршрут панели для операции `POST /api/v1/clients/{username}/kick`.
       x-qeli-alias-for: /api/v1/clients/{username}/kick
       security:
@@ -5309,21 +6669,18 @@ paths:
               $ref: '#/components/schemas/ClientCommand'
             example:
               profile: main
+              reconnect_allowed: true
       x-qeli-body-limit-bytes: 16777216
   /api/clients/{username}/bandwidth:
     post:
       operationId: post-api-clients-username-bandwidth
       tags:
       - Sessions, traffic and quotas
-      summary: Save the account bandwidth cap and apply it to live sessions. Send mbps, or 0 to clear the personal override. Optional
-        profile filters the live update
-      description: Panel route for the operation documented at `POST /api/v1/clients/{username}/bandwidth`. Omitted
-        or null mbps is treated as zero by the panel route.
+      summary: Save the account bandwidth cap and apply it to all live sessions.
+      description: Panel route for `POST /api/v1/clients/{username}/bandwidth`. Requires explicit integral mbps; zero inherits the group limit. The optional profile identifies the originating profile.
       x-qeli-ru:
-        summary: Сохранить лимит скорости учётной записи и применить его к активным сессиям. Передайте mbps или
-          0, чтобы снять индивидуальное ограничение. Параметр profile ограничивает применение к активным сессиям
-        description: Маршрут панели для операции `POST /api/v1/clients/{username}/bandwidth`. В маршруте панели
-          отсутствующий mbps или null трактуется как ноль.
+        summary: Сохранить лимит скорости учётной записи и применить его ко всем активным сессиям.
+        description: Маршрут панели для `POST /api/v1/clients/{username}/bandwidth`. Требуется явное целое mbps; ноль наследует лимит группы. Необязательный profile указывает исходный профиль.
       x-qeli-alias-for: /api/v1/clients/{username}/bandwidth
       security:
       - panelSession: []
@@ -5352,12 +6709,19 @@ paths:
         description: VPN account name.
         x-qeli-ru: Имя учётной записи VPN.
         example: alice
+      - name: X-Qeli-Revision
+        in: header
+        required: false
+        schema:
+          $ref: '#/components/schemas/UserRevision'
+        description: Optional revision from the current user record.
+        x-qeli-ru: Необязательная ревизия текущей учётной записи.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PanelClientBandwidth'
+              $ref: '#/components/schemas/ClientBandwidth'
             example:
               profile: main
               mbps: 25
@@ -5368,17 +6732,51 @@ paths:
       tags:
       - Sessions, traffic and quotas
       summary: Read user traffic usage and quotas
-      description: Panel route for the operation documented at `GET /api/v1/usage`.
+      description: Panel-specific accounting response. Saved counters remain available when live account sessions cannot be read. In this case online and online_sessions are null and active_addresses is empty, not proof of disconnection.
       x-qeli-ru:
         summary: Расход трафика и квоты пользователей
-        description: Маршрут панели для операции `GET /api/v1/usage`.
-      x-qeli-alias-for: /api/v1/usage
+        description: Отдельный ответ панели. Сохранённые счётчики доступны при недоступности текущих сессий; online и online_sessions равны null, active_addresses пуст, что не означает отключение.
+      x-qeli-panel-variant-of: /api/v1/usage
+      x-qeli-examples:
+        requestEn: qpanel GET /usage
+        requestRu: qpanel GET /usage
+        response: |-
+          {"ok":true,"usage":[{"username":"alice","used_bytes":600000,"used_down":420000,"used_up":180000,"last_seen":1796724000,"sessions":3,"data_limit_gb":50,"expire_at":null,"online":null,"online_sessions":null,"active_addresses":[]}],"active_accounts_available":false,"active_accounts_error":"VPN worker unavailable; live data is unknown"}
+        responseLanguage: json
       security:
       - panelSession: []
       - panelBasic: []
       responses:
         '200':
-          $ref: '#/components/responses/GetApiV1Usage'
+          $ref: '#/components/responses/GetApiPanelUsage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/LockedOut'
+  /api/usage/summary:
+    get:
+      operationId: get-api-usage-summary
+      tags:
+      - Sessions, traffic and quotas
+      summary: Read accounted traffic totals
+      description: Dashboard-only sum of the saved accounting snapshot, including disconnected accounts. Does not require live VPN session data. The counters reflect the accounting resets.
+      x-qeli-ru:
+        summary: Сводный учтённый трафик
+        description: Сумма сохранённого учёта для дашборда, включая отключённые учётные записи. Не зависит от доступности текущих VPN-сессий. Счётчики учитывают сбросы учёта.
+      x-qeli-examples:
+        requestEn: qpanel GET /usage/summary
+        requestRu: qpanel GET /usage/summary
+        response: |-
+          {"ok":true,"bytes_sent":420000,"bytes_recv":180000}
+        responseLanguage: json
+      security:
+      - panelSession: []
+      - panelBasic: []
+      responses:
+        '200':
+          $ref: '#/components/responses/GetApiPanelUsageSummary'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -6416,6 +7814,13 @@ paths:
         description: Requested tunnel address family.
         x-qeli-ru: Семейство адресов внутри туннеля.
         example: ipv4
+      - name: port
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 65535}
+        description: Optional primary listener port.
+        x-qeli-ru: Необязательный основной порт слушателя.
+        example: 8447
     post:
       operationId: post-api-config-quickstart-mode
       tags:
@@ -6639,6 +8044,58 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/LockedOut'
+  /api/server/restart-advisory:
+    get:
+      operationId: get-api-server-restart-advisory
+      tags: ['Catalog, status and metrics']
+      summary: Check full restart capability
+      description: Read-only panel advisory. A cached noninteractive authorization check distinguishes confirmed denial, unavailable prerequisites, and an inconclusive probe (with a machine-readable reason and optional pkcheck exit code). checked_at is the actual probe time; retry_after_secs is the remaining shared recheck cooldown. It does not restart the service or change permission rules.
+      x-qeli-ru:
+        summary: Проверить возможность полного перезапуска
+        description: Безопасная фоновая диагностика отличает отказ в правах, отсутствие systemd и незавершившуюся проверку с кодом причины. Не выполняет перезапуск или изменение правил.
+      parameters:
+      - name: refresh
+        in: query
+        required: false
+        description: Explicit recheck, limited to one probe per ten seconds across browsers.
+        schema: {type: boolean, default: false}
+      security:
+      - panelSession: []
+      - panelBasic: []
+      x-qeli-examples:
+        requestEn: qpanel GET /server/restart-advisory
+        requestRu: qpanel GET /server/restart-advisory
+        response: |-
+          {"ok":true,"capability":"denied","unit":"qeli.service","user":"qeli","install_cmd":"sudo qeli install-polkit --unit qeli.service --user qeli","checked_at":1796724000,"cached":false,"retry_after_secs":10}
+        responseLanguage: json
+      responses:
+        '200':
+          description: A cached advisory, not a guarantee of restart success.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, capability]
+                properties:
+                  ok: {const: true}
+                  capability:
+                    type: string
+                    enum: [authorized, denied, unknown, missing_systemctl, container, manual]
+                  unit: {type: [string, 'null']}
+                  user: {type: string}
+                  install_cmd: {type: [string, 'null']}
+                  checked_at: {type: integer, minimum: 0, description: UTC Unix time of the completed probe.}
+                  cached: {type: boolean}
+                  retry_after_secs: {type: integer, minimum: 0, maximum: 10}
+                  reason:
+                    type: string
+                    description: Present when capability is unknown; indicates why the probe did not determine permission. Older binaries may omit this field. Raw command output is not exposed.
+                    enum: [pkcheck_missing, proc_stat_unreadable, proc_stat_invalid, pkcheck_timeout, pkcheck_permission_denied, pkcheck_exec_unavailable, pkcheck_output_invalid, pkcheck_io, pkcheck_signaled, polkit_unavailable, dbus_unavailable, pkcheck_exit]
+                  exit_code:
+                    type: integer
+                    description: Present for an unexpected pkcheck exit status, including explicit Polkit or D-Bus service errors.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /api/server/full-restart:
     post:
       operationId: post-api-server-full-restart
@@ -6928,6 +8385,13 @@ paths:
       security:
       - panelSession: []
       - panelBasic: []
+      parameters:
+      - name: statistics
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
+        description: Include a consistent SQLite snapshot as top-level statistics.sqlite3. Missing databases fail the request.
+        x-qeli-ru: Добавить снимок SQLite как statistics.sqlite3 в корне архива. При отсутствии базы запрос отклоняется.
       responses:
         '200':
           $ref: '#/components/responses/GetApiV1Backup'
@@ -6974,6 +8438,18 @@ paths:
         '429':
           $ref: '#/components/responses/LockedOut'
       parameters:
+      - name: statistics
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
+        description: Replace history from statistics.sqlite3, preserving local settings. Absent or invalid snapshots fail before publication.
+        x-qeli-ru: Заменить историю из statistics.sqlite3, сохранив местные настройки. Отсутствие или повреждение снимка прерывает восстановление.
+      - name: inspect
+        in: query
+        required: false
+        schema: {type: boolean, default: false}
+        description: Only list the archive and return has_statistics. No publication, even if exact or statistics is set.
+        x-qeli-ru: Только проверить список файлов и вернуть has_statistics. Ничего не восстанавливать даже при exact или statistics.
       - name: exact
         in: query
         required: false
@@ -7004,17 +8480,23 @@ paths:
       tags:
       - Server-side outgoing tunnels
       summary: List outgoing tunnel profiles and their current state
-      description: Panel route for the operation documented at `GET /api/v1/client/profiles`.
+      description: Panel-specific list of stored profiles and managed running processes, even if a saved INI is unavailable. config_available reports whether the saved file could be read; listing_error reports incomplete enumeration. log_tail is included only when needed as a diagnostic fallback.
       x-qeli-ru:
         summary: Исходящие туннели и их текущее состояние
-        description: Маршрут панели для операции `GET /api/v1/client/profiles`.
-      x-qeli-alias-for: /api/v1/client/profiles
+        description: Отдельный список панели, включая управляемые процессы при недоступности сохранённого INI. config_available сообщает о доступности файла; listing_error — о неполном перечислении. log_tail отдаётся только как резерв диагностики.
+      x-qeli-panel-variant-of: /api/v1/client/profiles
+      x-qeli-examples:
+        requestEn: qpanel GET /client/profiles
+        requestRu: qpanel GET /client/profiles
+        response: |-
+          {"ok":true,"profiles":[{"name":"branch","server":"?","invalid":true,"config_available":false,"connected":true,"state":"connecting","running_wire":{"proto":"udp","mode":"fake-tls"}}],"listing_error":"Client profiles unavailable"}
+        responseLanguage: json
       security:
       - panelSession: []
       - panelBasic: []
       responses:
         '200':
-          $ref: '#/components/responses/GetApiV1ClientProfiles'
+          $ref: '#/components/responses/GetApiPanelClientProfiles'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -7743,6 +9225,52 @@ components:
       type: http
       scheme: basic
   schemas:
+    StatisticsSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, raw_hours, minute_days, five_minute_days, user_five_minute_days, user_daily_days, session_days]
+      properties:
+        enabled: {type: boolean, default: false}
+        raw_hours: {type: integer, minimum: 1, maximum: 24, default: 1}
+        minute_days: {type: integer, minimum: 1, maximum: 90, default: 30}
+        five_minute_days: {type: integer, minimum: 1, maximum: 730, default: 365}
+        user_five_minute_days: {type: integer, minimum: 1, maximum: 90, default: 30}
+        user_daily_days: {type: integer, minimum: 1, maximum: 730, default: 365}
+        session_days: {type: integer, minimum: 1, maximum: 730, default: 30}
+        max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096, default: null, description: Explicit SQLite main database cap in MiB; null inherits QELI_STATISTICS_MAX_MIB or 256 MiB.}
+        report_utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15, default: 0, description: Fixed calendar report UTC offset in minutes; no automatic daylight-saving adjustment.}
+    StatisticsStorage:
+      type: object
+      properties:
+        default_max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096}
+        max_mib: {type: [integer, 'null'], minimum: 16, maximum: 4096}
+        database_bytes: {type: integer, minimum: 0}
+        wal_bytes: {type: integer, minimum: 0}
+    StatisticsCapacityEviction:
+      type: object
+      properties:
+        last_eviction: {type: [integer, 'null'], minimum: 0}
+        deleted_rows: {type: integer, minimum: 0}
+    UserStatisticsPoint:
+      type: object
+      properties:
+        t: {type: integer, minimum: 0}
+        down_bytes: {type: integer, minimum: 0}
+        up_bytes: {type: integer, minimum: 0}
+        sessions: {type: integer, minimum: 0}
+        discontinuities: {type: integer, minimum: 0}
+    SessionHistoryQuality:
+      type: object
+      description: Global best-effort telemetry health. Missing sessions before recording was observed or after a crash cannot always be counted. Dropped sessions are known queue losses persisted across restarts; gap fields describe the latest known interruption, not all historical gaps.
+      required: [recording_since, worker_current, observing_since, last_seen, dropped_sessions, gap_from, gap_to]
+      properties:
+        recording_since: {type: [integer, 'null'], minimum: 0}
+        worker_current: {type: boolean, description: Enabled generation observed by the worker within 20 seconds.}
+        observing_since: {type: [integer, 'null'], minimum: 0}
+        last_seen: {type: [integer, 'null'], minimum: 0}
+        dropped_sessions: {type: integer, minimum: 0}
+        gap_from: {type: [integer, 'null'], minimum: 0}
+        gap_to: {type: [integer, 'null'], minimum: 0}
     RestartRequest:
       type: object
       properties:
@@ -7917,6 +9445,11 @@ components:
       required: [ok, entries]
       properties:
         ok: {const: true}
+        write_failures:
+          type: integer
+          minimum: 0
+          description: Journal write failures since the panel process started; the history may be incomplete.
+          x-qeli-ru: Ошибки записи с запуска процесса панели; история может быть неполной.
         entries:
           type: array
           maxItems: 200
@@ -8086,6 +9619,78 @@ components:
             minimum: 0
             maximum: 4294967295
           - type: 'null'
+    AccessSchedule:
+      type: object
+      additionalProperties: false
+      required: [utc_offset_minutes, mode, windows]
+      description: Login policy. Deny blocks matching weekly windows, allow requires a match. Date bounds and a temporary pause take precedence. Without windows use deny with at least one date restriction. The server validates increasing start and end times.
+      x-qeli-ru:
+        description: Правила входа. deny запрещает вход в недельные интервалы, allow разрешает только в них. Границы доступа и временный запрет имеют приоритет. Без интервалов нужен deny и хотя бы одно ограничение по дате. Сервер проверяет порядок дат.
+      properties:
+        utc_offset_minutes: {type: integer, minimum: -720, maximum: 840, multipleOf: 15}
+        mode: {type: string, enum: [allow, deny]}
+        blocked_until:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Unix seconds. New connections are blocked strictly before this instant.
+          x-qeli-ru: Секунды Unix. Новые подключения запрещены до указанного момента.
+        allowed_until:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Exclusive end of access in Unix seconds.
+          x-qeli-ru: С этого момента вход запрещён. Время в секундах Unix.
+        pause_from:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Inclusive start of a one-time block in Unix seconds. Requires pause_until.
+          x-qeli-ru: Начало разового запрета, включительно. Указывается вместе с pause_until в секундах Unix.
+        pause_until:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 253402300799
+          description: Exclusive end of the one-time block in Unix seconds. Requires pause_from.
+          x-qeli-ru: Окончание разового запрета, не включается. Указывается вместе с pause_from в секундах Unix.
+        disconnect_active:
+          type: boolean
+          default: false
+          description: Recheck active sessions on reload and in the periodic sweep.
+          x-qeli-ru: Проверять активные сессии при обновлении правил и в периодическом обходе.
+        windows:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [days, start_minute, end_minute]
+            properties:
+              days:
+                type: array
+                minItems: 1
+                maxItems: 7
+                uniqueItems: true
+                items: {type: integer, minimum: 1, maximum: 7}
+                description: ISO weekdays of the start, Monday is 1.
+                x-qeli-ru: Дни начала интервала, понедельник — 1.
+              start_minute: {type: integer, minimum: 0, maximum: 1439}
+              end_minute: {type: integer, minimum: 0, maximum: 1440}
+            description: Half-open interval. End before start means the following day. Equal times are invalid. Use 0 to 1440 for a full day.
+            x-qeli-ru: Начало включено, конец исключён. Конец раньше начала означает следующий день. Равные границы недопустимы. Весь день — от 0 до 1440.
+      allOf:
+      - if: {properties: {windows: {maxItems: 0}}}
+        then:
+          properties:
+            mode: {const: deny}
+          anyOf:
+          - {required: [blocked_until], properties: {blocked_until: {type: integer}}}
+          - {required: [allowed_until], properties: {allowed_until: {type: integer}}}
+          - {required: [pause_from], properties: {pause_from: {type: integer}}}
+      - if: {required: [pause_from], properties: {pause_from: {type: integer}}}
+        then: {required: [pause_until], properties: {pause_until: {type: integer}}}
+      - if: {required: [pause_until], properties: {pause_until: {type: integer}}}
+        then: {required: [pause_from], properties: {pause_from: {type: integer}}}
     User:
       type: object
       properties:
@@ -8104,6 +9709,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         static_ip:
           type:
           - string
@@ -8173,6 +9784,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         static_ip:
           type:
           - string
@@ -8229,6 +9846,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         static_ip:
           type:
           - string
@@ -8599,6 +10222,13 @@ components:
       properties:
         profile:
           type: string
+          description: Limit the operation to one profile. Omit or send an empty string for all profiles.
+          x-qeli-ru: Ограничить действие одним профилем. Без поля или с пустой строкой выбираются все профили.
+        reconnect_allowed:
+          type: boolean
+          default: false
+          description: Allow compatible clients to retry according to their settings. False stops automatic retries.
+          x-qeli-ru: Разрешить совместимым клиентам повторять подключение по их настройкам. Значение false останавливает автоматические попытки.
     ClientBandwidth:
       type: object
       properties:
@@ -8610,17 +10240,6 @@ components:
           maximum: 4294967295
       required:
       - mbps
-    PanelClientBandwidth:
-      type: object
-      properties:
-        profile:
-          type: string
-        mbps:
-          anyOf:
-          - type: integer
-            minimum: 0
-            maximum: 4294967295
-          - type: 'null'
     PeerPause:
       type: object
       properties:
@@ -8683,6 +10302,16 @@ components:
       - user
       additionalProperties:
         type: string
+    ConfigHistoryRestore:
+      type: object
+      properties:
+        expected_revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        expected_snapshot_revision:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      required: [expected_revision]
     RevisionRequired:
       type: object
       properties:
@@ -8704,6 +10333,11 @@ components:
           - ipv4
           - dual
           - ipv6
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Optional primary port; omission preserves existing or preset port.
       required:
       - expected_revision
     RawConfigSave:
@@ -9439,6 +11073,16 @@ components:
           type: number
         full_probability:
           type: number
+          minimum: 0
+          maximum: 1
+          default: 0.72
+          description: Probability of selecting a full record. To retain adaptive UDP sizing, keep 0.72 and set full_probability_auto to true.
+          x-qeli-ru: Вероятность выбора полной записи. Для адаптивного размера UDP оставьте 0.72 и передайте full_probability_auto со значением true.
+        full_probability_auto:
+          type: boolean
+          default: false
+          description: For a supplied JSON record object, omission means fixed probability. Adaptive UDP PACKET_MUX requires true, probability 0.72, opportunistic batching and fragmentation. In the server INI, omit the full_probability key instead.
+          x-qeli-ru: Если в переданном объекте record этого поля нет, вероятность фиксирована. Для адаптации UDP PACKET_MUX нужны true, вероятность 0.72, режим opportunistic и фрагментация. В серверном INI для этого опустите ключ full_probability.
     RecordizerFragmentConfig:
       type: object
       properties:
@@ -9749,6 +11393,12 @@ components:
           type: boolean
         peer_direct_disabled:
           type: boolean
+        access_schedule:
+          anyOf:
+          - $ref: '#/components/schemas/AccessSchedule'
+          - type: 'null'
+          description: Absent means unchanged in a partial update. Null clears the policy.
+          x-qeli-ru: При частичном обновлении отсутствие поля сохраняет правила, null удаляет их.
         allowed_networks:
           type: array
           items:
@@ -9999,6 +11649,9 @@ components:
               type: boolean
             fragmentation:
               type: boolean
+            tls_fragmentation_applicable:
+              type: boolean
+              description: Whether the profile uses the TCP fake-TLS handshake, including the REALITY compatibility path.
             heartbeat:
               type: boolean
             heartbeat_interval_ms:
@@ -10485,6 +12138,9 @@ components:
                       type: string
                     ru:
                       type: string
+                    required_scope:
+                      type: string
+                      enum: [monitoring, vpn_operator, admin]
                   required:
                   - method
                   - path
@@ -10502,6 +12158,7 @@ components:
               path: /api/v1/methods
               en: List the published API methods.
               ru: Список опубликованных методов API.
+              required_scope: admin
     GetApiV1Status:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -10517,6 +12174,10 @@ components:
               firewall:
                 $ref: '#/components/schemas/ServerFirewallMode'
               session_totals_available:
+                type: boolean
+              config_available:
+                type: boolean
+              profiles_available:
                 type: boolean
               supervisor_instance:
                 type: string
@@ -10650,7 +12311,7 @@ components:
           example:
             ok: true
             worker_ok: true
-            version: 0.8.7
+            version: 0.8.8
             hostname: vpn-1
             update_check: false
             install_kind: deb
@@ -10706,6 +12367,12 @@ components:
                   minimum: 0
                 uptime_secs:
                   type: integer
+                  minimum: 0
+                service_started_at:
+                  description: Unix seconds when the Qeli supervisor process started, or null if unavailable. Independent of host uptime and worker restarts.
+                  type:
+                  - integer
+                  - 'null'
                   minimum: 0
                 cpu_pct:
                   type: number
@@ -10771,6 +12438,7 @@ components:
               - ok
               - t
               - uptime_secs
+              - service_started_at
               - cpu_pct
               - cores
               - mem_used
@@ -10798,6 +12466,7 @@ components:
             ok: true
             t: 1796724000
             uptime_secs: 3600
+            service_started_at: 1796721000
             cpu_pct: 12.5
             cores: 4
             mem_used: 1073741824
@@ -10827,33 +12496,41 @@ components:
       content:
         application/json:
           schema:
-            type: object
-            properties:
-              ok:
-                const: true
-              points:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    t:
-                      type: integer
-                      minimum: 0
-                    up_mbps:
-                      type: number
-                    down_mbps:
-                      type: number
-                    cpu_pct:
-                      type: number
-                    mem_pct:
-                      type: integer
-                      minimum: 0
-                    clients:
-                      type: integer
-                      minimum: 0
-            required:
-            - ok
-            - points
+            oneOf:
+            - type: object
+              properties:
+                ok:
+                  const: true
+                period_secs: {type: integer}
+                until: {type: integer, minimum: 0}
+                step_secs: {type: integer}
+                recording: {type: boolean}
+                points:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      t:
+                        type: integer
+                        minimum: 0
+                      up_mbps: {type: number}
+                      down_mbps: {type: number}
+                      wan_rx_mbps: {type: [number, 'null']}
+                      wan_tx_mbps: {type: [number, 'null']}
+                      cpu_pct: {type: number}
+                      mem_pct: {type: number, minimum: 0}
+                      clients: {type: number, minimum: 0}
+                      peak_up_mbps: {type: number}
+                      peak_down_mbps: {type: number}
+                      peak_cpu_pct: {type: number}
+                      peak_mem_pct: {type: number}
+                      peak_clients: {type: number}
+                      peak_disk_pct: {type: number}
+                      peak_rss_bytes: {type: number}
+                      peak_wan_rx_mbps: {type: number}
+                      peak_wan_tx_mbps: {type: number}
+              required: [ok, points]
+            - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
             points:
@@ -11252,6 +12929,10 @@ components:
                         type: string
                       username:
                         type: string
+                      kick_reconnect_supported:
+                        type: boolean
+                        description: Whether the session supports a choice of reconnect policy. Omitted by older workers.
+                        x-qeli-ru: Поддерживает ли сессия выбор режима переподключения. Старые воркеры не возвращают это поле.
                       ip:
                         type: string
                       addresses:
@@ -11422,6 +13103,52 @@ components:
               expire_at: null
               online: true
               online_sessions: 1
+    GetApiPanelUsage:
+      description: Panel accounting with optional live data.
+      x-qeli-ru: Учёт трафика панели с возможным отсутствием данных активных сессий.
+      content:
+        application/json:
+          schema:
+            oneOf:
+            - type: object
+              required: [ok, usage, active_accounts_available, active_accounts_error]
+              properties:
+                ok: {const: true}
+                active_accounts_available: {type: boolean}
+                active_accounts_error: {type: [string, 'null']}
+                usage:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      username: {type: string}
+                      used_bytes: {type: integer, minimum: 0}
+                      used_down: {type: integer, minimum: 0}
+                      used_up: {type: integer, minimum: 0}
+                      last_seen: {type: integer, minimum: 0}
+                      sessions: {type: integer, minimum: 0}
+                      data_limit_gb: {type: integer, minimum: 0}
+                      expire_at: {type: [integer, 'null']}
+                      online: {type: [boolean, 'null']}
+                      online_sessions: {type: [integer, 'null'], minimum: 0}
+                      active_addresses:
+                        type: array
+                        items: {type: string}
+            - $ref: '#/components/schemas/ApiFailure'
+    GetApiPanelUsageSummary:
+      description: Dashboard totals from the durable usage snapshot.
+      x-qeli-ru: Учтённый трафик дашборда из сохранённого снимка.
+      content:
+        application/json:
+          schema:
+            oneOf:
+            - type: object
+              required: [ok, bytes_sent, bytes_recv]
+              properties:
+                ok: {const: true}
+                bytes_sent: {type: integer, minimum: 0}
+                bytes_recv: {type: integer, minimum: 0}
+            - $ref: '#/components/schemas/ApiFailure'
     PostApiV1UsageUsernameLimit:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -11685,6 +13412,8 @@ components:
             oneOf:
             - type: object
               properties:
+                access_schedule_supported: {type: boolean}
+                access_periods_supported: {type: boolean}
                 pagination:
                   $ref: '#/components/schemas/Pagination'
                 ok:
@@ -11762,6 +13491,8 @@ components:
             oneOf:
             - type: object
               properties:
+                access_schedule_supported: {type: boolean}
+                access_periods_supported: {type: boolean}
                 revision:
                   $ref: '#/components/schemas/UserRevision'
                 ok:
@@ -12436,8 +14167,12 @@ components:
               properties:
                 ok:
                   const: true
+                current_revision:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
                 entries:
                   type: array
+                  maxItems: 10
                   items:
                     type: object
                     properties:
@@ -12452,17 +14187,44 @@ components:
                       revision:
                         type: string
                         pattern: ^[0-9a-f]{64}$
+                      identical:
+                        type: boolean
+                      details:
+                        type: object
+                        properties:
+                          changes:
+                            type: array
+                            maxItems: 32
+                            items:
+                              type: object
+                              properties:
+                                field: {type: string}
+                                before: {type: [string, 'null']}
+                                after: {type: [string, 'null']}
+                                redacted: {type: boolean}
+                              required: [field, before, after, redacted]
+                          truncated: {type: boolean}
+                          unavailable: {type: boolean}
+                          target: {type: string}
+                        required: [changes]
+                    required: [id, created, bytes, revision, identical, details]
               required:
               - ok
               - entries
+              - current_revision
             - $ref: '#/components/schemas/ApiFailure'
           example:
             ok: true
+            current_revision: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
             entries:
             - id: 1796724000-aaaaaaaaaaaa.conf
               created: 1796724000
               bytes: 5418
               revision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              identical: false
+              details:
+                changes:
+                - {field: '[web] port', before: '9080', after: '8080', redacted: false}
     PostApiV1ConfigHistoryIdRestore:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -12604,6 +14366,12 @@ components:
                       public_key:
                         type: string
                         pattern: ^[0-9a-f]{64}$
+                      active_state:
+                        type: string
+                        enum: [active, inactive, unknown]
+                      active_public_key:
+                        type: [string, 'null']
+                        pattern: ^[0-9a-f]{64}$
                       error:
                         type: string
                     required:
@@ -12624,6 +14392,8 @@ components:
             - name: main
               bind: udp://0.0.0.0:8448
               public_key: '1111111111111111111111111111111111111111111111111111111111111111'
+              active_state: active
+              active_public_key: '1111111111111111111111111111111111111111111111111111111111111111'
     PostApiV1IdentityProfileRotate:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -12828,6 +14598,12 @@ components:
         Content-Disposition:
           schema:
             type: string
+        X-Qeli-Backup-Warning:
+          description: Present when mandatory checks passed but tar reported warnings.
+          x-qeli-ru: Присутствует, когда обязательные проверки прошли, но tar сообщил предупреждения.
+          schema:
+            type: string
+            enum: ['1']
     PostApiV1Restore:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -12840,14 +14616,25 @@ components:
                 const: true
               message:
                 type: string
+              restart_required:
+                const: true
+              rollback_snapshot:
+                type: string
+              statistics_restored: {type: boolean}
+              has_statistics: {type: boolean}
             required:
             - ok
-            - message
+            oneOf:
+            - required: [message, restart_required, rollback_snapshot, statistics_restored]
+            - required: [has_statistics]
           example:
             ok: true
             message: restored 6 file(s) into /etc/qeli (pre-restore backup saved to /etc/qeli/.pre-restore-1796724000-2311-1.tgz).
               OVERLAY restore — files in the archive replaced their live copies. Files absent from the archive
               were kept. User records are not merged. Restart the server to apply.
+            restart_required: true
+            rollback_snapshot: /etc/qeli/.pre-restore-1796724000-2311-1.tgz
+            statistics_restored: false
     GetApiV1ClientProfiles:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -12891,6 +14678,20 @@ components:
                         pattern: ^[0-9a-f]{64}$
                       connected:
                         type: boolean
+                      running_wire:
+                        type: object
+                        required:
+                        - proto
+                        - mode
+                        properties:
+                          proto:
+                            type: string
+                            enum:
+                            - tcp
+                            - udp
+                          mode:
+                            type: string
+                        additionalProperties: false
                       state:
                         type: string
                         enum:
@@ -12915,6 +14716,12 @@ components:
                             const: 1
                           profile:
                             type: string
+                          wire_proto:
+                            type: string
+                            enum:
+                            - tcp
+                            - udp
+                            description: Transport of this diagnostic snapshot, when the client was started by the supervisor.
                           state:
                             type: string
                           updated_at_ms:
@@ -12968,6 +14775,28 @@ components:
               connected: false
               state: down
               log_tail: ''
+    GetApiPanelClientProfiles:
+      description: Panel outgoing profiles, including managed processes without readable saved configuration.
+      x-qeli-ru: Исходящие профили панели, включая управляемые процессы без доступного сохранённого конфига.
+      content:
+        application/json:
+          schema:
+            oneOf:
+            - type: object
+              required: [ok, profiles, listing_error]
+              properties:
+                ok: {const: true}
+                listing_error: {type: [string, 'null']}
+                profiles:
+                  type: array
+                  items:
+                    allOf:
+                    - $ref: '#/components/responses/GetApiV1ClientProfiles/content/application~1json/schema/oneOf/0/properties/profiles/items'
+                    - type: object
+                      required: [config_available]
+                      properties:
+                        config_available: {type: boolean}
+            - $ref: '#/components/schemas/ApiFailure'
     PostApiV1ClientProfiles:
       description: Response from Qeli.
       x-qeli-ru: Ответ Qeli.
@@ -13367,6 +15196,9 @@ components:
                       type: string
                     ru:
                       type: string
+                    required_scope:
+                      type: string
+                      enum: [monitoring, vpn_operator, admin]
                   required:
                   - method
                   - path
@@ -13384,3 +15216,4 @@ components:
               path: /api/v1/methods
               en: List the published API methods.
               ru: Список опубликованных методов API.
+              required_scope: admin

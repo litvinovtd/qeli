@@ -231,11 +231,6 @@ pub fn log_identity(username: &str) -> String {
     log_fingerprint("user#", username)
 }
 
-/// Return a stable pseudonym for a session/device key that may embed a username.
-pub fn log_device_identity(device_key: &str) -> String {
-    log_fingerprint("device#", device_key)
-}
-
 fn log_fingerprint(prefix: &str, value: &str) -> String {
     use sha2::{Digest, Sha256};
 

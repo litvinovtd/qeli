@@ -86,12 +86,12 @@ struct ConnectionView: View {
             Circle().fill(reachabilityColor).frame(width: 10, height: 10)
             VStack(alignment: .leading, spacing: 2) {
                 Text("ACTIVE PROFILE").font(.caption2).foregroundStyle(.secondary)
-                Text(model.activeProfile?.name ?? "—").font(.headline).lineLimit(1)
+                Text(model.displayedProfile?.name ?? "—").font(.headline).lineLimit(1)
                 Text(reachabilityText).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button("Ping") {
-                if let profile = model.activeProfile { model.ping(profile) }
+                if let profile = model.displayedProfile { model.ping(profile) }
             }
             .buttonStyle(.bordered)
             .tint(QeliTheme.primary)
@@ -347,7 +347,7 @@ struct ConnectionView: View {
         // Says which way it is wrong: the selection is IGNORED and everything is tunnelled,
         // not "some apps are unprotected". (Audit 2026-08-02, §7.)
         case .perAppNotApplied:
-            return model.localized("Per-app selection needs MDM on iOS — every app is tunnelled")
+            return model.localized("App selection requires MDM on iOS. The profile’s routes apply to all apps.")
         }
     }
 
@@ -392,7 +392,7 @@ struct ConnectionView: View {
     }
 
     private var reachabilityText: String {
-        guard let id = model.activeProfile?.id else { return model.localized("No profile") }
+        guard let id = model.displayedProfile?.id else { return model.localized("No profile") }
         switch model.reachability[id] ?? .idle {
         case .idle: return model.localized("tap Ping to check")
         case .checking: return model.localized("checking…")
@@ -403,7 +403,7 @@ struct ConnectionView: View {
     }
 
     private var reachabilityColor: Color {
-        guard let id = model.activeProfile?.id else { return .secondary }
+        guard let id = model.displayedProfile?.id else { return .secondary }
         switch model.reachability[id] ?? .idle {
         case .reachable, .connectedWithoutRTT: return QeliTheme.connected
         case .unavailable: return QeliTheme.error

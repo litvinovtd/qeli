@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducibly rebuild and pull Android whole-client native cores on lab .11.
+"""Reproducibly rebuild and pull Android whole-client native cores on the build VM.
 
 The exact clean local qeli source is synchronized to the lab. Each ABI is built twice in
 independent output/target directories; only byte-identical pairs with the complete export
@@ -43,8 +43,9 @@ REPO = Path(__file__).resolve().parent.parent
 LOCAL_QELI = REPO / "qeli"
 REMOTE_SOURCE = f"{REPRO_BUILD_ROOT}/android-source"
 REMOTE_BUILD_ROOT = REPRO_BUILD_ROOT
-NDK = f"/root/android-sdk/ndk/{DEFAULT_ANDROID_NDK}"
-HOST = ("10.66.116.11", os.environ.get("QELI_LAB_USER", "root"))
+from native_lab import LAB_BUILD, LAB_TOOLS
+NDK = f"{LAB_TOOLS}/android-sdk/ndk/{DEFAULT_ANDROID_NDK}"
+HOST = (LAB_BUILD[0], os.environ.get("QELI_LAB_USER", LAB_BUILD[1]))
 ABIS = ("arm64-v8a", "x86_64")
 EXPECTED_REALITY_EXPORTS = "6"
 EXPECTED_CLIENT_EXPORTS = "23"
@@ -63,7 +64,7 @@ ARTIFACTS = {
 
 
 def inventory(client: LabConnection, toolchain: str) -> dict[str, str]:
-    path = "export PATH=/root/.cargo/bin:$PATH; "
+    path = ""
     rustc = first_line(client.checked(f"{path}rustc +{toolchain} --version", "rustc probe"))
     cargo = first_line(client.checked(f"{path}cargo +{toolchain} --version", "cargo probe"))
     cargo_ndk = installed_cargo_package(client, "cargo-ndk")
@@ -126,7 +127,7 @@ def build_pass(
     )
     rust_flags = f"-D warnings --remap-path-prefix={REMOTE_SOURCE}=/usr/src/qeli"
     environment = (
-        "export PATH=/root/.cargo/bin:$PATH; "
+        ""
         f"export ANDROID_NDK_HOME={shlex.quote(NDK)}; "
         "export ANDROID_HOME=/root/android-sdk; "
         f"export SOURCE_DATE_EPOCH={source_date_epoch}; "

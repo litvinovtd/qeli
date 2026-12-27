@@ -129,6 +129,18 @@ esac''')
         users = self.root / 'etc/qeli/users.conf'; self.assertEqual(users.read_bytes(), b'')
         self.assertEqual(users.stat().st_mode & 0o777, 0o600); self.assertEqual(users.stat().st_uid, 234)
 
+    def test_generated_profile_keeps_explicit_server_policy(self):
+        p = self.run_installer('from_source_install; PROFILE=udp-quic; _prepare_profile_config; cp "$CONF" /outside/staged.conf')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        config = (self.root / 'outside/staged.conf').read_text(encoding='utf-8')
+        server = re.search(r'(?ms)^\[server\]\n(.*?)(?=^\[|\Z)', config)
+        self.assertIsNotNone(server)
+        self.assertRegex(server[1], r'(?m)^firewall = managed$')
+        self.assertRegex(server[1], r'(?m)^isolate_profiles = false$')
+        self.assertRegex(server[1], r'(?m)^# inter_profile_allow = .+ <-> .+$')
+        self.assertNotRegex(config, r'(?m)^\s*inter_profile_allow\s*=')
+        self.assertEqual(re.findall(r'^\[profile:([^\]]+)\]', config, re.M), ['udp-quic'])
+
     def test_pkg_copy_failure_is_not_success(self):
         (self.root / 'records/mode').write_text('copy_fail')
         p = self.run_installer('if _pkg_file qeli/config/server.conf etc/qeli/server.conf.example /outside/copied; then echo FALSE_SUCCESS; fi')

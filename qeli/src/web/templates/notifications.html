@@ -1,6 +1,6 @@
-<div class="notify-page" x-data="notificationsPage" @change.window="languageChanged()" x-cloak>
-  <p class="card notify-notice dui-card" x-show="loading && !loaded" role="status">Loading notification settings…</p>
-  <div class="card notify-notice notify-notice-error dui-card" x-show="loadFailed" role="alert">
+<div class="notify-page" x-data="notificationsPage" @qeli-language-change.window="languageChanged()" @qeli-status-refresh-change.window="deliveryCadenceChanged($event.detail)" x-cloak>
+  <p class="qeli-empty" x-show="loading && !loaded" role="status">Loading notification settings…</p>
+  <div class="qeli-notice notify-notice" data-kind="error" x-show="loadFailed" role="alert">
     <div>
       <strong>Could not load current notification settings</strong>
       <p x-text="translate(loadError)" data-i18n-skip></p>
@@ -9,10 +9,10 @@
   </div>
 
   <div class="notify-grid" x-show="loaded">
-    <nav class="card notify-channels dui-card" aria-labelledby="notify-channels-title">
-      <h2 id="notify-channels-title">Delivery channels</h2>
+    <nav class="qeli-workspace-section notify-channels" aria-labelledby="notify-channels-title">
+      <h2 id="notify-channels-title" class="qeli-section-heading">Delivery channels</h2>
       <div class="notify-channel-list">
-        <button type="button" class="notify-channel-link dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'telegram'" @click="selectChannel('telegram')">
+        <button type="button" class="notify-channel-link qeli-option dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'telegram'" @click="selectChannel('telegram')">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <path d="M21 3 3 10.1l6.5 2.4L17 7l-6 7.4V20l3.3-3.5 4 2.9L21 3Z" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -21,7 +21,7 @@
             <span class="badge dui-badge dui-badge-sm" :class="channelBadge('telegram')" x-text="channelState('telegram')" data-i18n-skip></span>
           </span>
         </button>
-        <button type="button" class="notify-channel-link dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'webhook'" @click="selectChannel('webhook')">
+        <button type="button" class="notify-channel-link qeli-option dui-btn dui-btn-sm dui-btn-ghost" :aria-pressed="activeChannel === 'webhook'" @click="selectChannel('webhook')">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <path d="m10 13 4-4m-5 7-2 2a4 4 0 0 1-5-5l4-4a4 4 0 0 1 5 0m4-1 2-2a4 4 0 0 1 5 5l-4 4a4 4 0 0 1-5 0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -33,14 +33,14 @@
       </div>
     </nav>
 
-    <section class="card notify-editor dui-card" aria-labelledby="notify-channel-title">
-      <header class="notify-editor-head">
+    <section class="qeli-workspace-section notify-editor" aria-labelledby="notify-channel-title">
+      <header class="notify-editor-head qeli-section-head">
         <h2 id="notify-channel-title" x-text="channelTitle()" data-i18n-skip></h2>
-        <button type="button" class="notify-switch" role="switch" aria-label="Automatic notifications"
-                :aria-checked="channelEnabled(activeChannel)" :disabled="!canEdit()" @click="toggleChannel()">
-          <span>Automatic notifications</span>
-          <span class="dui-toggle dui-toggle-primary" :aria-checked="channelEnabled(activeChannel)" aria-hidden="true"></span>
-        </button>
+        <div class="qeli-switch-row">
+          <span id="notify-automatic-label">Automatic notifications</span>
+          <button type="button" class="toggle-wrap dui-toggle dui-toggle-primary qeli-switch" role="switch" aria-labelledby="notify-automatic-label"
+                  :aria-checked="channelEnabled(activeChannel)" :disabled="!canEdit()" @click="toggleChannel()"></button>
+        </div>
       </header>
 
       <fieldset class="notify-fields" :disabled="!canEdit()" aria-labelledby="notify-destination-title">
@@ -136,7 +136,7 @@
               <input class="inp notify-tech dui-input dui-input-sm" type="text" x-model="rule.pattern" spellcheck="false"
                      autocapitalize="off" autocomplete="off" aria-describedby="notify-log-rule-help" placeholder="(?i)timeout|reconnect">
             </label>
-            <button type="button" class="btn btn-danger btn-sm dui-btn dui-btn-sm dui-btn-error" @click="removeLogRule(activeChannel, index)"
+            <button type="button" class="btn btn-danger btn-sm btn-remove-field dui-btn dui-btn-sm dui-btn-error" @click="removeLogRule(activeChannel, index)"
                     aria-label="Remove log rule" title="Remove log rule">
               <svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16m-10 4v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
             </button>
@@ -145,8 +145,8 @@
       </fieldset>
     </section>
 
-    <section class="card notify-shared dui-card" aria-labelledby="notify-shared-title">
-      <h2 id="notify-shared-title">Shared settings</h2>
+    <section class="qeli-workspace-section notify-shared" aria-labelledby="notify-shared-title">
+      <h2 id="notify-shared-title" class="qeli-section-heading">Shared settings</h2>
       <div class="notify-field">
         <label for="notify-server-name">Server name</label>
         <input class="inp dui-input dui-input-sm" type="text" id="notify-server-name" aria-describedby="notify-server-name-help"
@@ -156,7 +156,7 @@
     </section>
   </div>
 
-  <div class="notify-save card dui-card" x-show="loaded" :data-affixed="dirty || busy">
+  <div class="notify-save qeli-workspace-section" x-show="loaded" :data-affixed="dirty || busy">
     <p role="status" x-text="saveStatus()" data-i18n-skip></p>
     <button type="button" class="btn btn-primary dui-btn dui-btn-sm dui-btn-primary" @click="save()" :disabled="!canSave()" :aria-busy="busy">
       <span x-show="!busy">Save changes</span><span x-show="busy">Saving…</span>
@@ -165,21 +165,21 @@
     <p class="notify-save-error" role="alert" x-show="saveError && !loadFailed" x-text="translate(saveError)" data-i18n-skip></p>
   </div>
 
-  <section class="card notify-history dui-card" aria-labelledby="delivery-status-title" x-init="loadDeliveryHistory()">
-    <header class="notify-history-head">
+  <section class="qeli-list-surface notify-history" aria-labelledby="delivery-status-title" x-init="startDeliveryHistory()">
+    <header class="notify-history-head qeli-section-head">
       <h2 id="delivery-status-title">Delivery history</h2>
       <div class="panel-toolbar">
-        <select class="inp inp-fit dui-select dui-select-sm" x-model="deliveryChannel" aria-label="Delivery channel">
+        <select class="inp inp-compact inp-fit dui-select dui-select-sm" x-model="deliveryChannel" aria-label="Delivery channel">
           <option value="all">All channels</option>
           <option value="telegram">Telegram</option>
           <option value="webhook">Webhook</option>
         </select>
-        <button type="button" class="btn btn-ghost btn-sm dui-btn dui-btn-sm dui-btn-ghost" @click="loadDeliveryHistory()" :disabled="deliveryLoading">Refresh</button>
       </div>
     </header>
     <div class="notify-history-info">
-      <p x-show="deliveryLoading" role="status">Loading…</p>
+      <p x-show="deliveryLoading && !deliveryHistory" role="status">Loading…</p>
       <p class="text-red-400" x-show="deliveryError" role="alert" x-text="translate(deliveryError)" data-i18n-skip></p>
+      <p x-show="deliveryUpdatedAt" class="qeli-caption qeli-muted" x-text="deliverySnapshotLabel()" data-i18n-skip></p>
       <p x-show="workerHistoryUnavailable">Worker delivery history is unavailable.</p>
       <dl class="notify-history-totals" x-show="deliveryHistory">
         <div><dt>Last successful delivery</dt><dd x-text="latestDelivery()" data-i18n-skip></dd></div>
@@ -188,9 +188,9 @@
       <p x-show="discardedLogMessages()">
         <span>Dropped log messages</span> <strong x-text="discardedLogMessages()" data-i18n-skip></strong>
       </p>
-      <p x-show="deliveryHistory && !deliveryLoading && !deliveryRows.length">No deliveries recorded for this selection.</p>
+      <p x-show="deliveryHistory && !deliveryError && !workerHistoryUnavailable && !deliveryRows.length">No deliveries recorded for this selection.</p>
     </div>
-    <table class="notify-history-table responsive-table dui-table dui-table-sm" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
+    <table class="qeli-table notify-history-table responsive-table dui-table dui-table-sm" role="table" aria-labelledby="delivery-status-title" x-show="deliveryRows.length">
       <thead>
         <tr><th scope="col" class="tbl-th">Date and time</th><th scope="col" class="tbl-th">Channel</th>
             <th scope="col" class="tbl-th">Recipient</th><th scope="col" class="tbl-th">Event</th>
@@ -240,6 +240,7 @@ function notificationsPage() {
     destroyed: false,
     busy: false,
     deliveryHistory: null, deliveryLoading: false, deliveryRefreshPending: false, deliveryError: '', deliveryChannel: 'all',
+    deliveryUpdatedAt: 0, deliveryTimer: null,
     testingTg: false,
     testingWh: false,
     resultTg: null,
@@ -257,7 +258,12 @@ function notificationsPage() {
       { key: 'on_worker_recovered', label: 'VPN worker recovered', desc: 'The VPN worker responds again after an outage.' },
     ],
 
-    destroy() { this.destroyed = true; },
+    destroy() {
+      this.destroyed = true;
+      qeliStopPoll(this.deliveryTimer);
+      this.deliveryTimer = null;
+    },
+    hasUnsavedChanges() { return this.dirty || this.busy; },
     canEdit() { return this.loaded && !this.loading && !this.loadFailed && !this.destroyed; },
     languageChanged() {
       if (typeof qeliLang === 'function') this.language = qeliLang();
@@ -281,6 +287,10 @@ function notificationsPage() {
     deliveryDateTime(at) {
       return Number.isSafeInteger(at) && at > 0 && at <= 8640000000000 ? new Date(at * 1000).toISOString() : null;
     },
+    deliverySnapshotLabel() {
+      const label = this.deliveryError ? 'Last successful snapshot' : 'Last update';
+      return this.translate(label) + ': ' + this.deliveryTime(this.deliveryUpdatedAt);
+    },
     latestDelivery() {
       return this.deliveryTime(Math.max(0, ...this.channelHistories.map(({ history }) => history.last_success || 0)));
     },
@@ -303,6 +313,15 @@ function notificationsPage() {
     deliveryBadge(result) {
       return result === 'delivered' ? 'badge-on' : result === 'discarded' ? 'badge-off' : 'badge-red';
     },
+    startDeliveryHistory() {
+      if (this.destroyed || this.deliveryTimer) return;
+      this.deliveryTimer = qeliPoll(async () => {
+        await this.loadDeliveryHistory();
+        return !this.deliveryError;
+      }, qeliStatusRefreshMs());
+      return this.loadDeliveryHistory();
+    },
+    deliveryCadenceChanged(ms) { this.deliveryTimer?.setCadence(ms); },
     async loadDeliveryHistory(afterDelivery = false) {
       if (this.destroyed) return;
       if (this.deliveryLoading) {
@@ -318,6 +337,7 @@ function notificationsPage() {
             if (this.destroyed) return;
             if (!reply?.ok || !reply.supervisor) throw new Error(reply?.error || 'Delivery history unavailable');
             this.deliveryHistory = reply;
+            this.deliveryUpdatedAt = Math.floor(Date.now()/1000);
             this.deliveryError = '';
           } catch (error) {
             if (!this.destroyed) this.deliveryError = error.message;
@@ -421,7 +441,12 @@ function notificationsPage() {
       if (this.destroyed || this.loading || this.busy || this.testingTg || this.testingWh) return;
       this.loading = true;
       const draft = JSON.stringify(this.cfg);
+      const preserveDraft = this.loaded && this.dirty;
+      const prior = this.savedSettings;
       try {
+        if (preserveDraft && !await qeliConfirm('Reload',
+          'Reload current notification settings and keep your unsaved edits for review?')) return;
+        if (this.destroyed || JSON.stringify(this.cfg) !== draft) return;
         const d = await apiFetch('api/notify', { cache: 'no-store' });
         if (this.destroyed) return;
         if (!d || d.ok !== true) throw new Error(d?.error || 'Load failed');
@@ -439,10 +464,23 @@ function notificationsPage() {
           webhook_events: Object.assign({}, this.cfg.webhook_events, c.webhook_events || {}),
         });
         if (!this.loaded && !next.telegram_enabled && next.webhook_enabled) this.activeChannel = 'webhook';
-        this.cfg = next; // Keep a newer, unsaved write-only token across retry.
-        this.savedSettings = this.snapshot(next);
+        const saved = this.snapshot(next);
+        this.savedSettings = saved;
+        if (preserveDraft && prior) {
+          const local = this.snapshot(this.cfg);
+          for (const key of Object.keys(saved)) {
+            if (key.endsWith('_events')) {
+              for (const event of Object.keys(local[key])) {
+                if (local[key][event] !== prior[key]?.[event]) next[key][event] = local[key][event];
+              }
+            } else if (JSON.stringify(local[key]) !== JSON.stringify(prior[key])) {
+              next[key] = local[key];
+            }
+          }
+        }
+        this.cfg = next; // Keep the write-only token and reviewed edits across a retry.
         this.revision = d.revision;
-        this.saveError = '';
+        this.saveError = preserveDraft ? 'Settings reloaded. Review your retained edits before saving.' : '';
         this.tokenSet = c.telegram_token_set === true;
         this.tokenHint = c.telegram_token_hint || '';
         this.resultTg = null; this.resultWh = null;
@@ -482,7 +520,7 @@ function notificationsPage() {
           this.tokenHint = saved.telegram_token_hint || '';
           if (this.cfg.telegram_token === submittedToken) this.cfg.telegram_token = '';
         } else {
-          if (d?.kind === 'config_conflict') { this.loadFailed = true; this.loadError = d.error || 'Save failed'; }
+          if (d?.kind === 'config_conflict' || d?.confirmation_unknown) { this.loadFailed = true; this.loadError = d.error || 'Save failed'; }
           this.saveError = d?.error || 'Save failed';
           this.$dispatch('notify', { msg: this.saveError, type: 'error' });
         }
@@ -523,5 +561,5 @@ function notificationsPage() {
     },
   };
 }
-document.addEventListener('alpine:init', () => Alpine.data('notificationsPage', notificationsPage));
+document.addEventListener('alpine:init', () => Alpine.data('notificationsPage', () => qeliManagedPage('notifications', notificationsPage())));
 </script>

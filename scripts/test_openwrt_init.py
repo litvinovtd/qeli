@@ -117,6 +117,24 @@ class OpenWrtInitTests(unittest.TestCase):
         p = self.root / 'calls'
         return p.read_text().splitlines() if p.exists() else []
 
+    def test_udp_rejects_tcp_only_modes_before_publish(self):
+        for mode in ("plain", "reality-tls"):
+            with self.subTest(mode=mode):
+                self.assertNotEqual(self.run_shell("render_conf", proto="udp", mode=mode).returncode, 0)
+                self.assertEqual(self.config(), "previous-config\n")
+                self.assertEqual(self.calls(), [])
+
+    def test_cli_rejects_candidate_before_firewall_or_publish(self):
+        result = self.run_shell("""
+reject() { [ "$1" = --config ] && [ -f "$2" ] && [ "$3" = --print-gateway-owner ] &&
+    echo validated >> "$QELI_TEST_ROOT/calls"; return 1; }
+BIN=reject
+render_conf admit_client_config
+""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.config(), "previous-config\n")
+        self.assertEqual(self.calls(), ["validated"])
+
     def test_journal_root_resolves_only_firmware_var_without_chmod_or_mkdir(self):
         real = self.root / 'firmware-var'
         real.mkdir()

@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::net::TcpListener;
 
 fn pair() -> (Credentials, Credentials) {
-    let a = identity(&rcgen::KeyPair::generate().unwrap()).unwrap();
-    let b = identity(&rcgen::KeyPair::generate().unwrap()).unwrap();
+    let a = identity(&generate_identity_key().unwrap()).unwrap();
+    let b = identity(&generate_identity_key().unwrap()).unwrap();
     let first = Sha256::digest(a.cert[0].as_ref()).into();
     let second = Sha256::digest(b.cert[0].as_ref()).into();
     let id = rand::random();
@@ -26,6 +26,15 @@ fn pair() -> (Credentials, Credentials) {
             cipher: PeerCipher::Auto,
         },
     )
+}
+
+#[test]
+fn identity_key_keeps_the_wire_signature_scheme() {
+    let compatible = generate_identity_key().unwrap();
+    assert_eq!(compatible.algorithm(), &rcgen::PKCS_ECDSA_P256_SHA256);
+    assert!(identity(&compatible).is_ok());
+    let incompatible = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    assert!(identity(&incompatible).is_err());
 }
 
 async fn tcp_pair() -> (TcpStream, TcpStream) {

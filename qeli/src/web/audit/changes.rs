@@ -155,6 +155,7 @@ const PUBLIC_KEYS: &[&str] = &[
     "acl.previous_name",
     "allow_unpinned_tofu",
     "allowed_ips",
+    "access_schedule",
     "allowed_networks",
     "allowed_origins",
     "bandwidth.burst_mbps",

@@ -46,6 +46,7 @@ BUILD_INPUTS = (
     "scripts/build_native_libs_p4.py",
     "scripts/build_android_so_11.py",
     "scripts/native_lab.py",
+    "scripts/lab_common.py",
     "scripts/ssh_command.py",
     "scripts/native_repro.py",
     "scripts/macho_repro.py",
@@ -187,8 +188,9 @@ def rust_toolchain() -> str:
 
 def require_lab_password() -> str:
     password = os.environ.get("QELI_LAB_PASS", "")
-    if not password:
-        raise RuntimeError("QELI_LAB_PASS is required for a native lab build")
+    from lab_common import lab_ssh_key
+    if not password and not Path(lab_ssh_key()).is_file():
+        raise RuntimeError("QELI_LAB_SSH_KEY must identify the native build lab SSH key")
     return password
 
 

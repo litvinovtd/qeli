@@ -28,7 +28,7 @@ use journal::note_created;
 use journal::recorded_undo;
 #[cfg(all(target_os = "linux", feature = "client"))]
 pub(crate) use journal::recover_stale;
-#[cfg(test)]
+#[cfg(all(test, feature = "experimental-roaming"))]
 use journal::take_created;
 pub(crate) use journal::RouteOwner;
 #[cfg(feature = "experimental-roaming")]
@@ -290,12 +290,12 @@ fn prepare_candidate_path_routes_on(
             .ok_or_else(|| {
                 anyhow::anyhow!("candidate path has no source address for carrier {remote}")
             })?;
-        let path =
-            physical_path_for_interface(owner, remote, source, interface).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "candidate carrier {remote} has no route from {source} through {interface}"
-                )
-            })?;
+        let Some(path) = physical_path_for_interface(owner, remote, source, interface) else {
+            log::debug!(
+                "candidate carrier {remote} has no route from {source} through {interface}"
+            );
+            continue;
+        };
         routes.push(LinuxCandidateRoute {
             remote,
             source,
@@ -304,7 +304,7 @@ fn prepare_candidate_path_routes_on(
         });
     }
     if routes.is_empty() {
-        anyhow::bail!("candidate path has no compatible carrier route");
+        anyhow::bail!("candidate path has no compatible carrier route through {interface}");
     }
     Ok(LinuxPreparedPathRoutes {
         generation: candidate.update.generation,

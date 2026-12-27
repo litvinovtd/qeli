@@ -22,25 +22,48 @@ import kotlin.coroutines.resume
  * arbitrary default/physical network. No new handshake, credentials or server port. */
 internal object TunnelPing {
     private val random = SecureRandom()
-    suspend fun measure(cm: ConnectivityManager, localIp: String, gateway: String): Long = withContext(Dispatchers.IO) {
-        val local = numericAddress(localIp) ?: return@withContext -1L
-        val destination = numericAddress(gateway) ?: return@withContext -1L
-        if ((local is Inet6Address) != (destination is Inet6Address)) return@withContext -1L
-        val network = runCatching { PingPolicy.tunnelNetwork(cm.allNetworks.asIterable(),
-            { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true },
-            { cm.getLinkProperties(it)?.linkAddresses?.any { address -> address.address == local } == true },
-        ) }.getOrNull() ?: return@withContext -1L
-        suspendCancellableCoroutine { continuation ->
+    suspend fun measure(cm: ConnectivityManager, localIp: String, gateway: String): Long =
+        (probe(cm, localIp, gateway, timeoutMs = 3_000) as? TunnelEchoResult.Reply)?.elapsedMs ?: -1L
+
+    suspend fun probe(
+        cm: ConnectivityManager,
+        localIp: String,
+        gateway: String,
+        timeoutMs: Int,
+        expectedVpnHandle: Long? = null,
+    ): TunnelEchoResult = withContext(Dispatchers.IO) {
+        val local = numericAddress(localIp) ?: return@withContext TunnelEchoResult.Unavailable
+        val destination = numericAddress(gateway) ?: return@withContext TunnelEchoResult.Unavailable
+        if ((local is Inet6Address) != (destination is Inet6Address)) {
+            return@withContext TunnelEchoResult.Unavailable
+        }
+        val network = runCatching {
+            PingPolicy.tunnelNetwork(
+                networks = cm.allNetworks.asIterable(),
+                isVpn = { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true },
+                hasOwnAddress = {
+                    cm.getLinkProperties(it)?.linkAddresses?.any { address -> address.address == local } == true
+                },
+                matchesPublishedNetwork = { expectedVpnHandle == null || it.networkHandle == expectedVpnHandle },
+            )
+        }.getOrNull() ?: return@withContext TunnelEchoResult.Unavailable
+        suspendCancellableCoroutine<TunnelEchoResult> { continuation ->
+            val ipv6 = destination is Inet6Address
+            val request = IcmpEcho.request(ipv6, random.nextInt(65536),
+                ByteArray(IcmpEcho.NONCE_SIZE).also(random::nextBytes))
             val socket = runCatching { EchoSocket(network, local, destination) }.getOrNull()
             if (socket == null) {
-                if (continuation.isActive) continuation.resume(-1L)
+                if (continuation.isActive) continuation.resume(TunnelEchoResult.Unavailable)
                 return@suspendCancellableCoroutine
             }
             continuation.invokeOnCancellation { socket.close() }
-            val result = runCatching {
-                val request = IcmpEcho.request(destination is Inet6Address, random.nextInt(65536), ByteArray(IcmpEcho.NONCE_SIZE).also(random::nextBytes))
-                IcmpExchange.run(socket, request, destination is Inet6Address, SystemClock::elapsedRealtimeNanos, { !continuation.isActive })
-            }.getOrDefault(-1L)
+            val result: TunnelEchoResult = runCatching {
+                val elapsed = IcmpExchange.run(
+                    socket, request, ipv6, SystemClock::elapsedRealtimeNanos,
+                    { !continuation.isActive }, timeoutMs,
+                )
+                if (elapsed < 0) TunnelEchoResult.TimedOut else TunnelEchoResult.Reply(elapsed)
+            }.getOrDefault(TunnelEchoResult.Unavailable)
             if (continuation.isActive) continuation.resume(result)
         }
     }

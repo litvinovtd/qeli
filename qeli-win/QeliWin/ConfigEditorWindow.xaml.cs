@@ -15,10 +15,8 @@ namespace QeliWin;
 public partial class ConfigEditorWindow : Window
 {
     private VpnConfig? _result;
-    // The profile being edited (or the last manually-parsed config). Fields with no form
-    // control — OpenVPN local/lport/dev_node/metric/route_file/persist_tun, kill-switch,
-    // AWG, reconnect, shaping, Id — are carried over from here on Save so the form rebuild
-    // doesn't drop them (issue #69). Null for a brand-new profile.
+    // A form save overlays the latest parsed profile, preserving its identity
+    // and settings without a dedicated control. Null for a new profile.
     private VpnConfig? _base;
     private List<string> _apps = new();
 
@@ -67,7 +65,7 @@ public partial class ConfigEditorWindow : Window
             NameBox.Text = existing.Name ?? "";
             AddrBox.Text = existing.ServerAddress;
             PortBox.Text = existing.Port.ToString();
-            SelectByTag(ModeBox, PresetIdOf(existing));
+            SelectByTag(ModeBox, DesktopProfileEditor.PresetIdOf(existing));
             SelectByTag(Ipv6PolicyBox, existing.Ipv6Policy);
             SelectByTag(RoamingPolicyBox, existing.RoamingPolicy);
             SelectByTag(RoutingBox, existing.IsFullTunnel ? "full-tunnel" : "split-tunnel");
@@ -181,9 +179,9 @@ public partial class ConfigEditorWindow : Window
     private void UpdateConditionalFields()
     {
         if (ObfsKeyPanel == null) return; // during InitializeComponent
-        var (proto, mode, front, _) = PresetParams(TagOf(ModeBox));
+        var (proto, mode, front, _) = DesktopProfileEditor.PresetParams(TagOf(ModeBox));
         SetPanel(ObfsKeyPanel, mode == "obfs");
-        SetPanel(RealityIdPanel, mode == "reality-tls");
+        SetPanel(RealityIdPanel, mode is "fake-tls" or "reality-tls");
         bool webSocketHost = proto == "tcp" && mode == "obfs" && front == "websocket";
         SetPanel(SniPanel, mode is "fake-tls" or "reality-tls" || webSocketHost);
         SniLabel.Text = Loc.T(webSocketHost ? "FieldHttpHost" : "FieldSni");
@@ -194,36 +192,6 @@ public partial class ConfigEditorWindow : Window
         panel.IsEnabled = on;
         panel.Opacity = on ? 1.0 : 0.45;
         panel.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    /// <summary>Map a preset id (the ModeBox tag) to (protocol, wire mode, obfs fronting, QUIC).</summary>
-    private static (string proto, string mode, string front, bool quic) PresetParams(string? id) => id switch
-    {
-        "obfs-ws" => ("tcp", "obfs", "websocket", false),
-        "obfs-none" => ("tcp", "obfs", "none", false),
-        "udp" => ("udp", "fake-tls", "websocket", false),
-        "udp-quic" => ("udp", "fake-tls", "websocket", true),
-        "udp-obfs" => ("udp", "obfs", "websocket", false),
-        "reality-tls" => ("tcp", "reality-tls", "websocket", false),
-        "plain" => ("tcp", "plain", "websocket", false),   // no obfuscation, TCP only
-        _ => ("tcp", "fake-tls", "websocket", false), // "faketls"
-    };
-
-    /// <summary>Pick the preset id that best represents an existing config (inverse of PresetParams).</summary>
-    private static string PresetIdOf(VpnConfig c)
-    {
-        string mode = c.WireMode.ToLowerInvariant();
-        bool udp = c.Protocol.Equals("udp", StringComparison.OrdinalIgnoreCase);
-        if (mode == "reality-tls") return "reality-tls";
-        if (mode == "plain") return "plain";
-        if (udp)
-        {
-            if (mode == "obfs") return "udp-obfs";
-            return c.QuicEnabled ? "udp-quic" : "udp";
-        }
-        if (mode == "obfs")
-            return c.ObfsFronting.Equals("none", StringComparison.OrdinalIgnoreCase) ? "obfs-none" : "obfs-ws";
-        return "faketls";
     }
 
     private void OnCancel(object sender, RoutedEventArgs e) => DialogResult = false;
@@ -250,11 +218,20 @@ public partial class ConfigEditorWindow : Window
             Warn(Loc.T("RoamingRequiredPinned")); return;
         }
 
-        _result = BuildFromForm();
+        try
+        {
+            var candidate = BuildFromForm();
+            candidate.Validate();
+            _result = candidate;
+        }
+        catch (Exception error)
+        {
+            Warn(error.Message);
+            return;
+        }
         DialogResult = true;
     }
 
-    /// <summary>Build a VpnConfig from the current form fields (no validation).</summary>
     private void ReadPeerSettings(VpnConfig? config)
     {
         PeerDirectBox.IsChecked = config?.PeerDirectEnabled ?? false;
@@ -301,10 +278,10 @@ public partial class ConfigEditorWindow : Window
         if (!int.TryParse(PortBox.Text.Trim(), out int port) || port is < 1 or > 65535) port = 443;
         // 0/"auto"/blank/unparseable => 0 (auto: probe/adopt server-pushed MTU).
         int mtu = TryParseMtu(MtuBox.Text, out int parsedMtu) ? parsedMtu : 0;
-        var (proto, mode, front, quic) = PresetParams(TagOf(ModeBox));
+        var (proto, mode, front, quic) = DesktopProfileEditor.Transport(_base, TagOf(ModeBox));
         string routing = TagOf(RoutingBox) ?? "full-tunnel";
         string sni = SniBox.Text.Trim();
-        string key = new string(KeyBox.Text.Trim().Where(Uri.IsHexDigit).ToArray());
+        string? key = DesktopProfileEditor.ReadPublicKey(KeyBox.Text);
         var dns = DnsBox.Text
             .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
@@ -327,12 +304,12 @@ public partial class ConfigEditorWindow : Window
             wireMode: mode,
             obfsKey: mode == "obfs" ? ObfsKeyBox.Text.Trim() : "",
             obfsFronting: front,
-            realityShortId: mode == "reality-tls" ? NormalizeHex(RealityIdBox.Text) : null,
+            realityShortId: mode is "fake-tls" or "reality-tls" ? RealityIdBox.Text?.Trim() : null,
             sni: sni.Length > 0 ? sni : null,
             quicEnabled: quic,
             username: UserBox.Text.Trim(),
             password: PassBox.Password,
-            serverPublicKeyHex: key.Length == 64 ? key.ToLowerInvariant() : null,
+            serverPublicKeyHex: key,
             routingMode: routing,
             addDefaultGateway: routing == "full-tunnel",
             routeLocalNetworks: LocalBox.IsChecked == true,
@@ -370,14 +347,16 @@ public partial class ConfigEditorWindow : Window
     // ── manual text editing of the config (INI / qeli://) ─────────────────────────
     private void OnManualEdit(object sender, RoutedEventArgs e)
     {
-        var text = BuildFromForm().ToIni();
+        string text;
+        try { text = BuildFromForm().ToIni(); }
+        catch (Exception error) { Warn(error.Message); return; }
         var edited = InputDialog.Show(this, Loc.T("ManualEdit"), Loc.T("ManualEditPrompt"), text, multiline: true, geometryKey: "ini");
         if (string.IsNullOrWhiteSpace(edited)) return;
 
         VpnConfig parsed;
         try
         {
-            parsed = VpnConfig.Parse(edited);
+            parsed = DesktopProfileEditor.ParseEdit(_base, edited);
         }
         catch (Exception ex)
         {
@@ -386,8 +365,7 @@ public partial class ConfigEditorWindow : Window
             return;
         }
 
-        // Carry the parsed config as the new base so its non-form fields (OpenVPN options,
-        // AWG, reconnect, shaping, Id) survive the next Save (issue #69).
+        // Keep the original Id and any non-form fields from the edited INI.
         _base = parsed;
         ReadPeerSettings(parsed);
 
@@ -397,7 +375,7 @@ public partial class ConfigEditorWindow : Window
         NameBox.Text = parsed.Name ?? "";
         AddrBox.Text = parsed.ServerAddress;
         PortBox.Text = parsed.Port.ToString();
-        SelectByTag(ModeBox, PresetIdOf(parsed));
+        SelectByTag(ModeBox, DesktopProfileEditor.PresetIdOf(parsed));
         SelectByTag(RoutingBox, parsed.IsFullTunnel ? "full-tunnel" : "split-tunnel");
         SelectByTag(AppsModeBox, NormalizeAppsMode(parsed.AppsMode));
         SelectByTag(Ipv6PolicyBox, parsed.Ipv6Policy);
@@ -464,13 +442,6 @@ public partial class ConfigEditorWindow : Window
                 Tag = tag,
             });
         SelectByTag(ReconnectRetriesBox, tag);
-    }
-
-    /// <summary>Keep only hex digits, lower-cased; null when empty (REALITY short_id).</summary>
-    private static string? NormalizeHex(string s)
-    {
-        var hex = new string(s.Trim().Where(Uri.IsHexDigit).ToArray()).ToLowerInvariant();
-        return hex.Length > 0 ? hex : null;
     }
 
     private static bool TryParseMtu(string text, out int mtu)

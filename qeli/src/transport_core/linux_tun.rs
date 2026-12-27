@@ -301,7 +301,7 @@ impl LinuxTunPump {
             .downlink_record_bytes
             .clamp(MIN_DOWNLINK_SLOT_BYTES, DOWNLINK_BUFFER_CAPACITY);
         let downlink_pool =
-            BufferPool::new(reusable_downlink_buffer_count(downlink_slot), downlink_slot)?;
+            BufferPool::new_downlink(reusable_downlink_buffer_count(downlink_slot), downlink_slot)?;
         let (recycle_tx, recycle_rx) = std_mpsc::sync_channel(pool_capacity);
         for _ in 0..pool_capacity {
             let mut buffer = Vec::new();
@@ -422,11 +422,14 @@ impl LinuxTunPump {
 
     pub(crate) fn try_recv_from_tun(
         &mut self,
+        #[cfg(target_os = "linux")] reuse: Option<TunPacket>,
     ) -> Result<TunPacket, tokio::sync::mpsc::error::TryRecvError> {
         #[cfg(target_os = "linux")]
         if let Some(reader) = self.pollable_from_tun.as_mut() {
-            return reader.try_recv();
+            return reader.try_recv(reuse);
         }
+        #[cfg(target_os = "linux")]
+        drop(reuse);
         self.from_tun.try_recv()
     }
 

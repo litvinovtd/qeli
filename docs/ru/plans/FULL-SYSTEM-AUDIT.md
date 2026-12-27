@@ -2212,7 +2212,7 @@ FAIL и ошибка TCP-only наблюдателя сохранены. Общ�
 
 Keys/defaults/errors против runtime, полные examples через check-config, RU/EN, stable/dev, ABI/benchmark dates. Legacy JSON config, unused dependencies/helpers/routes/flags и неподключённые тесты. Dead code подтвердить по всем OS/features/FFI/reflection/generators; регрессия должна падать на старом дефекте.
 
-**Имеющаяся обвязка/fixtures:** `scripts/check_docs.py`, `scripts/check_panel.py`, `scripts/test_site_docs.js`, `scripts/sync_version.py`.
+**Имеющаяся обвязка/fixtures:** `scripts/check_docs.py`, `scripts/check_panel.py`, `scripts/sync_version.py`. Использованный при исходном аудите site harness удалён по решению сопровождающего в 0.8.8; исторические результаты ниже сохранены.
 
 - [x] Review и мёртвый код.
 - [x] Штатные, граничные и негативные сценарии.
@@ -2251,7 +2251,7 @@ python native-libs/provenance.py --check
 python scripts/release_certification.py --quiet
 ```
 
-`site/` намеренно не входит в Git. При доступном private-каталоге отдельно выполнить `node scripts/test_site_docs.js --site-root PATH`, сохранить SHA пяти проверяемых входов и лог. Если входов нет, site-проверка остаётся OPEN; остальные baseline checks выполняются независимо.
+`site/` намеренно не входит в Git. Проверки приватного сайта выполняются отдельно в его контуре сопровождения; сохранить SHA проверенных входов и лог. Удалённый site harness из исходного аудита больше не является командой текущего checkout. Если сайт недоступен или проверка не выполнена, site-проверка остаётся OPEN, не PASS; остальные baseline checks выполняются независимо.
 
 Полный серверный набор — **на Linux**; запуск той же команды на Windows имеет другое
 cfg-покрытие. Зафиксировать точный target и features:

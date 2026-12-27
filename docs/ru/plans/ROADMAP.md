@@ -2,8 +2,8 @@
 
 [English](../../eng/plans/ROADMAP.md)
 
-[0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6) опубликована 11 декабря 2026 года.
-[0.8.7](../../../release/RELEASE_NOTES_0.8.7.md) в разработке.
+[0.8.7 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.7) опубликована 18 декабря 2026 года.
+[0.8.8](../../../release/RELEASE_NOTES_0.8.8.md) в разработке.
 
 ## Ближайшие проверки
 

@@ -23,6 +23,12 @@ const CONFIRMATION_VERSION: u8 = 4;
 const CONFIRMATION_LEN: usize = 3 + std::mem::size_of::<ExchangeId>();
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(5);
 
+pub(super) fn generate_identity_key() -> Result<rcgen::KeyPair, rcgen::Error> {
+    // The deployed peer wire version verifies this exact signature scheme.
+    // Do not inherit the dependency's default for unrelated certificates.
+    rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+}
+
 pub(super) fn identity(key: &rcgen::KeyPair) -> Result<Identity> {
     tls::identity(key)
 }

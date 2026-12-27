@@ -7,7 +7,10 @@
 # rollback blackholes B; supersede replaces that in-flight candidate with reachable path C;
 # commit-race changes to C while the platform is still committing B; loss-replay drops the first
 # PATH_CHALLENGE and PATH_COMMIT and requires fresh encrypted retries to finish the handover;
-# pmtu moves to a narrower B and returns to A; pmtu-asym narrows only server-to-client.
+# pmtu moves to a narrower B and returns to A. pmtu-asym and pmtu-asym-uplink narrow one direction.
+# pmtu-recovery verifies an EMSGSIZE ceiling on path A and reprobes after switching to B.
+# pmtu-server-recovery verifies the same sticky policy on the reverse path and a new WAN.
+# pmtu-probe-loss and pmtu-probe-loss-uplink simulate a size-selective black hole during live confirmation.
 # Both verify independent PMTU and DATA_FRAG without replacing the session.
 # drain-reorder keeps authenticated fragments queued on old path A across commit, then verifies
 # deterministic reordering, bounded bidirectional receive drain, and duplicate DATA_FRAG on B.
@@ -59,9 +62,9 @@ DRAIN_DOWN_PID=
 NETNS_ETC=
 
 case "$CASE" in
-  success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|drain-reorder|family-switch|frag-loss|nat-rebind|soak) ;;
+  success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|pmtu-asym-uplink|pmtu-recovery|pmtu-server-recovery|pmtu-probe-loss|pmtu-probe-loss-uplink|drain-reorder|family-switch|frag-loss|nat-rebind|soak) ;;
   *)
-    echo "usage: $0 [qeli-binary] [success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|drain-reorder|family-switch|frag-loss|nat-rebind|soak]" >&2
+    echo "usage: $0 [qeli-binary] [success|rollback|supersede|commit-race|loss-replay|pmtu|pmtu-asym|pmtu-asym-uplink|pmtu-recovery|pmtu-server-recovery|pmtu-probe-loss|pmtu-probe-loss-uplink|drain-reorder|family-switch|frag-loss|nat-rebind|soak]" >&2
     exit 2
     ;;
 esac
@@ -288,6 +291,18 @@ fi
 
 HEARTBEAT_ENABLED=true
 if [ "$CASE" = drain-reorder ] || [ "$CASE" = frag-loss ]; then HEARTBEAT_ENABLED=false; fi
+RECORDIZER_OVERRIDE=
+CLIENT_MTU_OVERRIDE=
+if [ "$CASE" = drain-reorder ]; then
+  # This case needs a deliberately oversized inner packet on the narrow startup
+  # path to exercise reassembly and draining across handover.
+  CLIENT_MTU_OVERRIDE='mtu = 1400'
+fi
+if [ "$CASE" = frag-loss ]; then
+  # Put fragmentation at the DATA_FRAG layer so the deterministic length rule
+  # targets a full-size fragment of one encrypted record.
+  RECORDIZER_OVERRIDE='obf.recordizer.policy = off'
+fi
 
 SERVER_HOST=10.41.3.2
 EXTRA_LISTENER=
@@ -331,6 +346,7 @@ obf.quic.enabled = $QUIC_ENABLED
 obf.quic.cid_length = 4
 obf.quic.version = 1
 $SERVER_OBF_EXTRA
+$RECORDIZER_OVERRIDE
 obf.heartbeat.enabled = $HEARTBEAT_ENABLED
 obf.heartbeat.interval_ms = 1000
 obf.heartbeat.jitter_ms = 100
@@ -364,6 +380,7 @@ mode = $CLIENT_OBF_MODE
 quic = $QUIC_ENABLED
 $CLIENT_OBF_EXTRA
 dev = qru0
+$CLIENT_MTU_OVERRIDE
 device_type = $DEVICE_TYPE
 bind_static = false
 gateway = true
@@ -373,7 +390,8 @@ timeout = 5
 [logging]
 level = info
 EOF
-CLIENT_ENV=()
+# Each namespace creates a fresh server identity at the same endpoint.
+CLIENT_ENV=("QELI_KNOWN_HOSTS=$WORK/client-known-hosts" "QELI_DEVICE_ID_FILE=$WORK/client-device-id")
 if [ "$CASE" = commit-race ]; then
   REAL_IP=$(command -v ip)
   mkdir -p "$WORK/bin"
@@ -401,13 +419,13 @@ fi
 exec "$REAL_IP" "$@"
 EOF
   chmod 755 "$WORK/bin/ip"
-  CLIENT_ENV=(env "PATH=$WORK/bin:$PATH" "QELI_TEST_REAL_IP=$REAL_IP" \
+  CLIENT_ENV+=("PATH=$WORK/bin:$PATH" "QELI_TEST_REAL_IP=$REAL_IP" \
     "QELI_TEST_COMMIT_DELAY_INTERFACE=qru-b" "QELI_TEST_COMMIT_DELAY_REMOTE=10.41.3.2" \
     "QELI_TEST_COMMIT_DELAY_WAITING=$WORK/commit-race-waiting" \
     "QELI_TEST_COMMIT_DELAY_RELEASE=$WORK/commit-race-release" \
     "QELI_TEST_COMMIT_DELAY_DONE=$WORK/commit-race-done")
 fi
-ip netns exec "$CLI_NS" "${CLIENT_ENV[@]}" "$BIN" client -c "$WORK/client.conf" >"$WORK/client.log" 2>&1 &
+ip netns exec "$CLI_NS" env "${CLIENT_ENV[@]}" "$BIN" client -c "$WORK/client.conf" >"$WORK/client.log" 2>&1 &
 CLIENT_JOB_PID=$!
 wait_for 100 "ip netns exec $CLI_NS ip link show qru0" || bad "client tunnel device did not come up"
 check "client $DEVICE_TYPE device has the requested kernel kind" \
@@ -416,10 +434,15 @@ check "client $DEVICE_TYPE device has the requested kernel kind" \
 
 CLIENT_PID=$(ip netns pids "$CLI_NS" 2>/dev/null | head -n1)
 TUN_IFINDEX=$(ip netns exec "$CLI_NS" cat /sys/class/net/qru0/ifindex 2>/dev/null || true)
+INITIAL_TUN_MTU=$(ip netns exec "$CLI_NS" cat /sys/class/net/qru0/mtu 2>/dev/null || true)
 check "UDP roaming capability was negotiated" \
   "grep -q 'UDP make-before-break negotiated' $WORK/client.log"
-check "initial carrier bypass uses path A" \
-  "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.1.1 dev qru-a'"
+# The TUN exists before the client finishes installing its carrier bypass.
+if wait_for 25 "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.1.1 dev qru-a'"; then
+  ok "initial carrier bypass uses path A"
+else
+  bad "initial carrier bypass uses path A"
+fi
 check "tunnel works before route change" \
   "ip netns exec $CLI_NS ping -c3 -W1 10.89.0.1"
 
@@ -438,7 +461,102 @@ elif [ "$CASE" = nat-rebind ]; then
 elif [ "$CASE" = soak ]; then
   # shellcheck source=roaming_udp_netns_soak_case.sh
   run_case_helper "$SCRIPT_DIR/roaming_udp_netns_soak_case.sh" run_udp_soak_case || exit $?
-elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
+elif [[ "$CASE" == pmtu-probe-loss* ]]; then
+  if [ "$CASE" = pmtu-probe-loss-uplink ]; then
+    pmtu_log="$WORK/client.log"
+    startup_pattern='UDP path probe:.*uplink UDP payload budget 1472 '
+    lower_pattern='UDP live PMTU changed uplink payload budget to 1252 bytes'
+    restore_pattern='UDP live PMTU changed uplink payload budget to 1472 bytes'
+    port_match=--dport
+    source_link=qru-ar
+    destination_link=qru-sr
+  else
+    pmtu_log="$WORK/server.log"
+    startup_pattern='reverse-probe certified UDP downlink budget 1472 bytes'
+    lower_pattern='downlink budget 1252 bytes (was 1472)'
+    restore_pattern='downlink budget 1472 bytes (was 1252)'
+    port_match=--sport
+    source_link=qru-sr
+    destination_link=qru-ar
+  fi
+  check "startup certified 1472 bytes before confirmation loss" \
+    "wait_for 100 \"grep -q '$startup_pattern' $pmtu_log\""
+  filter=(-i "$source_link" -o "$destination_link" -p udp "$port_match" 4444 -m length --length 1281:65535 -j DROP)
+  ip netns exec "$RTR_NS" iptables -I FORWARD 1 "${filter[@]}"
+  ip netns exec "$CLI_NS" ping -n -i 0.2 -w 65 10.89.0.1 >"$WORK/pmtu-probe-loss-ping.log" 2>&1 &
+  PING_PID=$!
+  check "intermediate probes certified 1252 after losing the 1472-byte probes" \
+    "wait_for 500 \"grep -q '$lower_pattern' $pmtu_log\""
+  check "the router dropped large UDP datagrams during confirmation" \
+    "test \"\$(rule_packets $RTR_NS '$port_match 4444' '1281:65535')\" -gt 0"
+  resume_line=$(( $(wc -l <"$pmtu_log") + 1 ))
+  ip netns exec "$RTR_NS" iptables -D FORWARD "${filter[@]}"
+  check "exact probes restored 1472 after removing the temporary loss" \
+    "wait_for 140 \"tail -n +$resume_line $pmtu_log | grep -q '$restore_pattern'\""
+  check "same route and authenticated tunnel survived the downgrade" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'committed candidate|Connection error|Reconnecting in' $WORK/client.log"
+  kill "$PING_PID" 2>/dev/null || true
+  wait "$PING_PID" 2>/dev/null || true
+  PING_PID=
+elif [ "$CASE" = pmtu-server-recovery ]; then
+  check "server certified 1472 before the directional MTU reduction" \
+    "wait_for 100 \"grep -q 'reverse-probe certified UDP downlink budget 1472 bytes' $WORK/server.log\""
+  reverse_route=(10.41.1.2/32 via 10.41.3.1 dev qru-s)
+  ip netns exec "$SRV_NS" ip route replace "${reverse_route[@]}" mtu 1280 || exit 2
+  ip netns exec "$SRV_NS" ping -n -i 0.2 -c 700 -W1 -M do -s 1372 10.89.0.2 \
+    >"$WORK/server-recovery-ping.log" 2>&1 &
+  PING_PID=$!
+  check "server certified 1252 after the directional MTU reduction" \
+    "wait_for 250 \"grep -q 'reverse-probe certified UDP downlink budget 1252 bytes' $WORK/server.log\""
+  check "reverse-probe kernel evidence retained the 1280-byte ceiling" \
+    "grep -q 'direction=downlink event=probe_size_error .*kernel_mtu_ceiling=Some(1280)' $WORK/server.log"
+  RESTORE_START=$(( $(wc -l <"$WORK/server.log") + 1 ))
+  ip netns exec "$SRV_NS" ip route replace "${reverse_route[@]}" mtu 1500 || exit 2
+  ip netns exec "$SRV_NS" ip route flush cache || exit 2
+  check "kernel route exposes 1500 while the authenticated path keeps its ceiling" \
+    "ip netns exec $SRV_NS ip route get 10.41.1.2 | grep -q 'mtu 1500'"
+  # One full confirmation interval must not lift a ceiling proved by EMSGSIZE.
+  sleep 35
+  check "same path retains the smaller downlink budget and carries large packets" \
+    "ip netns exec $SRV_NS ping -M do -s 1372 -c5 -W2 10.89.0.2 && ! tail -n +$RESTORE_START $WORK/server.log | grep -q 'reverse-probe certified UDP downlink budget 1472 bytes'"
+  check "same path preserved the process and tunnel before roaming" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'Connection error|Reconnecting in|committed candidate' $WORK/client.log"
+  SWITCH_START=$(( $(wc -l <"$WORK/server.log") + 1 ))
+  ip netns exec "$CLI_NS" ip route replace default via 10.41.2.1 dev qru-b metric 50
+  check "different WAN path independently certifies the 1472-byte downlink budget" \
+    "wait_for 250 \"tail -n +$SWITCH_START $WORK/server.log | grep -q 'client at 10.41.2.2:.*reverse-probe certified UDP downlink budget 1472 bytes'\" && grep -q 'UDP make-before-break committed candidate' $WORK/client.log"
+  check "roaming preserved the process, TUN and authenticated session" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && test \"\$(grep -c 'UDP client .* authenticated on profile' $WORK/server.log)\" -eq 1 && ! grep -Eq 'Connection error|Reconnecting in' $WORK/client.log"
+  kill -INT "$PING_PID" 2>/dev/null || true
+  wait "$PING_PID" 2>/dev/null || true
+elif [ "$CASE" = pmtu-recovery ]; then
+  check "startup certified a 1472-byte uplink before the route MTU changed" \
+    "grep -q 'UDP path probe:.*uplink UDP payload budget 1472 ' $WORK/client.log"
+  carrier_route=(10.41.3.2/32 via 10.41.1.1 dev qru-a)
+  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" mtu 1480
+  ip netns exec "$CLI_NS" ping -n -i 0.2 -c 175 -W1 -M do -s 1372 10.89.0.1 \
+    >"$WORK/pmtu-recovery-ping.log" 2>&1 &
+  PING_PID=$!
+  check "real EMSGSIZE lowered uplink budget on the existing socket" \
+    "wait_for 60 \"grep -q 'send budget synchronized 1472 -> 1452 bytes after EMSGSIZE' $WORK/client.log\""
+  RESTORE_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
+  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" mtu 1500 || exit 2
+  ip netns exec "$CLI_NS" ip route flush cache || exit 2
+  check "the restored route exposes MTU 1500 before the sticky-ceiling check" \
+    "ip netns exec $CLI_NS ip route get 10.41.3.2 | grep -q 'mtu 1500'"
+  check "the active path retains 1452 despite the higher socket MTU" \
+    "wait_for 160 \"tail -n +$RESTORE_START $WORK/client.log | grep -q 'keeping 1452-byte payload (socket MTU Some(1500), path MTU ceiling Some(1480))'\""
+  check "the socket kept its ceiling and carried an MTU-sized inner packet" \
+    "ip netns exec $CLI_NS ping -M do -s 1372 -c 3 -W 2 10.89.0.1 && ! tail -n +$RESTORE_START $WORK/client.log | grep -Eq 'budget to 1472 bytes|committed candidate|Reconnecting in'"
+  ip netns exec "$CLI_NS" ip route replace "${carrier_route[@]}" || exit 2
+  SWITCH_START=$(( $(wc -l <"$WORK/client.log") + 1 ))
+  ip netns exec "$CLI_NS" ip route replace default via 10.41.2.1 dev qru-b metric 50
+  check "a different WAN committed and re-probed its own larger budget" \
+    "wait_for 250 \"tail -n +$SWITCH_START $WORK/client.log | grep -q 'UDP make-before-break committed candidate' && tail -n +$SWITCH_START $WORK/client.log | grep -q 'UDP live PMTU changed uplink payload budget to 1472 bytes'\""
+  check "WAN change preserved the tunnel and authenticated session" \
+    "ip netns pids $CLI_NS | grep -qx '$CLIENT_PID' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/ifindex)\" = '$TUN_IFINDEX' && ! grep -Eq 'Connection error|Reconnecting in' $WORK/client.log"
+  wait "$PING_PID" 2>/dev/null || true
+elif [[ "$CASE" == pmtu || "$CASE" == pmtu-asym* ]]; then
   if wait_for 100 "grep -q 'UDP path probe: inner MTU .* uplink UDP payload budget' $WORK/client.log"; then
     ok "epoch-zero roaming framing carried the startup uplink PMTU probe"
   else
@@ -462,6 +580,14 @@ elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
       -p udp --sport 4444 -m length --length 1281:65535 -j DROP
     check "candidate path B has C2S 1500 and a directional S2C 1280 blackhole" \
       "test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru-b/mtu)\" = 1500 && test \"\$(ip netns exec $RTR_NS cat /sys/class/net/qru-br/mtu)\" = 1500 && ip netns exec $RTR_NS iptables -C FORWARD -i qru-sr -o qru-br -p udp --sport 4444 -m length --length 1281:65535 -j DROP"
+  elif [ "$CASE" = pmtu-asym-uplink ]; then
+    ip netns exec "$CLI_NS" ip link set qru-b mtu 1500
+    ip netns exec "$RTR_NS" ip link set qru-br mtu 1500
+    # Apply the MTU to individual wire packets. A length filter can drop an
+    # entire GSO aggregate even when each constituent datagram fits.
+    ip netns exec "$RTR_NS" ip route replace 10.41.3.2/32 dev qru-sr mtu 1280 || exit 2
+    check "candidate path B has a directional C2S MTU 1280 and S2C 1500" \
+      "ip netns exec $RTR_NS ip route show 10.41.3.2 | grep -q 'mtu 1280'"
   else
     ip netns exec "$CLI_NS" ip link set qru-b mtu 1280
     ip netns exec "$RTR_NS" ip link set qru-br mtu 1280
@@ -502,6 +628,11 @@ elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
       "test -n '$ROAMED_DOWNLINK' && test '$ROAMED_DOWNLINK' -lt '$ROAMED_UPLINK' && test '$ROAMED_DOWNLINK' -gt 548"
     check "large S2C inner packet survives through DATA_FRAG on the narrow direction" \
       "ip netns exec $SRV_NS ping -M do -s 1350 -c5 -W2 10.89.0.2"
+  elif [ "$CASE" = pmtu-asym-uplink ]; then
+    check "narrow C2S certified below the independent wide S2C budget" \
+      "test -n '$ROAMED_UPLINK' && test '$ROAMED_UPLINK' -eq 1252 && test '$ROAMED_DOWNLINK' = '$INITIAL_UPLINK'"
+    check "large C2S inner packet survives through DATA_FRAG on the narrow direction" \
+      "ip netns exec $CLI_NS ping -M do -s 1350 -c5 -W2 10.89.0.1"
   else
     check "narrow path reduced the certified uplink budget" \
       "test -n '$INITIAL_UPLINK' && test -n '$ROAMED_UPLINK' && test '$ROAMED_UPLINK' -lt '$INITIAL_UPLINK' && test '$ROAMED_UPLINK' -gt 548"
@@ -510,8 +641,8 @@ elif [ "$CASE" = pmtu ] || [ "$CASE" = pmtu-asym ]; then
     check "large inner packet survives through DATA_FRAG on narrow path" \
       "ip netns exec $CLI_NS ping -M do -s 1350 -c5 -W2 10.89.0.1"
   fi
-  check "inner TUN MTU remains 1400 after outer PMTU reset" \
-    "test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/mtu)\" = 1400"
+  check "selected inner TUN MTU remains stable after outer PMTU reset" \
+    "test -n '$INITIAL_TUN_MTU' && test \"\$(ip netns exec $CLI_NS cat /sys/class/net/qru0/mtu)\" = '$INITIAL_TUN_MTU'"
   check "carrier bypass ends on narrow path B" \
     "ip netns exec $CLI_NS ip route show 10.41.3.2 | grep -q '^10.41.3.2 via 10.41.2.1 dev qru-b'"
   check "PMTU handover preserves process and TUN" \

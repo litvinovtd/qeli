@@ -1,6 +1,6 @@
 # Документация qeli — карта
 
-[0.8.7 — в разработке](../../release/RELEASE_NOTES_0.8.7.md) · [Опубликованный релиз 0.8.6 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.6).
+[0.8.8 — в разработке](../../release/RELEASE_NOTES_0.8.8.md) · [Опубликованный релиз 0.8.7 Beta](https://github.com/litvinovtd/qeli/releases/tag/v0.8.7).
 
 > Предварительные лабораторные замеры производительности 0.8.2 сняты с публикации. Полные исходные данные и прежние отчёты сохранены локально для внутреннего аудита. Они не являются публичным бенчмарком релиза или основанием для сравнения скорости версий.
 
@@ -88,6 +88,7 @@
 | [ROAMING.md](plans/ROAMING.md) | Нормативный план реализации клиентского роуминга |
 | [IPV6-IMPLEMENTATION-PLAN.md](plans/IPV6-IMPLEMENTATION-PLAN.md) | Архитектура IPv6, этапы и release gates |
 | [CLIENT-CONFIG-CORE.md](plans/CLIENT-CONFIG-CORE.md) | Единый INI/URI API в Rust-ядре, удаление клиентских дублей и оставшиеся проверки |
+| [MESH-ROUTING-IMPLEMENTATION-PLAN.md](plans/MESH-ROUTING-IMPLEMENTATION-PLAN.md) | Модульная маршрутизация трёх серверов, вендоронезависимый BGP/FRR, резервирование и межсерверный Direct Peer |
 
 ## Аудиты
 
@@ -126,6 +127,9 @@
 | [Qeli 0.8.0: 34 VPN-режима](reports/benchmarks/vpn_protocol_benchmark_repeat_2026-09-01.md) | Полный датированный сравнительный прогон, CPU/RSS и ограничения интерпретации |
 | [Qeli 0.8.6 и FPTN 0.4.6](reports/benchmarks/qeli_086_vs_fptn_046_2026-12-13.md) | TCP P1/P4, UDP-потолки и CPU на одном стенде |
 | [Qeli 0.8.7 Beta: пропускная способность Linux amd64](reports/benchmarks/qeli_0.8.7_linux_amd64_throughput_68e200b1_2026-12-18.md) | 12 профилей, TCP P1/P4, UDP-потолки, IPv4/IPv6 и SHA `68e200b1` |
+| [Qeli dev: оптимизации ядра на Linux amd64](reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md) | Смешанная нагрузка, UDP-потолок и задержка на коммите `355321ba`, не замер релиза |
+| [Qeli 0.8.8: пропускная способность Linux amd64](reports/benchmarks/qeli_0.8.8_linux_amd64_throughput_1a2d1782_2026-12-27.md) | 12 профилей, TCP P1/P4, UDP-потолки, потери и SHA `1a2d1782` |
+| [Qeli 0.8.8 и 0.8.7: сравнение](reports/benchmarks/qeli_0.8.8_vs_0.8.7_linux_amd64_2026-12-27.md) | Изменение скорости и дропов на Гбит, ограничения сравнения |
 | [COMPARISON.md](reports/COMPARISON.md) | Сравнение с WireGuard, OpenVPN и V2Ray |
 
 ## Технологии и измерения

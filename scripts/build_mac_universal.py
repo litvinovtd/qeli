@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Assemble a signed universal (arm64+x86_64) Qeli.app on the Linux lab (.10),
+"""Assemble a signed universal (arm64+x86_64) Qeli.app on the Linux build VM,
 WITHOUT a Mac.
 
 Inputs (built locally first — Windows/Linux with the .NET 10 SDK):
   qeli-mac/dist/osx-arm64.tar.gz   (dotnet publish -r osx-arm64 --self-contained)
   qeli-mac/dist/osx-x64.tar.gz     (dotnet publish -r osx-x64  --self-contained)
 
-On .10 (has llvm-lipo-19 + rcodesign): merges every per-arch Mach-O into a fat
+On the build VM (has llvm-lipo-19 + rcodesign): merges every per-arch Mach-O into a fat
 binary (the already-universal libqeli.dylib is copied as-is), assembles the .app
 (Info.plist from Info.plist.in, Qeli.icns), ad-hoc-signs each Mach-O + the bundle
 with rcodesign, repacks a Unix-perm zip, and pulls it back to qeli-mac/dist/.
@@ -20,6 +20,7 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from native_lab import connect_lab, pull_verified_artifact, remote_sha256
+from native_lab import LAB_BUILD, LAB_TOOLS
 from native_repro import DEFAULT_RCODESIGN, require_lab_password, sha256_file
 from check_macos_deployment import declared_minimum
 
@@ -28,9 +29,9 @@ DIST = ROOT / "qeli-mac" / "dist"
 INFO_PLIST_IN = ROOT / "qeli-mac" / "Info.plist.in"
 ICNS = DIST / "Qeli.icns"
 CANONICAL_DYLIB = ROOT / "qeli-mac" / "QeliMac" / "native" / "libqeli.dylib"
-HOST = ("10.66.116.10", os.environ.get("QELI_LAB_USER", "root"))
+HOST = (LAB_BUILD[0], os.environ.get("QELI_LAB_USER", LAB_BUILD[1]))
 LIPO = "/usr/bin/llvm-lipo-19"
-RCS = "/usr/local/bin/rcodesign"
+RCS = f"{LAB_TOOLS}/cargo/bin/rcodesign"
 DEPLOYMENT_CHECK = Path(__file__).with_name('check_macos_deployment.py')
 MACHO_READER = Path(__file__).with_name('macho_repro.py')
 
@@ -43,7 +44,7 @@ def r(c, cmd, t=600):
     return c.checked(cmd, "macOS universal packaging", timeout=t)
 
 
-# Remote assembly script (runs on .10).
+# Remote assembly script (runs on the build VM).
 REMOTE_PY = r'''
 from pathlib import Path
 import shutil

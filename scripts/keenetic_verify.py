@@ -3,9 +3,9 @@
 This is a Linux host build, not router ABI/firmware qualification. Every run uses
 its own private /var/tmp source/target directory and leaves services untouched.
 The failed or successful checkout is retained for inspection; remove it explicitly
-when no longer needed. Credentials: QELI_LAB_PASS; optional QELI_LAB_SERVER/USER.
+when no longer needed. Uses QELI_LAB_SSH_KEY; optional QELI_LAB_BUILD/USER.
 Run: python scripts/keenetic_verify.py. All builds use the committed lockfile and
-one compiler job. Missing credentials exit2; any verification failure exits1.
+one compiler job. Any verification failure exits1.
 """
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ import shlex
 import sys
 
 from native_lab import connect_lab, remote_sha256
+from lab_common import LAB_BUILD
 from router_source import sync_router_source, require_router_source_ready
 from router_toolchain import ROUTER_RUST, router_host_cargo_prefix
 
@@ -54,8 +55,7 @@ def verify(connection, local_root=LOCAL_ROOT):
     count = sync_router_source(connection.client, local_root, remote_root)
     require_router_source_ready(connection.client, remote_root)
     print("Synced source files:", count)
-    prefix = ("export PATH=/root/.cargo/bin:$PATH; "
-              f"cd {shlex.quote(remote_root)} && ")
+    prefix = f"cd {shlex.quote(remote_root)} && "
     cargo = router_host_cargo_prefix(remote_root)
     print(connection.checked(prefix + f"rustc +{ROUTER_RUST} --version && " + cargo + " --version",
                              "host toolchain inventory", timeout=30))
@@ -89,13 +89,10 @@ def verify(connection, local_root=LOCAL_ROOT):
 
 def main():
     password = os.environ.get("QELI_LAB_PASS", "")
-    if not password:
-        print("QELI_LAB_PASS not set — aborting", file=sys.stderr)
-        return 2
     connection = None
     result = 0
     try:
-        connection = connect_lab(os.environ.get("QELI_LAB_SERVER", "10.66.116.11"),
+        connection = connect_lab(os.environ.get("QELI_LAB_BUILD", LAB_BUILD[0]),
                                  os.environ.get("QELI_LAB_USER", "root"), password)
         verify(connection)
     except Exception as error:

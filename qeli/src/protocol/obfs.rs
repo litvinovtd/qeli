@@ -558,10 +558,7 @@ pub mod ws {
 
 /// Encode one RFC-6455 binary frame header for a payload of length `len`.
 /// `mask`: `Some(4-byte key)` for client→server (MASK=1), `None` for server→client.
-/// Returns the header bytes (frame = header ++ payload, where a masked payload is
-/// XORed with the mask by the caller).
-fn ws_frame_header(len: usize, mask: Option<[u8; 4]>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(14);
+fn ws_append_header(out: &mut Vec<u8>, len: usize, mask: Option<[u8; 4]>) {
     out.push(0x82); // FIN=1, opcode=0x2 (binary)
     let mask_bit: u8 = if mask.is_some() { 0x80 } else { 0x00 };
     if len <= 125 {
@@ -576,12 +573,39 @@ fn ws_frame_header(len: usize, mask: Option<[u8; 4]>) -> Vec<u8> {
     if let Some(m) = mask {
         out.extend_from_slice(&m);
     }
+}
+
+#[cfg(test)]
+fn ws_frame_header(len: usize, mask: Option<[u8; 4]>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(14);
+    ws_append_header(&mut out, len, mask);
     out
 }
 
-/// Wrap already-ciphered bytes into one or more WS binary frames, chunking the
-/// payload into `<= WS_FRAME_MAX` slices. When `masked`, each frame gets a fresh
-/// random 4-byte mask and the payload is `cipherbyte[i] ^ mask[i % 4]`.
+/// The mask starts at byte zero of each frame, independent of the frame's
+/// offset in the I/O buffer. Native-endian words work on unaligned slices.
+fn ws_apply_mask(payload: &mut [u8], mask: [u8; 4]) {
+    let key = u32::from_ne_bytes(mask);
+    let (words, tail) = payload.as_chunks_mut::<4>();
+    for word in words {
+        *word = (u32::from_ne_bytes(*word) ^ key).to_ne_bytes();
+    }
+    for (byte, key) in tail.iter_mut().zip(mask) {
+        *byte ^= key;
+    }
+}
+
+/// Append one complete binary frame, leaving the payload ready for the
+/// caller to transform in place. Previously queued controls stay untouched.
+fn ws_append_frame<'a>(out: &'a mut Vec<u8>, data: &[u8], mask: Option<[u8; 4]>) -> &'a mut [u8] {
+    debug_assert!(data.len() <= WS_FRAME_MAX);
+    out.reserve(14 + data.len());
+    ws_append_header(out, data.len(), mask);
+    let start = out.len();
+    out.extend_from_slice(data);
+    &mut out[start..]
+}
+
 /// Control frames owed to the peer, shared between the read half (which detects the
 /// Ping/Close) and the write half (which is the only side able to send). See
 /// `WsReframer::control_out`. (Audit 2026-07-27, E3.)
@@ -631,23 +655,14 @@ fn ws_encode_control(op: u8, payload: &[u8], masked: bool) -> Vec<u8> {
     out
 }
 
+/// Wrap already-ciphered bytes, choosing a fresh mask per client frame.
 fn ws_encode_frames(cipher_bytes: &[u8], masked: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(cipher_bytes.len() + 14);
-    if cipher_bytes.is_empty() {
-        return out;
-    }
-    let mut rng = rand::rng();
     for chunk in cipher_bytes.chunks(WS_FRAME_MAX) {
-        if masked {
-            let mut mask = [0u8; 4];
-            rng.fill_bytes(&mut mask);
-            out.extend_from_slice(&ws_frame_header(chunk.len(), Some(mask)));
-            for (i, &b) in chunk.iter().enumerate() {
-                out.push(b ^ mask[i % 4]);
-            }
-        } else {
-            out.extend_from_slice(&ws_frame_header(chunk.len(), None));
-            out.extend_from_slice(chunk);
+        let mask = masked.then(|| rand::random::<u32>().to_ne_bytes());
+        let payload = ws_append_frame(&mut out, chunk, mask);
+        if let Some(key) = mask {
+            ws_apply_mask(payload, key);
         }
     }
     out
@@ -821,9 +836,11 @@ impl WsReframer {
             _ => false,
         };
         if deliver {
-            for (i, &b) in self.buf[off..off + payload_len].iter().enumerate() {
-                let plain = if masked { b ^ mask[i % 4] } else { b };
-                self.pending.push(plain);
+            let start = self.pending.len();
+            self.pending
+                .extend_from_slice(&self.buf[off..off + payload_len]);
+            if masked {
+                ws_apply_mask(&mut self.pending[start..], mask);
             }
         } else if opcode == 0x9 || opcode == 0x8 {
             // Ping -> Pong (echo the payload), Close -> Close (echo the status code).
@@ -1238,19 +1255,85 @@ fn obfs_datagram_open_in_place(key: &[u8; 32], datagram: &mut [u8]) -> Option<us
 /// socket API the handlers use (`send_to`/`recv_from` on the server, the
 /// connected `send`/`recv` on the client).
 pub struct ObfsUdp {
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    probes: Option<std::sync::Arc<crate::protocol::pmtu::ProbeSender>>,
+    // Written only for an asynchronous error on this exact connected socket.
+    // No per-datagram atomic operation is added to the normal RX/TX path.
+    #[cfg(any(feature = "client", test))]
+    pmtu_error_mtu: std::sync::atomic::AtomicU32,
     sock: std::sync::Arc<tokio::net::UdpSocket>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     source: Option<crate::transport_core::udp_source::LocalAddress>,
     key: Option<[u8; 32]>,
+    #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+    connected_gso_unsupported: std::sync::atomic::AtomicBool,
+    // Largest ordinary kernel hint seen on this connected path. An EMSGSIZE
+    // from a fitting GSO group is evidence only when the route has shrunk.
+    #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+    connected_mtu_high_water: std::sync::atomic::AtomicU32,
 }
 
 impl ObfsUdp {
+    #[cfg(any(feature = "client", test))]
+    pub(crate) fn retain_pmtu_error_mtu(&self, mtu: Option<u32>) {
+        if let Some(mtu) = mtu.filter(|&mtu| {
+            self.sock.peer_addr().is_ok_and(|peer| {
+                mtu as usize
+                    >= crate::protocol::data_frag::conservative_udp_payload_budget(peer.is_ipv6())
+                        + if peer.is_ipv6() { 48 } else { 28 }
+            })
+        }) {
+            self.pmtu_error_mtu
+                .fetch_min(mtu, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(any(feature = "client", test))]
+    pub(crate) fn pmtu_error_mtu(&self) -> Option<u32> {
+        let mtu = self
+            .pmtu_error_mtu
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (mtu != u32::MAX).then_some(mtu)
+    }
+
+    #[cfg(feature = "client")]
+    pub(crate) fn observed_path_mtu(&self) -> Option<u32> {
+        let mtu = crate::protocol::pmtu::socket_path_mtu(&self.sock, self.peer_is_ipv6());
+        #[cfg(target_os = "linux")]
+        if let Some(mtu) = mtu {
+            self.connected_mtu_high_water
+                .fetch_max(mtu, std::sync::atomic::Ordering::Relaxed);
+        }
+        mtu
+    }
+
     pub fn new(sock: tokio::net::UdpSocket, key: Option<[u8; 32]>) -> Self {
+        Self::from_shared(std::sync::Arc::new(sock), key)
+    }
+
+    pub(crate) fn from_shared(
+        sock: std::sync::Arc<tokio::net::UdpSocket>,
+        key: Option<[u8; 32]>,
+    ) -> Self {
+        #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+        let initial_mtu = sock
+            .peer_addr()
+            .ok()
+            .and_then(|peer| crate::protocol::pmtu::socket_path_mtu(&sock, peer.is_ipv6()))
+            .unwrap_or(0);
         Self {
-            sock: std::sync::Arc::new(sock),
+            sock,
+            #[cfg(all(target_os = "linux", feature = "server"))]
+            probes: None,
+            #[cfg(any(feature = "client", test))]
+            pmtu_error_mtu: std::sync::atomic::AtomicU32::new(u32::MAX),
             key,
             #[cfg(any(target_os = "linux", target_os = "android"))]
             source: None,
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_gso_unsupported: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_mtu_high_water: std::sync::atomic::AtomicU32::new(initial_mtu),
         }
     }
 
@@ -1269,8 +1352,16 @@ impl ObfsUdp {
     ) -> Self {
         Self {
             sock: self.sock.clone(),
+            #[cfg(all(target_os = "linux", feature = "server"))]
+            probes: self.probes.clone(),
+            #[cfg(any(feature = "client", test))]
+            pmtu_error_mtu: std::sync::atomic::AtomicU32::new(u32::MAX),
             key: self.key,
             source: Some(source),
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_gso_unsupported: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+            connected_mtu_high_water: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -1281,6 +1372,25 @@ impl ObfsUdp {
         source: crate::transport_core::udp_source::LocalAddress,
     ) -> bool {
         self.source == Some(source)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) fn with_probes(
+        mut self,
+        sender: std::sync::Arc<crate::protocol::pmtu::ProbeSender>,
+    ) -> Self {
+        self.probes = Some(sender);
+        self
+    }
+
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) fn probe_path(
+        &self,
+    ) -> Option<(
+        &crate::protocol::pmtu::ProbeSender,
+        crate::transport_core::udp_source::LocalAddress,
+    )> {
+        Some((self.probes.as_deref()?, self.source?))
     }
 
     /// Two immutable views may refer to the same socket and local endpoint.
@@ -1445,6 +1555,14 @@ impl ObfsUdp {
         }
     }
 
+    #[cfg(feature = "client")]
+    pub(crate) fn try_send(&self, data: &[u8]) -> io::Result<usize> {
+        match &self.key {
+            Some(k) => self.sock.try_send(&obfs_datagram_seal(k, data)),
+            None => self.sock.try_send(data),
+        }
+    }
+
     /// Batched counterpart of [`Self::recv_buf`] / [`Self::recv_buf_from`].
     ///
     /// Waits for readiness once, then takes every datagram already queued in a single
@@ -1463,14 +1581,20 @@ impl ObfsUdp {
     ) -> io::Result<usize> {
         let received = self
             .sock
-            .async_io(tokio::io::Interest::READABLE, || {
-                crate::transport_core::udp_batch::recv_batch(
-                    &self.sock,
-                    &mut *slots,
-                    addrs.as_deref_mut(),
-                    scratch,
-                )
-            })
+            // recvmmsg is one read operation that can return data or a
+            // pending socket error. Match Tokio's recv READABLE | ERROR mask:
+            // error-only readiness must not wait for another user datagram.
+            .async_io(
+                tokio::io::Interest::READABLE | tokio::io::Interest::ERROR,
+                || {
+                    crate::transport_core::udp_batch::recv_batch(
+                        &self.sock,
+                        &mut *slots,
+                        addrs.as_deref_mut(),
+                        scratch,
+                    )
+                },
+            )
             .await?;
         self.open_batch(slots, received);
         Ok(received)
@@ -1527,15 +1651,93 @@ impl ObfsUdp {
                 .map(|d| obfs_datagram_seal(key, d))
                 .collect()
         });
-        let wire: Vec<&[u8]> = match &sealed {
-            Some(sealed) => sealed.iter().map(|d| d.as_slice()).collect(),
-            None => datagrams.to_vec(),
-        };
+        let sealed_refs: Option<Vec<&[u8]>> = sealed
+            .as_ref()
+            .map(|batch| batch.iter().map(Vec::as_slice).collect());
+        let wire = sealed_refs.as_deref().unwrap_or(datagrams);
         self.sock
             .async_io(tokio::io::Interest::WRITABLE, || {
-                crate::transport_core::udp_batch::send_batch(&self.sock, &wire, scratch)
+                use crate::transport_core::udp_batch;
+                #[cfg(target_os = "linux")]
+                if wire.len() > 1 {
+                    if let Some(sent) = self.try_client_gso(wire, scratch)? {
+                        return Ok(sent);
+                    }
+                }
+                let sent = udp_batch::send_batch(&self.sock, wire, scratch)?;
+                #[cfg(target_os = "linux")]
+                scratch.note_client_send(sent, 0, 0);
+                Ok(sent)
             })
             .await
+    }
+
+    /// Segment complete wire datagrams on a connected socket. If Linux rejects
+    /// the aggregate, retry the same bytes via the ordinary datagram syscall.
+    #[cfg(all(target_os = "linux", any(feature = "client", test)))]
+    fn try_client_gso(
+        &self,
+        wire: &[&[u8]],
+        scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+    ) -> io::Result<Option<usize>> {
+        use crate::transport_core::udp_batch::{self, SegmentedSend};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        if self.connected_gso_unsupported.load(Relaxed) {
+            return Ok(None);
+        }
+        let result = if let Some((segment, count)) = udp_batch::segment_prefix(wire) {
+            udp_batch::send_segments_to(&self.sock, &wire[..count], segment, None, None).map(
+                |sent| {
+                    Some(SegmentedSend {
+                        requested: count,
+                        sent,
+                        gso_batches: 1,
+                        gso_datagrams: sent,
+                    })
+                },
+            )
+        } else {
+            udp_batch::send_mixed_segments_to(&self.sock, wire, None, None, scratch, wire.len())
+        };
+        match result {
+            Ok(Some(batch)) => {
+                debug_assert!(batch.sent <= batch.requested && batch.requested <= wire.len());
+                scratch.note_client_send(batch.sent, batch.gso_datagrams, batch.gso_batches);
+                Ok(Some(batch.sent))
+            }
+            Ok(None) => Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::EMSGSIZE) => {
+                let ipv6 = self.peer_is_ipv6();
+                if let Some(mtu) = crate::protocol::pmtu::socket_path_mtu(&self.sock, ipv6) {
+                    let smaller = mtu < self.connected_mtu_high_water.load(Relaxed);
+                    let oversized = crate::protocol::pmtu::udp_payload_from_mtu(mtu, ipv6)
+                        .is_some_and(|budget| wire.iter().any(|datagram| datagram.len() > budget));
+                    // An aggregate size failure alone cannot establish a sticky ceiling.
+                    if smaller || oversized {
+                        self.retain_pmtu_error_mtu(Some(mtu));
+                    }
+                }
+                Ok(None)
+            }
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(
+                        libc::EINVAL
+                            | libc::ENOPROTOOPT
+                            | libc::EOPNOTSUPP
+                            | libc::ENOSYS
+                            | libc::EIO
+                    )
+                ) =>
+            {
+                self.connected_gso_unsupported.store(true, Relaxed);
+                log::debug!(target: "qeli_udp_gso", "client UDP GSO unavailable: {error}");
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Batched send for an unconnected server socket. All datagrams target one immutable
@@ -1553,19 +1755,64 @@ impl ObfsUdp {
                 .map(|datagram| obfs_datagram_seal(key, datagram))
                 .collect()
         });
-        let wire: Vec<&[u8]> = match &sealed {
-            Some(sealed) => sealed.iter().map(|datagram| datagram.as_slice()).collect(),
-            None => datagrams.to_vec(),
-        };
+        let sealed_refs: Option<Vec<&[u8]>> = sealed
+            .as_ref()
+            .map(|batch| batch.iter().map(Vec::as_slice).collect());
+        let wire = sealed_refs.as_deref().unwrap_or(datagrams);
         self.sock
             .async_io(tokio::io::Interest::WRITABLE, || {
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 if let Some(source) = self.source {
                     return crate::transport_core::udp_batch::send_batch_from(
-                        &self.sock, &wire, peer, source, scratch,
+                        &self.sock, wire, peer, source, scratch,
                     );
                 }
-                crate::transport_core::udp_batch::send_batch_to(&self.sock, &wire, peer, scratch)
+                crate::transport_core::udp_batch::send_batch_to(&self.sock, wire, peer, scratch)
+            })
+            .await
+    }
+
+    /// Ask Linux to segment already queued datagrams while preserving their boundaries.
+    /// Keep the ordinary batch path for sealed packets or batches without eligible groups.
+    #[cfg(all(target_os = "linux", feature = "server"))]
+    pub(crate) async fn send_segmented_to(
+        &self,
+        datagrams: &[&[u8]],
+        peer: std::net::SocketAddr,
+        scratch: &mut crate::transport_core::udp_batch::BatchScratch,
+        mixed_limit: usize,
+    ) -> io::Result<Option<crate::transport_core::udp_batch::SegmentedSend>> {
+        use crate::transport_core::udp_batch::{self, SegmentedSend};
+
+        if self.key.is_some() {
+            return Ok(None);
+        }
+        let prefix = udp_batch::segment_prefix(datagrams);
+        self.sock
+            .async_io(tokio::io::Interest::WRITABLE, || {
+                if let Some((segment, count)) = prefix {
+                    let sent = udp_batch::send_segments_to(
+                        &self.sock,
+                        &datagrams[..count],
+                        segment,
+                        Some(peer),
+                        self.source,
+                    )?;
+                    return Ok(Some(SegmentedSend {
+                        requested: count,
+                        sent,
+                        gso_batches: 1,
+                        gso_datagrams: sent,
+                    }));
+                }
+                udp_batch::send_mixed_segments_to(
+                    &self.sock,
+                    datagrams,
+                    Some(peer),
+                    self.source,
+                    scratch,
+                    mixed_limit,
+                )
             })
             .await
     }
@@ -2081,16 +2328,16 @@ fn ws_read<R: AsyncRead + Unpin>(
         ws.reframer.drain_frames()?;
         if ws.reframer.available() > 0 && buf.remaining() > 0 {
             let want = ws.reframer.available().min(buf.remaining());
-            let mut tmp = vec![0u8; want];
-            let n = ws.reframer.read_pending(&mut tmp);
+            let dst = buf.initialize_unfilled_to(want);
+            let n = ws.reframer.read_pending(dst);
             // Guard keystream exhaustion (256 GiB one direction) — return a clean io::Error
             // (→ tunnel reconnects with a fresh nonce) instead of the panic apply_keystream
             // raises at the block-counter limit, which under panic=abort would take down the
             // whole server. Mirrors the raw write_xor path.
             cipher
-                .try_apply_keystream(&mut tmp[..n])
+                .try_apply_keystream(&mut dst[..n])
                 .map_err(seek_err)?;
-            buf.put_slice(&tmp[..n]);
+            buf.advance(n);
             return Poll::Ready(Ok(()));
         }
         {
@@ -2129,8 +2376,7 @@ fn ws_read<R: AsyncRead + Unpin>(
             // Clean EOF at a frame boundary.
             return Poll::Ready(Ok(()));
         }
-        let bytes = rb.filled().to_vec();
-        ws.reframer.feed(&bytes);
+        ws.reframer.feed(rb.filled());
     }
 }
 
@@ -2249,14 +2495,18 @@ fn ws_write<W: AsyncWrite + Unpin>(
         return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
     }
     let accepted = buf.len().min(WS_FRAME_MAX);
-    let mut cipher_bytes = buf[..accepted].to_vec();
-    if let Err(e) = cipher.try_apply_keystream(&mut cipher_bytes) {
+    let frame_start = ws.out_buf.len();
+    let mask = ws.masked.then(|| rand::random::<u32>().to_ne_bytes());
+    let payload = ws_append_frame(&mut ws.out_buf, &buf[..accepted], mask);
+    if let Err(e) = cipher.try_apply_keystream(payload) {
+        ws.out_buf.truncate(frame_start);
         let e = seek_err(e);
         ws_failed(ws, &e);
         return Poll::Ready(Err(e));
     }
-    ws.out_buf
-        .extend_from_slice(&ws_encode_frames(&cipher_bytes, ws.masked));
+    if let Some(key) = mask {
+        ws_apply_mask(payload, key);
+    }
     ws.frame_payload = accepted;
     match ws_drain(inner, ws, cx) {
         Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
@@ -3927,6 +4177,69 @@ mod tests {
     }
 
     // ── F3: WebSocket binary-framing tests ───────────────────────────────────
+
+    #[test]
+    fn ws_mask_matches_scalar_at_unaligned_offsets_and_frame_boundaries() {
+        let mask = [0x12, 0x34, 0x56, 0x78];
+        for len in (0..=17).chain([125, 126, 127, 128, WS_FRAME_MAX - 1, WS_FRAME_MAX]) {
+            let input: Vec<_> = (0..len).map(|i| i as u8).collect();
+            for offset in 0..4 {
+                let mut out = vec![0x5a; offset];
+                let payload = ws_append_frame(&mut out, &input, Some(mask));
+                ws_apply_mask(payload, mask);
+                let mut expected = vec![0x5a; offset];
+                expected.extend_from_slice(&ws_frame_header(len, Some(mask)));
+                expected.extend(input.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+                assert_eq!(out, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn ws_coalesced_frames_restart_mask_after_partially_consumed_payload() {
+        let mut r = WsReframer::with_expected_mask(true);
+        let mut wire = Vec::new();
+        for (data, mask) in [(b"abc".as_slice(), [1, 2, 3, 4]), (b"defghi", [9, 8, 7, 6])] {
+            wire.extend_from_slice(&ws_frame_header(data.len(), Some(mask)));
+            wire.extend(data.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        }
+        r.feed(&wire[..10]);
+        r.drain_frames().unwrap();
+        let mut got = [0; 9];
+        assert_eq!(r.read_pending(&mut got[..1]), 1);
+        r.feed(&wire[10..]);
+        r.drain_frames().unwrap();
+        assert_eq!(r.read_pending(&mut got[1..]), 8);
+        assert_eq!(&got, b"abcdefghi");
+    }
+
+    #[test]
+    fn ws_read_keeps_filled_prefix_and_continues_into_next_buffer() {
+        let mut s = q12_stream(usize::MAX);
+        s.ws.as_mut().unwrap().write.masked = true;
+        let waker = q12_context();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(
+            Pin::new(&mut s).poll_write(&mut cx, b"abcdef"),
+            Poll::Ready(Ok(6))
+        ));
+        s.ws.as_mut().unwrap().read.reframer.feed(&s.inner.wire);
+        let mut first = [0; 5];
+        let mut rb = ReadBuf::new(&mut first);
+        rb.put_slice(b"xx");
+        assert!(matches!(
+            Pin::new(&mut s).poll_read(&mut cx, &mut rb),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(rb.filled(), b"xxabc");
+        let mut second = [0; 7];
+        let mut rb = ReadBuf::new(&mut second);
+        assert!(matches!(
+            Pin::new(&mut s).poll_read(&mut cx, &mut rb),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(rb.filled(), b"def");
+    }
 
     /// MANDATORY cross-language vector (F3 masking layer): post-cipher bytes
     /// `[0x01,0x02,0x03]` with mask `[0xAA,0xBB,0xCC,0xDD]` MUST emit exactly

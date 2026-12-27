@@ -234,26 +234,16 @@ public partial class MainWindow : Window
         var before=ServiceState.LoadProfile();
         if(before==null) return null; // No old plan/policy can be started; normal Apply publishes the first one.
         var target=proposed.ServiceEnabled
-            ? Dispatcher.Invoke(()=>ResolveProfile(proposed.ServiceProfile) ?? _profiles.FirstOrDefault()) ?? before
+            ? Dispatcher.Invoke(()=>ResolveProfile(proposed.ServiceProfile)) ?? throw new InvalidOperationException(Loc.T("MissingProfileReference"))
             : before;
         var prepared=ServiceProfileTransition.Snapshot(target,proposed.LogLevel,proposed.PersistentAdapterMode);
+        prepared.Validate();
+        WindowsAdapterPolicy.ValidateConnection(prepared);
         ServiceProfileTransition.Current.Apply(prepared,connectRequested:false);
         return ()=>ServiceProfileTransition.Current.Apply(before,connectRequested:false);
     }
 
-    /// <summary>Resolve a saved profile reference (service / auto-connect) to a live profile.
-    /// New settings store the stable <see cref="VpnConfig.Id"/>; older ones stored a
-    /// DisplayName — which collides across accounts on one server and silently picked the
-    /// wrong one. Match by Id first, then fall back to the legacy string forms so an upgrade
-    /// keeps working until the user re-saves Settings (which rewrites it as an Id).</summary>
-    private VpnConfig? ResolveProfile(string? saved)
-    {
-        if (string.IsNullOrEmpty(saved)) return null;
-        return _profiles.FirstOrDefault(x => x.Id == saved)
-            ?? _profiles.FirstOrDefault(x => x.DisplayName == saved)
-            ?? _profiles.FirstOrDefault(x => x.ServerAddress == saved)
-            ?? _profiles.FirstOrDefault(x => x.Name == saved);
-    }
+    private VpnConfig? ResolveProfile(string? saved) => DesktopProfileEditor.Resolve(_profiles, saved);
 
     /// <summary>Called by App at launch: auto-connect to the configured profile if enabled.</summary>
     public async void RunStartupActions()
@@ -261,8 +251,12 @@ public partial class MainWindow : Window
         if (_serviceMode) return; // the service owns the VPN
         var s = AppSettings.Current;
         if (!s.AutoConnect) return;
-        var p = ResolveProfile(s.AutoConnectProfile) ?? Selected ?? _profiles.FirstOrDefault();
-        if (p == null) return;
+        var p = ResolveProfile(s.AutoConnectProfile);
+        if (p == null)
+        {
+            MessageBox.Show(this, Loc.T("MissingProfileReference"), "Qeli", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         Programmatic(() => ProfilesList.SelectedItem = p);
         ClearLog(p);
         await StartTunnel(p);
@@ -354,7 +348,7 @@ public partial class MainWindow : Window
             VpnConfig? snapshot = null;
             if (s.ServiceEnabled || profileOverride != null)
             {
-                var p = profileOverride ?? ResolveProfile(s.ServiceProfile) ?? _profiles.FirstOrDefault();
+                var p = profileOverride ?? ResolveProfile(s.ServiceProfile);
                 if (p is null)
                 {
                     MessageBox.Show(this, Loc.T("NoServiceProfile"), Loc.T("ServiceWord"),
@@ -364,6 +358,8 @@ public partial class MainWindow : Window
                 // Preserve the original profile flag until the machine reader lease is
                 // acquired below; another GUI may change application mode meanwhile.
                 snapshot = DesktopServiceProfileTransition.Snapshot(p, s.LogLevel);
+                snapshot.Validate();
+                WindowsAdapterPolicy.ValidateConnection(WindowsAdapterPolicy.Snapshot(snapshot, s.PersistentAdapterMode));
                 // Serialize with Start and stop retained Error/reconnect attempts too.
                 if (!_serviceMode)
                 {
@@ -374,6 +370,7 @@ public partial class MainWindow : Window
             await Task.Run(() => {
                 using var policyLease=WindowsAdapterModeGate.Shared();
                 var effective=snapshot==null?null:WindowsAdapterPolicy.Snapshot(snapshot,AppSettings.Load().PersistentAdapterMode);
+                if (effective != null) WindowsAdapterPolicy.ValidateConnection(effective);
                 ServiceProfileTransition.Current.Apply(effective, connectRequested);
             });
         }
@@ -397,13 +394,28 @@ public partial class MainWindow : Window
         ConnectBtn.IsEnabled = false;
         try
         {
+            bool connected = await Task.Run(ServiceState.DesiredConnected);
+            if (connectRequested == connected) return;
+            if (connected)
+            {
+                await Task.Run(ServiceManager.Stop);
+                return;
+            }
+
+            var selected = Selected ?? throw new InvalidOperationException(Loc.T("NoServiceProfile"));
+            var settings = AppSettings.Current.Snapshot();
+            var snapshot = DesktopServiceProfileTransition.Snapshot(selected, settings.LogLevel);
+            snapshot.Validate();
             await Task.Run(() =>
             {
-                bool connected = ServiceState.DesiredConnected();
-                if (connectRequested == connected) return;
-                if (connected) ServiceManager.Stop();
-                else ServiceManager.Start();
+                using var lease = WindowsAdapterModeGate.Shared();
+                var effective = WindowsAdapterPolicy.Snapshot(snapshot, AppSettings.Load().PersistentAdapterMode);
+                WindowsAdapterPolicy.ValidateConnection(effective);
+                ServiceProfileTransition.Current.Apply(effective, connectRequested: true);
             });
+            settings.ServiceProfile = selected.Id;
+            settings.ServiceEnabled = true;
+            settings.Save();
         }
         catch (Exception ex)
         {
@@ -779,12 +791,6 @@ public partial class MainWindow : Window
         try
         {
             var cfg = VpnConfig.Parse(text);
-            // IMPORT boundary: run the semantic checks that `FromIni` deliberately
-            // skips (it stays lenient so the editor can open a broken profile). A
-            // pasted profile is exactly as untrusted as a scanned link — without this,
-            // a config Android and iOS reject imported cleanly here.
-            // (Audit 2026-08-04, H-07.)
-            cfg.Validate(platformCapabilities: false);
             cfg.Name ??= cfg.ServerAddress;
             PersistAndSelect(cfg);
         }

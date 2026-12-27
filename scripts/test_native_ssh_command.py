@@ -101,6 +101,15 @@ class CommandTests(unittest.TestCase):
                 f.channel.set_combine_stderr.assert_called_once_with(True)
                 f.channel.close.assert_called_once()
 
+    def test_lab_uses_explicit_key_and_rejects_retired_addresses(self):
+        import lab_common
+        with patch.dict(__import__('os').environ, {'QELI_LAB_SSH_KEY': 'fixture-key'}):
+            self.assertEqual(lab_common.ssh_credentials(lab_common.LAB_BUILD[0], 'ignored'),
+                             {'key_filename': 'fixture-key'})
+        for address in lab_common.RETIRED_LAB_HOSTS:
+            with self.assertRaisesRegex(ValueError, 'Retired Qeli lab address'):
+                lab_common.ssh_credentials(address)
+
     def test_failed_native_connect_closes_client_and_keeps_original_error(self):
         for close_error in (None, OSError('close fault')):
             client = Mock()

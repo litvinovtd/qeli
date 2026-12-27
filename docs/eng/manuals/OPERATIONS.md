@@ -4,8 +4,8 @@ Separate scenario: [client → A → B chain](../scenarios/CHAINED-SERVERS.md) i
 with a startup section and checks of each server's own Internet access. Repeated INI
 hooks, restarts and reboots passed [17 scenarios](../reports/CHAINED-SERVERS-HOOKS-2026-10-30.md).
 
-> **Documentation status:** current development tree **0.8.7**; planned full-IPv6 release **0.8.7**;
-> package version covered by this guide **0.8.7**.
+> **Documentation status:** current development tree **0.8.8**; planned full-IPv6 release **0.8.8**;
+> package version covered by this guide **0.8.8**.
 > `qeli --version` reports the version of the binary actually installed.
 > See [GitHub Releases](https://github.com/litvinovtd/qeli/releases) for package availability and publication status.
 > Links to this version's files work after its publication.
@@ -144,7 +144,7 @@ SHA256SUMS from the same release establish integrity against its metadata, not i
 To verify a downloaded amd64 package before manual installation, use GitHub CLI against this repository. The filename below refers to the version covered by this guide; availability depends on publication. Failed verification means the package has not passed this provenance check.
 
 ```bash
-gh attestation verify qeli_0.8.7_amd64.deb --repo litvinovtd/qeli
+gh attestation verify qeli_0.8.8_amd64.deb --repo litvinovtd/qeli
 ```
 
 The [0.8.6 certification matrix](../../../release/certification/0.8.6.json)
@@ -267,12 +267,14 @@ For maintainers: `site/` contains private source files intentionally excluded fr
 From the checkout root prepare the active RU/EN pages and check the result:
 
 ```sh
-python scripts/prepare_site_docs_release.py --version 0.8.4 --write --build
-python scripts/prepare_site_docs_release.py --version 0.8.6
-node scripts/test_site_docs.js
+python scripts/prepare_site_docs_release.py --version 0.8.8 --write
+python scripts/prepare_site_docs_release.py --version 0.8.8
 ```
 
-Without `--write` this only checks. The tool updates active documentation version
+Static page generation and private website UI checks are maintained separately
+from Qeli builds. The former `--build` option has been removed; this tool does not
+run a generator or publish anything. Do not use `--write` when the website must
+remain untouched. Without `--write` this only checks. The tool updates active documentation version
 labels, links and examples, while preserving `publishedVersion`, changelog entries,
 benchmark data and report/archive files. Mark inline history with a separate
 `history`, `changelog`, `benchmark`, `perf` or `compare` ID/class; these blocks and
@@ -335,6 +337,52 @@ spare machine, start the server, connect with a pinning client. Only that proves
 identity key was really saved.
 
 ---
+
+### Accounting path: `QELI_USAGE_FILE`
+
+Authoritative lifetime counters and quotas are separate from diagnostic SQLite
+history; their default file is `/etc/qeli/usage.json`. `QELI_USAGE_FILE` accepts
+an absolute file path, not a directory; an empty value retains the default.
+The supervisor, workers, CLI and backup operations must receive the same value.
+A new empty file does not restore existing quotas.
+
+For a `.deb` installation, an existing file can be moved into private state
+storage. First stop the service and retain a backup; never move it while writers
+are running. Then, as an administrator:
+
+```bash
+sudo systemctl stop qeli
+sudo install -d -o qeli -g qeli -m 0700 /etc/qeli/accounting
+sudo install -o qeli -g qeli -m 0600 /etc/qeli/usage.json /etc/qeli/accounting/usage.json
+sudo systemctl edit qeli
+```
+
+Add this drop-in:
+
+```ini
+[Service]
+Environment=QELI_USAGE_FILE=/etc/qeli/accounting/usage.json
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl start qeli
+sudo env QELI_USAGE_FILE=/etc/qeli/accounting/usage.json qeli check-config --config /etc/qeli/server.conf
+```
+
+The final command validates configuration, not accounting preservation: separately
+compare previous counters and quotas in the panel. Pass the variable to manual
+CLI operations too. For a different path, check ownership, permissions and the
+service sandbox. This example stays within `/etc/qeli` to preserve portable panel
+backups. An active accounting file outside that tree blocks ordinary backup:
+Qeli refuses an incomplete archive without quotas. A custom external location
+requires a separate consistent backup/restore plan. Remove the old file only
+after verifying the migration and backup.
+
+Back up the service drop-in under `/etc/systemd/system/qeli.service.d/` separately:
+the panel archive does not include `/etc/systemd/system`. On another host, restore
+the same variable and path **before starting Qeli for the first time**, then check
+counters and quotas. An archived `accounting/usage.json` does not set the service environment.
 
 ## 5. Firewall: what to open
 
@@ -721,6 +769,25 @@ in this function. Mux counts reached handoff attempts per reassembled packet,
 not an entire record. After Disconnected, remaining packets in the record are
 no longer processed and are outside this counter. Empty, management, unsupported
 packets and decode errors are also outside the handoff measurement.
+
+Linux status also reports `stats.tcp_downlink_pool` for TCP MUX. After the
+first slot refusal the client keeps the unsent suffix in order, releases
+the input slot and retries. If necessary it waits for a slot with a shared
+2 ms deadline for the suffix. Once the deadline passes or shutdown is
+requested, remaining packets can still use immediately available slots.
+Control frames continue to be processed in order.
+
+- `initial_misses` counts data packets whose first slot request failed.
+- `recovered` counts those that subsequently acquired a slot, including
+  immediate retries. A later TUN queue failure is tracked separately.
+- `waits` counts completed wait attempts including timeouts and cancellations.
+  `wait_us` sums their elapsed time in microseconds.
+- `timeouts` counts suffixes that ran out of wait budget. `cancelled_waits`
+  counts waits interrupted by stream shutdown.
+
+Only packets still missing a slot contribute to `tcp_downlink_drops.pool_exhausted`.
+These cumulative counters are sampled independently and may differ briefly
+during a transfer.
 
 After buffer acquisition, rx_packets/rx_bytes increase before enqueue; growth
 does not establish device delivery. Mux pool refusal does not increase them.

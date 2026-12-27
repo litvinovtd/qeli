@@ -50,6 +50,7 @@
                                     <ComboBoxItem Content="{l:Loc PresetUdp}" Tag="udp"/>
                                     <ComboBoxItem Content="{l:Loc PresetUdpQuic}" Tag="udp-quic"/>
                                     <ComboBoxItem Content="{l:Loc PresetUdpObfs}" Tag="udp-obfs"/>
+                                    <ComboBoxItem Content="{l:Loc PresetUdpObfsQuic}" Tag="udp-obfs-quic"/>
                                     <ComboBoxItem Content="{l:Loc PresetReality}" Tag="reality-tls"/>
                                     <ComboBoxItem Content="{l:Loc PresetPlain}" Tag="plain"/>
                                 </ComboBox>

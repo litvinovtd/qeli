@@ -163,7 +163,7 @@ public partial class MainWindow : Window
                     // run (ServiceProfile), not the transient list selection — otherwise the tray
                     // checkmark claimed a profile was active that the daemon wasn't running. (M3)
                     getActive: () => _serviceMode
-                        ? (ResolveProfile(AppSettings.Current.ServiceProfile) ?? Selected)
+                        ? ResolveProfile(AppSettings.Current.ServiceProfile)
                         : Selected,
                     onSelectProfile: p => Dispatcher.UIThread.Post(() => SelectProfileFromTray(p)),
                     onToggleConnect: () => Dispatcher.UIThread.Post(() => ToggleConnection()),
@@ -274,6 +274,7 @@ public partial class MainWindow : Window
 
     private async Task OpenSettings()
     {
+        if (_publishingEdit || _toggleBusy) return;
         bool saved = await SettingsWindow.ShowAsync(this, _profiles);
         if (saved)
         {
@@ -284,26 +285,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Resolve a saved profile reference (service / auto-connect) to a live profile.
-    /// New settings store the stable <see cref="VpnConfig.Id"/>; older ones stored a
-    /// DisplayName — which collides across accounts on one server and silently picked the
-    /// wrong one. Match by Id first, then fall back to the legacy string forms so an upgrade
-    /// keeps working until the user re-saves Settings (which rewrites it as an Id).</summary>
-    private VpnConfig? ResolveProfile(string? saved)
-    {
-        if (string.IsNullOrEmpty(saved)) return null;
-        // Stable Id is the authoritative match.
-        var byId = _profiles.FirstOrDefault(x => x.Id == saved);
-        if (byId != null) return byId;
-        // Legacy fallbacks (pre-Id saves): DisplayName, then Name — but ONLY when the match
-        // is UNAMBIGUOUS. Two accounts on one server share a DisplayName/Name, and the old
-        // `ServerAddress` fallback made that collision resolve to whichever came first,
-        // silently auto-connecting / running the wrong account. Drop the ServerAddress
-        // fallback and refuse an ambiguous legacy match (caller falls back / prompts). (M5)
-        var byName = _profiles.Where(x => x.DisplayName == saved).ToList();
-        if (byName.Count == 0) byName = _profiles.Where(x => x.Name == saved).ToList();
-        return byName.Count == 1 ? byName[0] : null;
-    }
+    private VpnConfig? ResolveProfile(string? saved) => DesktopProfileEditor.Resolve(_profiles, saved);
 
     /// <summary>Called by App at launch: auto-connect to the configured profile if enabled.</summary>
     public async void RunStartupActions()
@@ -311,8 +293,12 @@ public partial class MainWindow : Window
         if (_serviceMode) return; // the daemon owns the VPN
         var s = AppSettings.Current;
         if (!s.AutoConnect) return;
-        var p = ResolveProfile(s.AutoConnectProfile) ?? Selected ?? _profiles.FirstOrDefault();
-        if (p == null) return;
+        var p = ResolveProfile(s.AutoConnectProfile);
+        if (p == null)
+        {
+            await Dialogs.InfoAsync(this, Loc.T("MissingProfileReference"), "Qeli");
+            return;
+        }
         Programmatic(() => ProfilesList.SelectedItem = p);
         LogClear();
         await StartTunnel(p);
@@ -416,12 +402,13 @@ public partial class MainWindow : Window
                     await Dialogs.InfoAsync(this, Loc.T("NoServiceProfile"), Loc.T("ServiceWord"));
                     return false;
                 }
+                p = ServiceProfileTransition.Snapshot(p, s.LogLevel);
+                p.Validate();
                 if (p.UsesAppFilter)
                     await Task.Run(PerAppController.PrepareInstallation);
                 // Avoid two tunnels fighting over the utun device.
                 if (!_serviceMode && _status is VpnStatus.Connected or VpnStatus.Connecting)
                     await Task.Run(_tunnel.Stop);
-                p = ServiceProfileTransition.Snapshot(p, s.LogLevel);
 
                 if (ServiceManager.NeedsElevation)
                 {
@@ -911,12 +898,6 @@ public partial class MainWindow : Window
             // Parse detects the format and names the retired one, so the brace case
             // reports "JSON is no longer read" instead of an INI syntax error.
             var cfg = VpnConfig.Parse(text);
-            // IMPORT boundary: run the semantic checks that `FromIni` deliberately
-            // skips (it stays lenient so the editor can open a broken profile). A
-            // pasted profile is exactly as untrusted as a scanned link — without this,
-            // a config Android and iOS reject imported cleanly here.
-            // (Audit 2026-08-04, H-07.)
-            cfg.Validate(platformCapabilities: false);
             cfg.Name ??= cfg.ServerAddress;
             await PersistAndSelect(cfg);
         }
@@ -989,11 +970,19 @@ public partial class MainWindow : Window
         return started;
     }
 
+    // The unprivileged GUI cannot read the root-owned profile. Only use the
+    // stable settings reference here. Never infer ownership from list selection.
+    private bool IsDaemonProfile(VpnConfig profile) =>
+        _serviceMode && ResolveProfile(AppSettings.Current.ServiceProfile)?.Id == profile.Id;
+
+    private bool _publishingEdit;
+
     private async Task EditProfile(VpnConfig p)
     {
+        if (_publishingEdit || _toggleBusy) return;
         long openedAtRevision = _profileRevision;
         var edited = await ConfigEditorWindow.ShowAsync(this, p);
-        if (edited == null) return;
+        if (edited == null || _publishingEdit || _toggleBusy) return;
         if (_profileRevision != openedAtRevision)
         {
             await Dialogs.InfoAsync(this, Loc.T("ProfileListChanged"), "Qeli");
@@ -1027,6 +1016,20 @@ public partial class MainWindow : Window
         }
         int idx = _profiles.IndexOf(p);
         if (idx < 0) return;
+        if (IsDaemonProfile(p))
+        {
+            _publishingEdit = true;
+            try
+            {
+                if (!await ApplyServiceSettings(selectedOverride: edited)) return;
+                if (openedAtRevision != _profileRevision)
+                {
+                    await Dialogs.InfoAsync(this, Loc.T("ProfileListChanged"), "Qeli");
+                    return;
+                }
+            }
+            finally { _publishingEdit = false; }
+        }
         var updated = _profiles.ToList();
         updated[idx] = edited;
         try { ProfileStore.Save(updated); }
@@ -1061,6 +1064,12 @@ public partial class MainWindow : Window
         if (_profileRevision != openedAtRevision)
         {
             await Dialogs.InfoAsync(this, Loc.T("ProfileListChanged"), "Qeli");
+            return;
+        }
+        if (_publishingEdit || _toggleBusy) return;
+        if (IsDaemonProfile(p))
+        {
+            await Dialogs.InfoAsync(this, Loc.T("ServiceProfileDeleteBlocked"), Loc.T("ServiceWord"));
             return;
         }
         // Tear down the tunnel FIRST if we're deleting the profile it's running on —
@@ -1367,7 +1376,7 @@ public partial class MainWindow : Window
         // can see. Every tap during that window started ANOTHER privileged helper, and the
         // queued ones then collided with the run already in flight. Disabling the button
         // for the duration also gives the feedback whose absence invited the extra taps.
-        if (_toggleBusy) return;
+        if (_toggleBusy || _publishingEdit) return;
         _toggleBusy = true;
         _statusAtToggle = _status;
         ConnectBtn.IsEnabled = false;

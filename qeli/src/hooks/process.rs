@@ -126,9 +126,13 @@ fn command_groups() -> &'static std::sync::Mutex<CommandGroups> {
 /// leaders remain owned/unreaped. Spawn/reap share this lock, preventing PGID reuse.
 #[cfg(all(target_os = "linux", feature = "server"))]
 pub(crate) fn stop_owned_groups() {
-    let mut owned = command_groups()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut owned = match command_groups().try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        // Another thread may be stalled in spawn. The process deadline must still
+        // end the worker, and signaling a group without ownership could target a reused ID.
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
     owned.closed = true;
     for group in owned.groups.drain() {
         unsafe {
@@ -714,14 +718,15 @@ mod tests {
         let mut command = shell_fixture(script, listener.local_addr().unwrap());
         let process = OwnedProcess::spawn(&mut command).unwrap();
         let leader = process.child.id().unwrap();
-        let task = tokio::spawn(collect(
-            process,
-            tokio::time::Instant::now() + Duration::from_secs(2),
-        ));
         let peer = witness(&listener).await;
         if exited_leader {
             leader_exited_but_not_reaped(leader).await;
         }
+        // Measure the collector's timeout once the fixture actually holds the pipe.
+        let task = tokio::spawn(collect(
+            process,
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        ));
         let output = tokio::time::timeout(DEADLINE, task)
             .await
             .unwrap()

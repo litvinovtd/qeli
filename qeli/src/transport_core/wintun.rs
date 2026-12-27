@@ -232,7 +232,7 @@ impl WintunPump {
         let downlink_slot = downlink_record_bytes.clamp(MIN_DOWNLINK_SLOT_BYTES, MAX_PACKET_BYTES);
         let downlink_capacity =
             (DOWNLINK_POOL_BYTES / downlink_slot).clamp(MIN_DOWNLINK_BUFFERS, MAX_DOWNLINK_BUFFERS);
-        let downlink_pool = BufferPool::new(downlink_capacity, downlink_slot)?;
+        let downlink_pool = BufferPool::new_downlink(downlink_capacity, downlink_slot)?;
         let stop = Arc::new(AtomicBool::new(false));
 
         let reader_session = session.clone();

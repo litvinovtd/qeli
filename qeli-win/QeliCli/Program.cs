@@ -101,7 +101,7 @@ Exit codes: 0 success, 2 usage, 3 config, 4 access, 5 busy, 6 timeout,
             }
             RequireAdministrator();
             if(args.Command=="run") return Foreground.Run(config,args,cancellation);
-            return ServiceCommands.Connect(WindowsAdapterPolicy.Snapshot(config,config.WindowsPersistentAdapter ? WindowsAdapterPolicy.Profiles : WindowsAdapterPolicy.Off),TimeSpan.FromSeconds(args.Timeout),cancellation);
+            return ServiceCommands.Connect(config,TimeSpan.FromSeconds(args.Timeout),cancellation);
         }
         RequireAdministrator();
         return args.Command switch {
@@ -133,11 +133,14 @@ Exit codes: 0 success, 2 usage, 3 config, 4 access, 5 busy, 6 timeout,
             if(file=="-" && config.WindowsPersistentAdapter && string.IsNullOrWhiteSpace(config.DevNode)
                 && (!config.CarriedKeys.TryGetValue("dev",out string? name) || string.IsNullOrWhiteSpace(name)))
                 throw new CliFailure(3,"unstable_adapter_identity","Persistent stdin profiles require an explicit dev_node/dev, or use a config file for stable adapter ownership.");
-            return config;
+            var effective = WindowsAdapterPolicy.Snapshot(config,
+                config.WindowsPersistentAdapter ? WindowsAdapterPolicy.Profiles : WindowsAdapterPolicy.Off);
+            WindowsAdapterPolicy.ValidateConnection(effective);
+            return effective;
         }
         catch(CliFailure) {throw;}
         catch(UnauthorizedAccessException) {throw;}
-        catch(Exception e) when(e is IOException or ArgumentException or FormatException or InvalidOperationException or System.Text.DecoderFallbackException)
+        catch(Exception e) when(e is InvalidDataException or IOException or ArgumentException or FormatException or InvalidOperationException or System.Text.DecoderFallbackException)
         {throw new CliFailure(3,"invalid_config","Cannot read a valid UTF-8 INI configuration (maximum 256 KiB). Check the file path and configuration fields.");}
     }
     internal static CliFailure Classify(Exception error)

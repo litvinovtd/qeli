@@ -37,7 +37,7 @@ class BuilderTests(unittest.TestCase):
             c=MagicMock()
             with patch.object(apk,"prepare_snapshot",return_value=DUMMY),patch.object(apk,"conn",return_value=c),patch.object(apk,"build") as build:
                 self.assertEqual(apk.main(args),0)
-                build.assert_called_once_with(c,c.open_sftp.return_value,release,DUMMY,props,offline=True,gradle_user_home=None,android_sdk="/root/android-sdk")
+                build.assert_called_once_with(c,c.open_sftp.return_value,release,DUMMY,props,offline=True,gradle_user_home=None,android_sdk=f"{apk.LAB_TOOLS}/android-sdk")
             c.open_sftp.return_value.close.assert_called_once();c.close.assert_called_once()
 
     def test_build_failure_closes_handles(self):

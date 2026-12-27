@@ -20,17 +20,21 @@ pub async fn dashboard(State(state): State<Arc<ServerState>>, headers: HeaderMap
         .replace("{{assetver}}", &crate::server::web::assets::asset_ver())
         .replace("{{page}}", "dashboard")
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
-        .replace("{{content}}", &content);
+        .replace("{{content}}", &content)
+        .replace(
+            "{{kick_dialog}}",
+            include_str!("../templates/kick_dialog.html"),
+        );
 
     Html(html).into_response()
 }
 #[cfg(test)]
 mod tests {
-    use super::DASHBOARD;
+    use super::{DASHBOARD, LAYOUT};
 
     #[test]
     fn roaming_rollout_uses_one_transport_aware_dashboard_contract() {
-        assert!(DASHBOARD.contains("Session roaming"));
+        assert!(DASHBOARD.contains("roamingLabel"));
         assert!(!DASHBOARD.contains("(experimental)"));
         assert!(DASHBOARD
             .contains("profile.enabled !== false && profile.roaming && profile.roaming.enabled"));
@@ -39,5 +43,39 @@ mod tests {
         assert!(DASHBOARD.contains("stats.active_candidates"));
         assert!(DASHBOARD.contains("stats.orphaned_sessions"));
         assert!(DASHBOARD.contains("Counters reset when the data-plane worker restarts"));
+    }
+
+    #[test]
+    fn operator_console_keeps_the_three_connection_views_and_live_actions() {
+        for marker in [
+            "selectConnections('inbound')",
+            "selectConnections('outbound')",
+            "selectConnections('peers')",
+            "api/usage/summary",
+            "api/transport/health",
+            "await qeliReadPeers(",
+            "api/logs/operations",
+            "api/client/profiles",
+            "limitLabel(c)",
+            "openTcpDetails(c)",
+            "kick(c)",
+            "saveBw()",
+            "dash-graph-controls",
+            "History period",
+        ] {
+            assert!(DASHBOARD.contains(marker), "missing {marker}");
+        }
+        for marker in [
+            "async function qeliReadPeers(",
+            "api/transport/peers?",
+            "qeli-settings-dialog",
+            "panel-settings-link",
+            "@click=\"downloadBackup()\"",
+            "@click=\"chooseRestore()\"",
+        ] {
+            assert!(LAYOUT.contains(marker), "missing {marker}");
+        }
+        assert!(!LAYOUT.contains("<details class=\"dash-actions-menu"));
+        assert!(!LAYOUT.contains("settingsTab === 'interface'"));
     }
 }

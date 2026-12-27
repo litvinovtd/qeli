@@ -54,6 +54,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
@@ -167,7 +168,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A saved profile. [text] is flat-INI (the `[qeli]` schema). */
-    private data class Profile(var name: String, var text: String)
+    private data class Profile(val name: String, val text: String, val id: UUID? = UUID.randomUUID())
 
     companion object {
         private const val MAX_LOG_LINES = DiagnosticLogStore.MAX_ENTRIES
@@ -1065,8 +1066,17 @@ ipv6 = auto
             } ?: throw IllegalArgumentException("empty file")
         }
 
+    private fun profileInUse(): Boolean =
+        isConnected || isConnecting || isDisconnecting || isTrustedPaused || connectRequest.isActive ||
+            when (VpnServiceImpl.liveStatus) {
+                VpnServiceImpl.STATUS_CONNECTING, VpnServiceImpl.STATUS_CONNECTED,
+                VpnServiceImpl.STATUS_DISCONNECTING, VpnServiceImpl.STATUS_WAITING_TRUSTED -> true
+                else -> false
+            }
+
     /** Validate a decrypted/plaintext backup JSON, confirm, then replace the profile set. */
     private fun confirmAndRestore(text: String) {
+        val openedAtRevision = profileRevision
         require(text.toByteArray(Charsets.UTF_8).size <= MAX_IMPORTED_FILE_BYTES) {
             "decrypted archive exceeds the supported size limit"
         }
@@ -1078,6 +1088,7 @@ ipv6 = auto
             "backup must contain 1..$MAX_IMPORTED_PROFILES profiles"
         }
         val candidate = ArrayList<Profile>(n)
+        val seen = mutableSetOf<UUID>()
         for (index in 0 until n) {
             val entry = entries.optJSONObject(index)
                 ?: throw IllegalArgumentException("profile ${index + 1} must be an object")
@@ -1093,7 +1104,7 @@ ipv6 = auto
                     error,
                 )
             }
-            candidate.add(Profile(name, stored))
+            candidate.add(Profile(name, stored, ProfileStore.portableId(entry, seen)))
         }
         val restoredActive = ProfileStore.readActiveProfileIndex(root, n)
         MaterialAlertDialogBuilder(this)
@@ -1101,6 +1112,12 @@ ipv6 = auto
             .setMessage(getString(R.string.restore_confirm, n))
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.restore_profiles) { _, _ ->
+                if (profileRevision != openedAtRevision || profileInUse()) {
+                    val message = if (profileRevision != openedAtRevision) R.string.profile_changed_during_edit
+                        else R.string.profile_in_use
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
                 // Restore is the explicit, confirmed replacement path for an unreadable store.
                 try { persistCandidate(candidate, restoredActive, replacingUnreadableStore = true) }
                 catch (error: Exception) {
@@ -1157,13 +1174,14 @@ ipv6 = auto
                 }
                 val storedActive = ProfileStore.readActiveProfileIndex(root, arr.length())
                 val loaded = ArrayList<Profile>(arr.length())
+                val seen = mutableSetOf<UUID>()
                 for (i in 0 until arr.length()) {
                     val p = arr.getJSONObject(i)
                     val name = p.optString("name", "profile")
                     val stored = storedProfileText(p)
                     validateProfileForStorage(name, stored, "profile ${i + 1}")
                     VpnConfig.parse(stored)
-                    loaded.add(Profile(name, stored))
+                    loaded.add(Profile(name, stored, ProfileStore.portableId(p, seen)))
                 }
                 // Commit only after every entry parsed and validated. A corrupt tail must not
                 // replace a previously usable in-memory set with a partial prefix.
@@ -1251,6 +1269,14 @@ ipv6 = auto
         } catch (error: ProfileStore.SecureStore.StaleVersionException) {
             throw IllegalStateException(getString(R.string.profile_store_stale), error)
         }
+        // Keep in-flight measurements for unchanged rows. A replaced or moved
+        // profile cannot inherit a latency or the previous request's pending state.
+        for (index in profiles.indices) {
+            if (profiles[index] !== items.getOrNull(index)) {
+                reach.remove(index)
+                pingRequests.invalidate(index)
+            }
+        }
         observedProfileVersion = updated
         profileStoreLoadRejected = false
         profileRevision++
@@ -1268,7 +1294,7 @@ ipv6 = auto
         val arr = JSONArray()
         for ((index, p) in items.withIndex()) {
             validateProfileForStorage(p.name, p.text, "profile ${index + 1}")
-            arr.put(JSONObject().put("name", p.name).put("cfg", p.text))
+            arr.put(ProfileStore.portableEntry(p.name, p.text, p.id))
         }
         val encoded = JSONObject().put("active", selectedIndex).put("profiles", arr).toString()
         require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_IMPORTED_FILE_BYTES) {
@@ -1301,8 +1327,7 @@ ipv6 = auto
         val initialConfigText = editing?.text ?: TEMPLATE
         dlgBinding.editJson.setText(initialConfigText)
         val roamingPolicies = listOf("auto", "required", "off")
-        val initialRoaming = runCatching { VpnConfig.parse(initialConfigText).roaming }.getOrDefault("auto")
-        dlgBinding.spinnerRoaming.setSelection(roamingPolicies.indexOf(initialRoaming).coerceAtLeast(0))
+        var displayedRoaming = 0
 
         val peerDirectSupported = ConfigCore.supportsField("peer_direct")
         dlgBinding.peerDirectOptions.visibility = if (peerDirectSupported) View.VISIBLE else View.GONE
@@ -1314,32 +1339,47 @@ ipv6 = auto
                 ConfigCore.readProfileValues(dlgBinding.editJson.text.toString())
             }.getOrNull()
             syncingPeerOptions = true
+            if (values != null) {
+                val position = roamingPolicies.indexOf(values.optString("roaming", "auto"))
+                if (position >= 0) {
+                    displayedRoaming = position
+                    dlgBinding.spinnerRoaming.setSelection(position)
+                }
+            }
             dlgBinding.peerDirect.isChecked = values?.optBoolean("peer_direct") == true
             dlgBinding.peerDirectIdle.isChecked = values?.optBoolean("peer_direct_idle") == true
             dlgBinding.peerDirect.isEnabled = values != null
             dlgBinding.peerDirectIdle.isEnabled = values != null && dlgBinding.peerDirect.isChecked
             syncingPeerOptions = false
         }
-        if (peerDirectSupported) {
-            fun updatePeerOption(key: String, enabled: Boolean) {
-                if (syncingPeerOptions) return
-                try {
-                    val current = dlgBinding.editJson.text.toString()
-                    val updated = ConfigCore.patchProfileFlag(current, key, enabled)
-                    if (updated != current) dlgBinding.editJson.setText(updated)
-                } catch (e: Exception) {
-                    Toast.makeText(this, getString(R.string.invalid_config, e.message ?: ""), Toast.LENGTH_LONG).show()
-                }
-                dlgBinding.editJson.removeCallbacks(syncPeerOptions)
-                syncPeerOptions.run()
+        fun updateOption(key: String, value: Any) {
+            if (syncingPeerOptions) return
+            try {
+                val current = dlgBinding.editJson.text.toString()
+                val updated = ConfigCore.patchProfileValue(current, key, value)
+                if (updated != current) dlgBinding.editJson.setText(updated)
+            } catch (e: Exception) {
+                Toast.makeText(this, getString(R.string.invalid_config, e.message ?: ""), Toast.LENGTH_LONG).show()
             }
-            dlgBinding.peerDirect.setOnCheckedChangeListener { _, checked -> updatePeerOption("peer_direct", checked) }
-            dlgBinding.peerDirectIdle.setOnCheckedChangeListener { _, checked -> updatePeerOption("peer_direct_idle", checked) }
-            dlgBinding.editJson.doAfterTextChanged {
-                dlgBinding.editJson.removeCallbacks(syncPeerOptions)
-                dlgBinding.editJson.postDelayed(syncPeerOptions, 180)
-            }
+            dlgBinding.editJson.removeCallbacks(syncPeerOptions)
             syncPeerOptions.run()
+        }
+        if (peerDirectSupported) {
+            dlgBinding.peerDirect.setOnCheckedChangeListener { _, checked -> updateOption("peer_direct", checked) }
+            dlgBinding.peerDirectIdle.setOnCheckedChangeListener { _, checked -> updateOption("peer_direct_idle", checked) }
+        }
+        dlgBinding.editJson.doAfterTextChanged {
+            dlgBinding.editJson.removeCallbacks(syncPeerOptions)
+            dlgBinding.editJson.postDelayed(syncPeerOptions, 180)
+        }
+        syncPeerOptions.run()
+        dlgBinding.spinnerRoaming.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position != displayedRoaming && position == dlgBinding.spinnerRoaming.selectedItemPosition) {
+                    updateOption("roaming", roamingPolicies[position])
+                }
+            }
         }
 
         val dialog = MaterialAlertDialogBuilder(this)
@@ -1352,14 +1392,16 @@ ipv6 = auto
         dialog.show()
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val cfgText = dlgBinding.editJson.text.toString()
-            val roamingPolicy = roamingPolicies.getOrElse(dlgBinding.spinnerRoaming.selectedItemPosition) { "auto" }
             val cfg = try {
-                VpnConfig.parse(cfgText).copy(roaming = roamingPolicy).also { it.validate() }
+                VpnConfig.parse(cfgText)
             } catch (e: Exception) {
                 Toast.makeText(this, getString(R.string.invalid_config, e.message ?: ""), Toast.LENGTH_LONG).show(); return@setOnClickListener
             }
-            // The form owns roaming; canonical INI keeps every modelled/carried portable key.
-            val iniText = cfg.toIni()
+            // The text is authoritative even when Save precedes a delayed control refresh.
+            val iniText = try { cfg.toIni() } catch (e: Exception) {
+                Toast.makeText(this, getString(R.string.invalid_config, e.message ?: ""), Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             var name = dlgBinding.editName.text.toString().trim()
             if (name.isBlank()) name = cfg.serverAddress.ifBlank { getString(R.string.profile_fallback_name) }
             if (profileRevision != openedAtRevision) {
@@ -1367,10 +1409,10 @@ ipv6 = auto
                 return@setOnClickListener
             }
             val reconnectNeeded = editing != null && index == activeIndex &&
-                editing.text != iniText && (isConnected || isConnecting || isTrustedPaused)
-            val candidate = profiles.map { it.copy() }.toMutableList()
+                editing.text != iniText && profileInUse()
+            val candidate = profiles.toMutableList()
             if (index < 0) candidate.add(Profile(name, iniText))
-            else candidate[index] = Profile(name, iniText)
+            else candidate[index] = candidate[index].copy(name = name, text = iniText)
             val candidateActive = if (index < 0) activeAfterAdd(candidate.size) else activeIndex
             try {
                 persistCandidate(candidate, candidateActive)
@@ -1430,7 +1472,7 @@ ipv6 = auto
             val cfg = VpnConfig.fromQeliUri(raw).also { it.validate() }
             val label = cfg.carriedKeys["name"]?.takeIf { it.isNotBlank() } ?: cfg.serverAddress
             val ini = cfg.toIni(label)
-            val candidate = profiles.map { it.copy() }.toMutableList()
+            val candidate = profiles.toMutableList()
             candidate.add(Profile(label, ini))
             val candidateActive = activeAfterAdd(candidate.size)
             persistCandidate(candidate, candidateActive)
@@ -1473,7 +1515,7 @@ ipv6 = auto
                 // Stored verbatim: what parsed is already INI, so re-emitting it through `toIni`
                 // would only drop the author's comments and ordering for no gain.
                 val label = commentLabel(content).orEmpty().ifBlank { cfg.serverAddress }
-                val candidate = profiles.map { it.copy() }.toMutableList()
+                val candidate = profiles.toMutableList()
                 candidate.add(Profile(label, text))
                 val candidateActive = activeAfterAdd(candidate.size)
                 persistCandidate(candidate, candidateActive)
@@ -1805,10 +1847,10 @@ ipv6 = auto
             // Switching the active profile is refused while a tunnel is up — it would tear
             // down a live connection on a single tap. Dim the other rows so it reads as
             // unavailable before the tap, but keep them clickable so the tap can explain why.
-            val locked = (isConnected || isConnecting || isDisconnecting || isTrustedPaused) && i != activeIndex
+            val locked = profileInUse() && i != activeIndex
             row.root.alpha = if (locked) 0.45f else 1f
             row.root.setOnClickListener {
-                if (locked) {
+                if (i != activeIndex && profileInUse()) {
                     Toast.makeText(this, getString(R.string.switch_blocked), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
@@ -1882,7 +1924,7 @@ ipv6 = auto
      * Per-app split tunnel picker for a profile. Lets the user choose a routing mode
      * (all / only-selected / all-except-selected) and tick the apps it applies to. The
      * choice is stored back into the profile's INI (`apps_mode` + `apps` keys) so it
-     * travels with backup/share and is applied by [QeliService] at establish().
+     * travels with backups and INI files. Share links omit local application identifiers.
      */
     private fun showAppsDialog(i: Int) {
         val profile = profiles.getOrNull(i) ?: return
@@ -1921,8 +1963,6 @@ ipv6 = auto
             addView(rgMode); addView(scroll)
         }
 
-        rgMode.setOnCheckedChangeListener { _, id -> setListEnabled(id != rbAll.id) }
-
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.per_app_title)
             .setView(root)
@@ -1935,12 +1975,11 @@ ipv6 = auto
                 }
                 val mode = when (rgMode.checkedRadioButtonId) { rbInc.id -> "include"; rbExc.id -> "exclude"; else -> "all" }
                 val sel = checks.filterValues { it.isChecked }.keys.sorted()
-                val candidate = profiles.map { it.copy() }.toMutableList()
+                val candidate = profiles.toMutableList()
                 val reconnectNeeded: Boolean
                 try {
-                    candidate[i].text = ProfileAppsEditor.replace(profile.text, mode, sel)
-                    reconnectNeeded = i == activeIndex && candidate[i].text != profile.text &&
-                        (isConnected || isConnecting || isTrustedPaused)
+                    candidate[i] = profile.copy(text = ProfileAppsEditor.replace(profile.text, mode, sel))
+                    reconnectNeeded = i == activeIndex && candidate[i].text != profile.text && profileInUse()
                     VpnConfig.parse(candidate[i].text)
                     persistCandidate(candidate, activeIndex)
                 } catch (e: Exception) {
@@ -1956,7 +1995,15 @@ ipv6 = auto
             }
             .create()
         dialog.show()
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).isEnabled = false
+        val save = dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
+        fun updateSave() {
+            save.isEnabled = appsLoaded && (rgMode.checkedRadioButtonId == rbAll.id || checks.values.any { it.isChecked })
+        }
+        rgMode.setOnCheckedChangeListener { _, id ->
+            setListEnabled(id != rbAll.id)
+            updateSave()
+        }
+        updateSave()
 
         // Preserve configured packages that are uninstalled/hidden from this inventory.
         // A round trip through this editor must not silently broaden a per-app profile.
@@ -1974,12 +2021,13 @@ ipv6 = auto
                     isChecked = startSel.contains(app.pkg)
                     isEnabled = rgMode.checkedRadioButtonId != rbAll.id
                 }
+                cb.setOnCheckedChangeListener { _, _ -> updateSave() }
                 checks[app.pkg] = cb
                 listBox.addView(cb)
             }
             if (apps.isEmpty()) listBox.addView(TextView(this@MainActivity).apply { text = getString(R.string.no_apps_found) })
             appsLoaded = true
-            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).isEnabled = true
+            updateSave()
         }
         dialog.setOnDismissListener { enumeration.cancel() }
     }
@@ -2026,7 +2074,7 @@ ipv6 = auto
         val p = profiles.getOrNull(i) ?: return
         val name = getString(R.string.duplicate_suffix, p.name)
         try {
-            val candidate = profiles.map { it.copy() }.toMutableList()
+            val candidate = profiles.toMutableList()
             candidate.add(i + 1, Profile(name, p.text))
             // Insertion before the active row must retain the same active profile.
             val candidateActive = if (activeIndex > i) activeIndex + 1 else activeIndex
@@ -2047,13 +2095,13 @@ ipv6 = auto
      * become a back-door profile switch on a live connection.
      */
     private fun activeAfterAdd(candidateSize: Int): Int =
-        if (isConnected || isConnecting || isDisconnecting || isTrustedPaused) activeIndex
+        if (profileInUse()) activeIndex
         else candidateSize - 1
 
     private fun moveProfile(i: Int, delta: Int) {
         val j = i + delta
         if (j < 0 || j >= profiles.size) return
-        val candidate = profiles.map { it.copy() }.toMutableList()
+        val candidate = profiles.toMutableList()
         val moved = candidate.removeAt(i)
         candidate.add(j, moved)
         val candidateActive = when (activeIndex) { i -> j; j -> i; else -> activeIndex }
@@ -2126,7 +2174,11 @@ ipv6 = auto
                 }
                 val currentIndex = profiles.indexOfFirst { it === p }
                 if (currentIndex < 0) return@setPositiveButton
-                val candidate = profiles.map { it.copy() }.toMutableList()
+                if (currentIndex == activeIndex && profileInUse()) {
+                    Toast.makeText(this, R.string.profile_in_use, Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val candidate = profiles.toMutableList()
                 candidate.removeAt(currentIndex)
                 if (candidate.isEmpty()) {
                     candidate.add(Profile(getString(R.string.default_profile_name), TEMPLATE))
@@ -2222,20 +2274,30 @@ ipv6 = auto
         val target = PingPolicy.target(connected, cfg.isUdp, cfg.serverAddress, cfg.port, session.gateway)
         reach[index] = PingPolicy.CHECKING
         launchReachabilityProbe(manual) {
-            val measured = withReachabilityProbeSlot {
-                when (target.kind) {
-                    PingPolicy.Kind.TUNNEL_ICMP -> getSystemService(ConnectivityManager::class.java)?.let {
-                        TunnelPing.measure(it, session.localIp, target.host)
-                    } ?: -1L
-                    PingPolicy.Kind.SERVER_TCP -> tcpPing(target.host, cfg.port)
-                    PingPolicy.Kind.SERVER_UDP -> udpPing(cfg, target.host)
+            try {
+                val measured = withReachabilityProbeSlot {
+                    when (target.kind) {
+                        PingPolicy.Kind.TUNNEL_ICMP -> getSystemService(ConnectivityManager::class.java)?.let {
+                            TunnelPing.measure(it, session.localIp, target.host)
+                        } ?: -1L
+                        PingPolicy.Kind.SERVER_TCP -> tcpPing(target.host, cfg.port)
+                        PingPolicy.Kind.SERVER_UDP -> udpPing(cfg, target.host)
+                    }
                 }
-            }
-            if (epoch == reachEpoch && !isDisconnecting && session == pingSession()
-                && pingRequests.current(index, ticket) && profiles.getOrNull(index) === profile) {
-                reach[index] = PingPolicy.result(target, measured)
-                if (binding.viewProfiles.visibility == View.VISIBLE) renderProfileList()
-                if (activeIndex == index) renderActiveProfile()
+                if (epoch == reachEpoch && !isDisconnecting && session == pingSession()
+                    && pingRequests.current(index, ticket) && profiles.getOrNull(index) === profile) {
+                    reach[index] = PingPolicy.result(target, measured)
+                    if (binding.viewProfiles.visibility == View.VISIBLE) renderProfileList()
+                    if (activeIndex == index) renderActiveProfile()
+                }
+            } finally {
+                // A cancelled or superseded worker must not leave the row spinning
+                // or clear the result of a newer manual request.
+                if (pingRequests.current(index, ticket) && reach[index] == PingPolicy.CHECKING) {
+                    reach.remove(index)
+                    if (binding.viewProfiles.visibility == View.VISIBLE) renderProfileList()
+                    if (activeIndex == index) renderActiveProfile()
+                }
             }
         }
     }

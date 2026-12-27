@@ -94,7 +94,7 @@ pub(crate) struct ServerHello<'a> {
     pub(crate) group: u16,
     pub(crate) key_share: &'a [u8],
     pub(crate) session_id: &'a [u8],
-    #[cfg(any(test, feature = "server"))]
+    #[cfg(feature = "server")]
     pub(crate) key_share_first: bool,
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn decode_server_hello(msg: &[u8]) -> io::Result<ServerHello<'_>> {
     }
     let mut version = false;
     let mut share = None;
-    #[cfg(any(test, feature = "server"))]
+    #[cfg(feature = "server")]
     let mut key_share_first = false;
     while offset < msg.len() {
         if msg.len() - offset < 4 {
@@ -143,7 +143,7 @@ pub(crate) fn decode_server_hello(msg: &[u8]) -> io::Result<ServerHello<'_>> {
                 if key_len != expected || data.len() != 4 + key_len {
                     return Err(ierr("invalid ServerHello key_share length"));
                 }
-                #[cfg(any(test, feature = "server"))]
+                #[cfg(feature = "server")]
                 {
                     key_share_first = !version;
                 }
@@ -167,12 +167,12 @@ pub(crate) fn decode_server_hello(msg: &[u8]) -> io::Result<ServerHello<'_>> {
         group,
         key_share,
         session_id: &msg[39..39 + sid_len],
-        #[cfg(any(test, feature = "server"))]
+        #[cfg(feature = "server")]
         key_share_first,
     })
 }
 
-#[cfg(any(test, feature = "server"))]
+#[cfg(feature = "server")]
 pub(crate) fn parse_server_hello(msg: &[u8]) -> io::Result<(Suite, u16, Vec<u8>)> {
     let parsed = decode_server_hello(msg)?;
     Ok((parsed.suite, parsed.group, parsed.key_share.to_vec()))
@@ -188,18 +188,6 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     sni: &str,
 ) -> io::Result<EstablishedTls> {
     client_handshake_inner(stream, ephemeral, session_id, sni, false, "", 0).await
-}
-
-/// REALITY-TLS handshake with a single-segment, X25519-only ClientHello.
-/// Intended for paths whose DPI drops the tail of the browser-sized hybrid
-/// ClientHello before the server can read the REALITY discriminator.
-pub async fn client_handshake_compact<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    ephemeral: Keypair,
-    session_id: [u8; 32],
-    sni: &str,
-) -> io::Result<EstablishedTls> {
-    client_handshake_inner(stream, ephemeral, session_id, sni, true, "", 0).await
 }
 
 /// REALITY-TLS handshake with optional ClientHello write splitting. The bytes
@@ -676,28 +664,13 @@ mod tests {
     }
 
     async fn handshake_policy_interop_with_rustls(compact: bool) {
-        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-        use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // On-the-fly self-signed cert for the borrowed domain. The client does not
-        // validate it; rustls just needs a cert to complete the handshake.
-        let gen =
-            rcgen::generate_simple_self_signed(vec!["www.microsoft.com".to_string()]).unwrap();
-        let cert_der = gen.cert.der().clone();
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(gen.signing_key.serialize_der()));
-
-        // TLS 1.3 only, AES-128-GCM only (what our record layer implements).
-        let mut provider = crate::crypto::tls_ring_provider();
-        provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256];
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert_der], key)
-            .unwrap();
-        config.send_tls13_tickets = 0; // keep the post-handshake stream to app-data only
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        // Exercise the configured production rustls termination path for both
+        // ClientHello policies, including its post-handshake records.
+        let config = super::super::server::make_server_config("www.microsoft.com")
+            .expect("REALITY rustls config");
+        let acceptor = tokio_rustls::TlsAcceptor::from(config);
 
         let (mut client_io, server_io) = tokio::io::duplex(32 * 1024);
         let server = tokio::spawn(async move {

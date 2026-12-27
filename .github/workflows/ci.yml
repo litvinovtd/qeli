@@ -546,6 +546,7 @@ jobs:
           python3 scripts/check_panel.py
           node scripts/test_panel_editors.cjs
           node scripts/test_panel_contracts.cjs
+          node scripts/test_panel_catalog.cjs
       - name: embedded panel CSS is current
         run: |
           cd qeli/web-assets
@@ -590,7 +591,7 @@ jobs:
       # of every known release; `allow-snapshots: false` keeps it to released versions.
       # Pinned by SHA like every other action here. (Audit 2026-08-04.)
       - name: Validate the Gradle wrapper
-        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Resolve opt-in release test dependencies under strict locking
         working-directory: qeli-android
         shell: bash
@@ -692,7 +693,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Validate the Gradle wrapper
-        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
           toolchain: 1.97.0
@@ -1103,15 +1104,20 @@ jobs:
           test -x "$QELI_ROUTER_RUSTC"
           export RUSTC="$QELI_ROUTER_RUSTC"
           export CARGO_TARGET_DIR="$PWD/target" CARGO_BUILD_BUILD_DIR="$PWD/target"
+          # Keep native Zig pinned and drop only its ignored -Wl,-O1 option.
+          install -m 700 ../scripts/router_zig.py "$RUNNER_TEMP/qeli-router-zig"
+          export CARGO_ZIGBUILD_PYTHON_PATH=/bin/false
+          export CARGO_ZIGBUILD_ZIG_PATH="$RUNNER_TEMP/qeli-router-zig"
+          QELI_ROUTER_FEATURES="$(python3 ../scripts/router_toolchain.py --print-features '${{ matrix.target }}')"
           sed -i 's/^crate-type = \["rlib", "cdylib", "staticlib"\]$/crate-type = ["rlib"]/' Cargo.toml
           grep -qxF 'crate-type = ["rlib"]' Cargo.toml
           if [ "${{ matrix.arch }}" = "mipsel" ]; then
             RUSTFLAGS='-C link-arg=-msoft-float' cargo +${{ matrix.toolchain }} zigbuild --locked --jobs 1 -Z build-std=std,panic_abort \
-              --release --bin qeli-client --no-default-features --features client-bin \
+              --release --bin qeli-client --no-default-features --features "$QELI_ROUTER_FEATURES" \
               --target ${{ matrix.target }}
           else
             RUSTFLAGS='' cargo +${{ matrix.toolchain }} zigbuild --locked --jobs 1 \
-              --release --bin qeli-client --no-default-features --features client-bin,experimental-peer-client \
+              --release --bin qeli-client --no-default-features --features "$QELI_ROUTER_FEATURES" \
               --target ${{ matrix.target }}
           fi
       - name: Verify static target ELF

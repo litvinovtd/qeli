@@ -129,7 +129,7 @@ data class VpnConfig(
     // Stealth (Phase 2): rate-cap the data plane + cover under load. TCP-only.
     val shapingStealth: Boolean = ConfigDefaults.shapingStealth,
     val shapingStealthRateMbps: Int = ConfigDefaults.shapingStealthRateMbps,
-    // ── per-app split tunnel (Android-only extra; the Rust/desktop clients ignore these) ──
+    // ── per-app split tunnel (portable list, platform-specific identifiers) ──
     // "all" = every app uses the VPN (default). "include" = ONLY [apps] are tunnelled.
     // "exclude" = every app EXCEPT [apps]. [apps] holds Android package names.
     val appsMode: String = ConfigDefaults.appsMode,             // "all" | "include" | "exclude"
@@ -212,7 +212,11 @@ data class VpnConfig(
 
     /** Validation and serialization use the Rust document service; fromIni can open a draft. */
     fun validate() { ConfigProjection.operation(this,"validate") }
-    val peerDirectEnabled: Boolean get() = carriedKeys["peer_direct"] == "true"
+    val peerDirectEnabled: Boolean
+        get() = when (carriedKeys["peer_direct"]?.trim()?.lowercase()) {
+            "true", "1", "yes", "on" -> true
+            else -> false
+        }
 
     fun toQeliUri(name: String? = null): String = ConfigProjection.operation(this,"uri",name).getString("text")
     fun toIni(label: String? = null): String = ConfigProjection.operation(this,"export",label).getString("text")

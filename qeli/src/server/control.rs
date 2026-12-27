@@ -271,6 +271,9 @@ pub struct BlockedInfo {
 pub struct ClientInfo {
     pub profile: String,
     pub username: String,
+    /// Omitted by older workers. A legacy client cannot receive a reconnect policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kick_reconnect_supported: Option<bool>,
     /// Stable primary address retained for older clients of the control API.
     pub ip: String,
     /// Every address assigned to this session, in deterministic IPv4/IPv6 order.
@@ -431,16 +434,22 @@ async fn handle_control(
         match request {
             Ok(req) if is_durable_mutation(&req.cmd) => {
                 static WRITES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-                run_user_transaction(&WRITES, async move { dispatch(req, &state).await })
-                    .await
-                    .unwrap_or_else(|error| Response {
-                        ok: false,
-                        error: Some(error),
-                        clients: None,
-                        message: None,
-                    })
+                // Dispatch contains the futures of all command branches. Keep
+                // that large state off the transaction's stack as it moves
+                // through the audit scope and the blocking executor.
+                run_user_transaction(
+                    &WRITES,
+                    async move { Box::pin(dispatch(req, &state)).await },
+                )
+                .await
+                .unwrap_or_else(|error| Response {
+                    ok: false,
+                    error: Some(error),
+                    clients: None,
+                    message: None,
+                })
             }
-            Ok(req) => dispatch(req, &state).await,
+            Ok(req) => Box::pin(dispatch(req, &state)).await,
             Err(e) => Response {
                 ok: false,
                 error: Some(format!("invalid JSON: {}", e)),
@@ -462,6 +471,7 @@ async fn handle_control(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionKick {
     Administrative,
+    AllowReconnect,
     AccessRevoked,
 }
 
@@ -534,9 +544,12 @@ async fn finish_kicks(batch: Vec<ProfileKicks>) -> usize {
     {
         let mut deliveries = tokio::task::JoinSet::new();
         for (_, kicked) in &batch {
-            for (session, _) in kicked {
+            for (session, reason) in kicked {
                 let session = session.clone();
-                deliveries.spawn(async move { session.send_administrative_kick().await });
+                let reconnect_allowed = *reason == SessionKick::AllowReconnect;
+                deliveries.spawn(async move {
+                    session.send_administrative_kick(reconnect_allowed).await
+                });
             }
         }
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -578,10 +591,10 @@ pub(super) async fn apply_user_policy_to_sessions(state: &Arc<ServerState>) -> u
             let mut by_user: std::collections::HashMap<&str, Vec<_>> =
                 std::collections::HashMap::new();
             for (&ip, session) in &sessions.by_ip {
-                let Some(user) = users
-                    .find_user(&session.username)
-                    .filter(|user| user.allowed_on_profile(&profile.name))
-                else {
+                let Some(user) = users.find_user(&session.username).filter(|user| {
+                    user.allowed_on_profile(&profile.name)
+                        && user.permits_session_at(crate::server::usage::now_unix())
+                }) else {
                     denied.push((ip, SessionKick::AccessRevoked));
                     continue;
                 };
@@ -1113,19 +1126,66 @@ pub(crate) struct AccountSessions {
     pub(crate) addresses: std::collections::BTreeSet<std::net::IpAddr>,
 }
 
+pub(crate) const ACCOUNT_SESSIONS_PAGED: &str = "account session snapshot requires paged clients";
+
+#[derive(Default)]
+struct AccountSnapshot {
+    accounts: std::collections::BTreeMap<String, AccountSessions>,
+    estimated_bytes: usize,
+}
+
+impl AccountSnapshot {
+    fn add(&mut self, username: &str, addresses: impl Iterator<Item = std::net::IpAddr>) -> bool {
+        let account = self.accounts.entry(username.to_owned()).or_insert_with(|| {
+            // The account JSON is itself encoded as a string in the control
+            // envelope. Four times the name length bounds double escaping.
+            self.estimated_bytes += username.len() * 4 + 64;
+            AccountSessions::default()
+        });
+        account.count += 1;
+        for address in addresses {
+            if account.addresses.insert(address) {
+                self.estimated_bytes += 64;
+            }
+        }
+        self.estimated_bytes <= MAX_RESPONSE / 2
+    }
+}
+
 async fn account_sessions(
     state: &ServerState,
-) -> std::collections::BTreeMap<String, AccountSessions> {
+) -> Result<std::collections::BTreeMap<String, AccountSessions>, &'static str> {
     let profiles = state.profiles.read().await;
-    let mut accounts = std::collections::BTreeMap::<String, AccountSessions>::new();
+    let mut snapshot = AccountSnapshot::default();
     for profile in profiles.values() {
         for session in profile.sessions.read().await.by_ip.values() {
-            let account = accounts.entry(session.username.clone()).or_default();
-            account.count += 1;
-            account.addresses.extend(session.assigned_addresses());
+            if !snapshot.add(&session.username, session.assigned_addresses()) {
+                return Err(ACCOUNT_SESSIONS_PAGED);
+            }
         }
     }
-    accounts
+    Ok(snapshot.accounts)
+}
+
+#[cfg(test)]
+#[test]
+fn account_snapshot_requests_paged_fallback_before_ipc_limit() {
+    let mut snapshot = AccountSnapshot::default();
+    let ip = "2001:db8::1".parse().unwrap();
+    assert!(snapshot.add("alice", std::iter::once(ip)));
+    assert!(snapshot.add("alice", std::iter::once(ip)));
+    assert_eq!(snapshot.accounts["alice"].count, 2);
+    let mut accepted = 0;
+    for id in 0..100_000 {
+        if !snapshot.add(&format!("user-{id:059}"), std::iter::once(ip)) {
+            break;
+        }
+        accepted += 1;
+    }
+    assert!(accepted > 0 && accepted < 100_000);
+    let inner = serde_json::to_string(&snapshot.accounts).unwrap();
+    let wire = serde_json::json!({"ok":true,"message":inner}).to_string();
+    assert!(wire.len() < MAX_RESPONSE);
 }
 
 pub(crate) fn validate_client_controls(
@@ -1286,6 +1346,7 @@ fn client_info(profile: String, ip: String, session: &super::SessionShared) -> C
     ClientInfo {
         profile,
         username: session.username.clone(),
+        kick_reconnect_supported: Some(session.management_v1),
         ip,
         addresses: session
             .assigned_addresses()
@@ -1405,6 +1466,514 @@ async fn client_list(state: &ServerState, request: &Request) -> Response {
     }
 }
 
+async fn reload_user_state(req: Request, state: &Arc<ServerState>) -> Response {
+    let result = async {
+        let expected = req
+            .user_state
+            .ok_or_else(|| anyhow::anyhow!("user state required"))?;
+        anyhow::ensure!(
+            state.config.auth.users_file == expected.users_file,
+            "auth.users_file has changed. Restart the VPN worker to apply the new users file."
+        );
+        anyhow::ensure!(
+            super::reload_on_sighup(state).await,
+            "VPN worker rejected the users reload. Check the server logs."
+        );
+        let users = state.users_db.read().await;
+        let live = users
+            .users
+            .iter()
+            .find(|user| user.username == req.username);
+        let applied = match expected.expected {
+            ExpectedUserState::Enabled { enabled } => {
+                live.is_some_and(|user| user.enabled == enabled)
+            }
+            ExpectedUserState::Revision { revision } => {
+                live.is_some_and(|user| crate::web::api::user_revision(user) == revision)
+            }
+            ExpectedUserState::Deleted { deleted } => deleted && live.is_none(),
+            ExpectedUserState::Group {
+                group_name,
+                expected_group,
+            } => users.groups.get(&group_name) == expected_group.as_ref(),
+        };
+        anyhow::ensure!(
+            applied,
+            "VPN worker did not load the requested user or group state"
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    Response {
+        ok: result.is_ok(),
+        error: result.err().map(|error| error.to_string()),
+        clients: None,
+        message: None,
+    }
+}
+
+async fn disable_user(req: Request, state: &Arc<ServerState>) -> Response {
+    if req.username.is_empty() {
+        return Response {
+            ok: false,
+            error: Some("username required".into()),
+            clients: None,
+            message: None,
+        };
+    }
+
+    // Re-read under the lock and apply the change there: this worker's copy may
+    // be older than the file (the supervisor/CLI also write it).
+    let (disabled, save_err) = {
+        let auth_config = state.live_auth_config.read().await;
+        let mut config = state.config.clone();
+        config.auth = auth_config.clone();
+        let users_file = config.auth.users_file.clone();
+        let mut users = state.users_db.write().await;
+        match crate::web::api::audited_users_update(&users_file, &config, |db| {
+            let found = match external_or_inline_user(db, &config, &req.username) {
+                Some(u) => {
+                    u.enabled = false;
+                    true
+                }
+                None => false,
+            };
+            let effective = crate::server::effective_users_from_external(&config, db.clone())?;
+            Ok((found, effective))
+        }) {
+            Ok((_fresh, (found, effective))) => {
+                *users = effective;
+                (found, None)
+            }
+            Err(e) => {
+                log::error!("Failed to save users file after disable: {}", e);
+                (true, Some(users_write_failure(&config, &mut users, &e)))
+            }
+        }
+    };
+
+    if !disabled {
+        return Response {
+            ok: false,
+            error: Some(format!("user '{}' not found in users file", req.username)),
+            clients: None,
+            message: None,
+        };
+    }
+
+    // Revoke every affected session before delivering terminal messages.
+    let target_profiles: Vec<Arc<ProfileRuntime>> =
+        state.profiles.read().await.values().cloned().collect();
+    let total_kicked =
+        kick_user_on_profiles(&target_profiles, &req.username, SessionKick::AccessRevoked).await;
+
+    match save_err {
+        Some(e) => Response {
+            ok: false,
+            error: Some(format!(
+                "disable update for '{}' could not be confirmed; {} current session(s) were kicked ({})",
+                req.username, total_kicked, e
+            )),
+            clients: None,
+            message: None,
+        },
+        None => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(format!(
+                "user '{}' disabled — {} session(s) kicked",
+                req.username, total_kicked
+            )),
+        },
+    }
+}
+
+async fn update_user_limit(req: Request, state: &Arc<ServerState>) -> Response {
+    let patch = if req.cmd != "set-limit" {
+        let patch = req.limit_patch.clone().unwrap_or(serde_json::Value::Null);
+        if let Err(error) = validate_limit_patch(&patch) {
+            return Response {
+                ok: false,
+                error: Some(error),
+                clients: None,
+                message: None,
+            };
+        }
+        Some(patch)
+    } else {
+        None
+    };
+    if req.username.is_empty() {
+        return Response {
+            ok: false,
+            error: Some("username required".into()),
+            clients: None,
+            message: None,
+        };
+    }
+    let (revision, save_err) = {
+        let auth_config = state.live_auth_config.read().await;
+        if req.cmd == "patch-current-limit"
+            && req.expected_users_file.as_deref() != Some(auth_config.users_file.as_str())
+        {
+            return Response {
+                ok: false,
+                error: Some(
+                    "auth.users_file has changed. Restart the VPN worker to apply the new users file."
+                        .into(),
+                ),
+                clients: None,
+                message: None,
+            };
+        }
+        let mut config = state.config.clone();
+        config.auth = auth_config.clone();
+        let users_file = config.auth.users_file.clone();
+        let mut users = state.users_db.write().await;
+        match crate::web::api::audited_users_update(&users_file, &config, |db| {
+            let user = external_or_inline_user(db, &config, &req.username);
+            crate::web::api::check_user_revision(
+                req.expected_user_revision.as_deref(),
+                user.as_deref(),
+            )?;
+            let revision = user.map(|user| {
+                if let Some(patch) = &patch {
+                    apply_limit_patch(user, patch);
+                } else {
+                    user.data_limit_gb = req.data_limit_gb;
+                    user.expire_at = req.expire_at;
+                }
+                crate::web::api::user_revision(user)
+            });
+            let effective = crate::server::effective_users_from_external(&config, db.clone())?;
+            Ok((revision, effective))
+        }) {
+            Ok((_fresh, (revision, effective))) => {
+                *users = effective;
+                (revision, None)
+            }
+            Err(error) if error.is::<crate::web::api::UserRevisionConflict>() => {
+                return Response {
+                    ok: false,
+                    error: Some(error.to_string()),
+                    clients: None,
+                    message: None,
+                };
+            }
+            Err(e) => {
+                log::error!("Failed to save users file after set-limit: {}", e);
+                (None, Some(users_write_failure(&config, &mut users, &e)))
+            }
+        }
+    };
+    #[cfg(feature = "experimental-peer-control")]
+    reconcile_peer_policies(state).await;
+    match (revision, save_err) {
+        (_, Some(e)) => Response {
+            ok: false,
+            error: Some(format!("limit update could not be confirmed ({})", e)),
+            clients: None,
+            message: None,
+        },
+        (Some(revision), None) => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(if req.cmd == "patch-current-limit" {
+                revision
+            } else {
+                format!("limits for '{}' updated", req.username)
+            }),
+        },
+        (None, None) => Response {
+            ok: false,
+            error: Some(format!("user '{}' not found in users file", req.username)),
+            clients: None,
+            message: None,
+        },
+    }
+}
+
+async fn reset_user_usage(req: Request, state: &Arc<ServerState>) -> Response {
+    if req.username.is_empty() {
+        return Response {
+            ok: false,
+            error: Some("username required".into()),
+            clients: None,
+            message: None,
+        };
+    }
+    let auth = state.live_auth_config.read().await;
+    if req.cmd == "reset-current-usage"
+        && req.expected_users_file.as_deref() != Some(auth.users_file.as_str())
+    {
+        return Response {
+            ok: false,
+            error: Some(
+                "auth.users_file has changed. Restart the VPN worker to apply the new users file."
+                    .into(),
+            ),
+            clients: None,
+            message: None,
+        };
+    }
+    if req.cmd == "reset-current-usage" && req.expected_user_revision.is_none() {
+        return Response {
+            ok: false,
+            error: Some("user revision required".into()),
+            clients: None,
+            message: None,
+        };
+    }
+    let users = state.users_db.read().await;
+    let account = users
+        .users
+        .iter()
+        .find(|user| user.username == req.username);
+    if let Err(conflict) =
+        crate::web::api::check_user_revision(req.expected_user_revision.as_deref(), account)
+    {
+        return Response {
+            ok: false,
+            error: Some(conflict.to_string()),
+            clients: None,
+            message: None,
+        };
+    }
+    let key = account.map_or_else(
+        || req.username.clone(),
+        |user| user.usage_account_key().into_owned(),
+    );
+    let result = state.usage.reset_and_flush_async(key).await;
+    drop(users);
+    drop(auth);
+    match result {
+        Ok(()) => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(format!("usage counter reset for '{}'", req.username)),
+        },
+        Err(error) => Response {
+            ok: false,
+            error: Some(usage_reset_failure(&error)),
+            clients: None,
+            message: None,
+        },
+    }
+}
+
+async fn enable_user(req: Request, state: &Arc<ServerState>) -> Response {
+    if req.username.is_empty() {
+        return Response {
+            ok: false,
+            error: Some("username required".into()),
+            clients: None,
+            message: None,
+        };
+    }
+    let auth_config = state.live_auth_config.read().await;
+    let mut config = state.config.clone();
+    config.auth = auth_config.clone();
+    let users_file = config.auth.users_file.clone();
+    let mut users = state.users_db.write().await;
+    let outcome = crate::web::api::audited_users_update(&users_file, &config, |db| {
+        let found = match external_or_inline_user(db, &config, &req.username) {
+            Some(u) => {
+                u.enabled = true;
+                true
+            }
+            None => false,
+        };
+        let effective = crate::server::effective_users_from_external(&config, db.clone())?;
+        Ok((found, effective))
+    });
+    let found = match &outcome {
+        Ok((_fresh, (found, effective))) => {
+            *users = effective.clone();
+            *found
+        }
+        Err(_) => true, // report the save failure, not "no such user"
+    };
+    if found {
+        match outcome {
+            Ok(_) => Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: Some(format!("user '{}' enabled", req.username)),
+            },
+            Err(e) => {
+                log::error!("Failed to save users file after enable: {}", e);
+                Response {
+                    ok: false,
+                    error: Some(format!(
+                        "enable update for '{}' could not be confirmed ({})",
+                        req.username,
+                        users_write_failure(&config, &mut users, &e)
+                    )),
+                    clients: None,
+                    message: None,
+                }
+            }
+        }
+    } else {
+        Response {
+            ok: false,
+            error: Some(format!("user '{}' not found", req.username)),
+            clients: None,
+            message: None,
+        }
+    }
+}
+
+fn bandwidth_targets<T: Clone>(
+    profiles: &std::collections::HashMap<String, T>,
+    requested: &str,
+) -> Result<Vec<T>, String> {
+    if !requested.is_empty() && !profiles.contains_key(requested) {
+        return Err(format!("profile '{}' not found", requested));
+    }
+    // The override is persisted on the account, not on a profile. Apply it
+    // to all of the account's live sessions regardless of the originating row.
+    Ok(profiles.values().cloned().collect())
+}
+
+#[cfg(test)]
+#[test]
+fn bandwidth_target_is_account_wide_even_from_one_profile() {
+    let profiles = std::collections::HashMap::from([("a".to_owned(), 1), ("b".to_owned(), 2)]);
+    let mut targets = bandwidth_targets(&profiles, "a").unwrap();
+    targets.sort();
+    assert_eq!(targets, vec![1, 2]);
+    assert!(bandwidth_targets(&profiles, "missing").is_err());
+}
+
+async fn set_user_bandwidth(req: Request, state: &Arc<ServerState>) -> Response {
+    if req.username.is_empty() {
+        return Response {
+            ok: false,
+            error: Some("username required".into()),
+            clients: None,
+            message: None,
+        };
+    }
+    let profiles = state.profiles.read().await;
+    let target_profiles = match bandwidth_targets(&profiles, &req.profile) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            return Response {
+                ok: false,
+                error: Some(error),
+                clients: None,
+                message: None,
+            }
+        }
+    };
+    drop(profiles);
+
+    let (found, save_err, published) = {
+        let auth_config = state.live_auth_config.read().await;
+        if req
+            .expected_users_file
+            .as_deref()
+            .is_some_and(|expected| expected != auth_config.users_file)
+        {
+            return Response {
+                ok: false,
+                error: Some("auth.users_file has changed. Restart the VPN worker to apply the new users file.".into()),
+                clients: None,
+                message: None,
+            };
+        }
+        let mut config = state.config.clone();
+        config.auth = auth_config.clone();
+        let users_file = config.auth.users_file.clone();
+        let mut users = state.users_db.write().await;
+        match crate::web::api::audited_users_update(&users_file, &config, |db| {
+            let user = external_or_inline_user(db, &config, &req.username);
+            crate::web::api::check_user_revision(
+                req.expected_user_revision.as_deref(),
+                user.as_deref(),
+            )?;
+            let found = match user {
+                Some(user) => {
+                    user.bandwidth.limit_mbps = req.mbps;
+                    user.bandwidth.burst_mbps = req.mbps.saturating_add(req.mbps / 4);
+                    true
+                }
+                None => false,
+            };
+            let effective = crate::server::effective_users_from_external(&config, db.clone())?;
+            Ok((found, effective))
+        }) {
+            Ok((_fresh, (found, effective))) => {
+                *users = effective;
+                (found, None, found)
+            }
+            Err(error) if error.is::<crate::web::api::UserRevisionConflict>() => {
+                return Response {
+                    ok: false,
+                    error: Some(error.to_string()),
+                    clients: None,
+                    message: None,
+                };
+            }
+            Err(e) => {
+                log::error!("Failed to save users file after set-bandwidth: {}", e);
+                let published = crate::util::atomic_write_was_published(&e);
+                (
+                    true,
+                    Some(users_write_failure(&config, &mut users, &e)),
+                    published,
+                )
+            }
+        }
+    };
+    if published {
+        for profile in target_profiles {
+            let _admission = profile.admission.lock().await;
+            let users = state.users_db.read().await;
+            let sessions = profile.sessions.read().await;
+            apply_account_bandwidth(&sessions, &users, &req.username);
+        }
+        #[cfg(feature = "experimental-peer-control")]
+        reconcile_peer_policies(state).await;
+    }
+
+    if !found {
+        return Response {
+            ok: false,
+            error: Some(format!("user '{}' not found", req.username)),
+            clients: None,
+            message: None,
+        };
+    }
+
+    match save_err {
+        Some(e) => Response {
+            ok: false,
+            error: Some(format!(
+                "bandwidth update for {} to {} Mbps could not be confirmed ({})",
+                req.username, req.mbps, e
+            )),
+            clients: None,
+            message: None,
+        },
+        None => Response {
+            ok: true,
+            error: None,
+            clients: None,
+            message: Some(if req.mbps == 0 {
+                format!("personal bandwidth override cleared for {}", req.username)
+            } else {
+                format!("bandwidth for {} set to {} Mbps", req.username, req.mbps)
+            }),
+        },
+    }
+}
+
 async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
     // Audit-log every administrative (state-changing) control command. list-clients
     // is read-only and may be polled, so it is excluded to avoid log spam.
@@ -1481,11 +2050,19 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
         "list-clients" | "query-clients" => client_list(state, &req).await,
-        "account-sessions" => Response {
-            ok: true,
-            error: None,
-            clients: None,
-            message: serde_json::to_string(&account_sessions(state).await).ok(),
+        "account-sessions" => match account_sessions(state).await {
+            Ok(accounts) => Response {
+                ok: true,
+                error: None,
+                clients: None,
+                message: serde_json::to_string(&accounts).ok(),
+            },
+            Err(error) => Response {
+                ok: false,
+                error: Some(error.into()),
+                clients: None,
+                message: None,
+            },
         },
         "session-totals" => Response {
             ok: true,
@@ -1586,6 +2163,15 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 .iter()
                 .map(|(name, profile)| (name.clone(), profile.recent_session_drops.last_minute()))
                 .collect();
+            let recordizer_reassembly: std::collections::BTreeMap<_, _> = profiles
+                .iter()
+                .map(|(name, profile)| {
+                    (
+                        name.clone(),
+                        profile.udp_buffer_counters.recordizer.snapshot(),
+                    )
+                })
+                .collect();
             let losses: std::collections::BTreeMap<_, _> = profiles
                 .iter()
                 .map(|(name, profile)| {
@@ -1627,7 +2213,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                 clients: None,
                 message: Some(
                     serde_json::json!({"profiles": queues, "scope": "udp_batch_handoff", "data_fragmentation": fragmentation, "udp_socket_buffers": buffers,
-                        "losses": losses, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs,
+                        "losses": losses, "recordizer_reassembly": recordizer_reassembly, "tun_pipeline": tun_pipeline, "direct_pairs": direct_pairs,
                         "profile_readiness": profile_readiness, "session_drops_60s": session_drops_60s,
                         "worker_pid": std::process::id()})
                         .to_string(),
@@ -1708,7 +2294,7 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             clients: None,
             message: Some(roaming_status(state).await.to_string()),
         },
-        "kick" => {
+        "kick" | "kick-reconnect" => {
             if req.username.is_empty() {
                 return Response {
                     ok: false,
@@ -1735,9 +2321,12 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
                     }
                 }
             };
-            let total_kicked =
-                kick_user_on_profiles(&target_profiles, &req.username, SessionKick::Administrative)
-                    .await;
+            let reason = if req.cmd == "kick-reconnect" {
+                SessionKick::AllowReconnect
+            } else {
+                SessionKick::Administrative
+            };
+            let total_kicked = kick_user_on_profiles(&target_profiles, &req.username, reason).await;
 
             if total_kicked == 0 {
                 Response {
@@ -1832,478 +2421,12 @@ async fn dispatch(req: Request, state: &Arc<ServerState>) -> Response {
             }
         }
 
-        "reload-user-state" => {
-            let result = async {
-                let expected = req.user_state.ok_or_else(|| anyhow::anyhow!("user state required"))?;
-                anyhow::ensure!(
-                    state.config.auth.users_file == expected.users_file,
-                    "auth.users_file has changed. Restart the VPN worker to apply the new users file."
-                );
-                anyhow::ensure!(
-                    super::reload_on_sighup(state).await,
-                    "VPN worker rejected the users reload. Check the server logs."
-                );
-                let users = state.users_db.read().await;
-                let live = users.users.iter().find(|user| user.username == req.username);
-                let applied = match expected.expected {
-                    ExpectedUserState::Enabled { enabled } => {
-                        live.is_some_and(|user| user.enabled == enabled)
-                    }
-                    ExpectedUserState::Revision { revision } => {
-                        live.is_some_and(|user| crate::web::api::user_revision(user) == revision)
-                    }
-                    ExpectedUserState::Deleted { deleted } => deleted && live.is_none(),
-                    ExpectedUserState::Group {
-                        group_name,
-                        expected_group,
-                    } => users.groups.get(&group_name) == expected_group.as_ref(),
-                };
-                anyhow::ensure!(applied, "VPN worker did not load the requested user or group state");
-                Ok::<_, anyhow::Error>(())
-            }.await;
-            Response {
-                ok: result.is_ok(),
-                error: result.err().map(|error| error.to_string()),
-                clients: None,
-                message: None,
-            }
-        }
-
-        "disable-user" => {
-            if req.username.is_empty() {
-                return Response {
-                    ok: false,
-                    error: Some("username required".into()),
-                    clients: None,
-                    message: None,
-                };
-            }
-
-            // Re-read under the lock and apply the change there: this worker's copy may
-            // be older than the file (the supervisor/CLI also write it).
-            let (disabled, save_err) = {
-                let auth_config = state.live_auth_config.read().await;
-                let mut config = state.config.clone();
-                config.auth = auth_config.clone();
-                let users_file = config.auth.users_file.clone();
-                let mut users = state.users_db.write().await;
-                match crate::web::api::audited_users_update(&users_file, &config, |db| {
-                    let found = match external_or_inline_user(db, &config, &req.username) {
-                        Some(u) => {
-                            u.enabled = false;
-                            true
-                        }
-                        None => false,
-                    };
-                    let effective =
-                        crate::server::effective_users_from_external(&config, db.clone())?;
-                    Ok((found, effective))
-                }) {
-                    Ok((_fresh, (found, effective))) => {
-                        *users = effective;
-                        (found, None)
-                    }
-                    Err(e) => {
-                        log::error!("Failed to save users file after disable: {}", e);
-                        (true, Some(users_write_failure(&config, &mut users, &e)))
-                    }
-                }
-            };
-
-            if !disabled {
-                return Response {
-                    ok: false,
-                    error: Some(format!("user '{}' not found in users file", req.username)),
-                    clients: None,
-                    message: None,
-                };
-            }
-
-            // Revoke every affected session before delivering terminal messages.
-            let target_profiles: Vec<Arc<ProfileRuntime>> =
-                state.profiles.read().await.values().cloned().collect();
-            let total_kicked =
-                kick_user_on_profiles(&target_profiles, &req.username, SessionKick::AccessRevoked)
-                    .await;
-
-            match save_err {
-                Some(e) => Response {
-                    ok: false,
-                    error: Some(format!(
-                        "disable update for '{}' could not be confirmed; {} current session(s) were kicked ({})",
-                        req.username, total_kicked, e
-                    )),
-                    clients: None,
-                    message: None,
-                },
-                None => Response {
-                    ok: true,
-                    error: None,
-                    clients: None,
-                    message: Some(format!(
-                        "user '{}' disabled — {} session(s) kicked",
-                        req.username, total_kicked
-                    )),
-                },
-            }
-        }
-
-        "set-limit" | "patch-limit" | "patch-current-limit" => {
-            let patch = if req.cmd != "set-limit" {
-                let patch = req.limit_patch.clone().unwrap_or(serde_json::Value::Null);
-                if let Err(error) = validate_limit_patch(&patch) {
-                    return Response {
-                        ok: false,
-                        error: Some(error),
-                        clients: None,
-                        message: None,
-                    };
-                }
-                Some(patch)
-            } else {
-                None
-            };
-            if req.username.is_empty() {
-                return Response {
-                    ok: false,
-                    error: Some("username required".into()),
-                    clients: None,
-                    message: None,
-                };
-            }
-            let (revision, save_err) = {
-                let auth_config = state.live_auth_config.read().await;
-                if req.cmd == "patch-current-limit"
-                    && req.expected_users_file.as_deref() != Some(auth_config.users_file.as_str())
-                {
-                    return Response {
-                        ok: false,
-                        error: Some(
-                            "auth.users_file has changed. Restart the VPN worker to apply the new users file."
-                                .into(),
-                        ),
-                        clients: None,
-                        message: None,
-                    };
-                }
-                let mut config = state.config.clone();
-                config.auth = auth_config.clone();
-                let users_file = config.auth.users_file.clone();
-                let mut users = state.users_db.write().await;
-                match crate::web::api::audited_users_update(&users_file, &config, |db| {
-                    let user = external_or_inline_user(db, &config, &req.username);
-                    crate::web::api::check_user_revision(
-                        req.expected_user_revision.as_deref(),
-                        user.as_deref(),
-                    )?;
-                    let revision = user.map(|user| {
-                        if let Some(patch) = &patch {
-                            apply_limit_patch(user, patch);
-                        } else {
-                            user.data_limit_gb = req.data_limit_gb;
-                            user.expire_at = req.expire_at;
-                        }
-                        crate::web::api::user_revision(user)
-                    });
-                    let effective =
-                        crate::server::effective_users_from_external(&config, db.clone())?;
-                    Ok((revision, effective))
-                }) {
-                    Ok((_fresh, (revision, effective))) => {
-                        *users = effective;
-                        (revision, None)
-                    }
-                    Err(error) if error.is::<crate::web::api::UserRevisionConflict>() => {
-                        return Response {
-                            ok: false,
-                            error: Some(error.to_string()),
-                            clients: None,
-                            message: None,
-                        };
-                    }
-                    Err(e) => {
-                        log::error!("Failed to save users file after set-limit: {}", e);
-                        (None, Some(users_write_failure(&config, &mut users, &e)))
-                    }
-                }
-            };
-            #[cfg(feature = "experimental-peer-control")]
-            reconcile_peer_policies(state).await;
-            match (revision, save_err) {
-                (_, Some(e)) => Response {
-                    ok: false,
-                    error: Some(format!("limit update could not be confirmed ({})", e)),
-                    clients: None,
-                    message: None,
-                },
-                (Some(revision), None) => Response {
-                    ok: true,
-                    error: None,
-                    clients: None,
-                    message: Some(if req.cmd == "patch-current-limit" {
-                        revision
-                    } else {
-                        format!("limits for '{}' updated", req.username)
-                    }),
-                },
-                (None, None) => Response {
-                    ok: false,
-                    error: Some(format!("user '{}' not found in users file", req.username)),
-                    clients: None,
-                    message: None,
-                },
-            }
-        }
-
-        "reset-usage" | "reset-current-usage" => {
-            if req.username.is_empty() {
-                return Response {
-                    ok: false,
-                    error: Some("username required".into()),
-                    clients: None,
-                    message: None,
-                };
-            }
-            let auth = state.live_auth_config.read().await;
-            if req.cmd == "reset-current-usage"
-                && req.expected_users_file.as_deref() != Some(auth.users_file.as_str())
-            {
-                return Response {
-                    ok: false,
-                    error: Some(
-                        "auth.users_file has changed. Restart the VPN worker to apply the new users file."
-                            .into(),
-                    ),
-                    clients: None,
-                    message: None,
-                };
-            }
-            if req.cmd == "reset-current-usage" && req.expected_user_revision.is_none() {
-                return Response {
-                    ok: false,
-                    error: Some("user revision required".into()),
-                    clients: None,
-                    message: None,
-                };
-            }
-            let users = state.users_db.read().await;
-            let account = users
-                .users
-                .iter()
-                .find(|user| user.username == req.username);
-            if let Err(conflict) =
-                crate::web::api::check_user_revision(req.expected_user_revision.as_deref(), account)
-            {
-                return Response {
-                    ok: false,
-                    error: Some(conflict.to_string()),
-                    clients: None,
-                    message: None,
-                };
-            }
-            let key = account.map_or_else(
-                || req.username.clone(),
-                |user| user.usage_account_key().into_owned(),
-            );
-            let result = state.usage.reset_and_flush_async(key).await;
-            drop(users);
-            drop(auth);
-            match result {
-                Ok(()) => Response {
-                    ok: true,
-                    error: None,
-                    clients: None,
-                    message: Some(format!("usage counter reset for '{}'", req.username)),
-                },
-                Err(error) => Response {
-                    ok: false,
-                    error: Some(usage_reset_failure(&error)),
-                    clients: None,
-                    message: None,
-                },
-            }
-        }
-
-        "enable-user" => {
-            if req.username.is_empty() {
-                return Response {
-                    ok: false,
-                    error: Some("username required".into()),
-                    clients: None,
-                    message: None,
-                };
-            }
-            let auth_config = state.live_auth_config.read().await;
-            let mut config = state.config.clone();
-            config.auth = auth_config.clone();
-            let users_file = config.auth.users_file.clone();
-            let mut users = state.users_db.write().await;
-            let outcome = crate::web::api::audited_users_update(&users_file, &config, |db| {
-                let found = match external_or_inline_user(db, &config, &req.username) {
-                    Some(u) => {
-                        u.enabled = true;
-                        true
-                    }
-                    None => false,
-                };
-                let effective = crate::server::effective_users_from_external(&config, db.clone())?;
-                Ok((found, effective))
-            });
-            let found = match &outcome {
-                Ok((_fresh, (found, effective))) => {
-                    *users = effective.clone();
-                    *found
-                }
-                Err(_) => true, // report the save failure, not "no such user"
-            };
-            if found {
-                match outcome {
-                    Ok(_) => Response {
-                        ok: true,
-                        error: None,
-                        clients: None,
-                        message: Some(format!("user '{}' enabled", req.username)),
-                    },
-                    Err(e) => {
-                        log::error!("Failed to save users file after enable: {}", e);
-                        Response {
-                            ok: false,
-                            error: Some(format!(
-                                "enable update for '{}' could not be confirmed ({})",
-                                req.username,
-                                users_write_failure(&config, &mut users, &e)
-                            )),
-                            clients: None,
-                            message: None,
-                        }
-                    }
-                }
-            } else {
-                Response {
-                    ok: false,
-                    error: Some(format!("user '{}' not found", req.username)),
-                    clients: None,
-                    message: None,
-                }
-            }
-        }
-
-        "set-bandwidth" => {
-            if req.username.is_empty() {
-                return Response {
-                    ok: false,
-                    error: Some("username required".into()),
-                    clients: None,
-                    message: None,
-                };
-            }
-            let profiles = state.profiles.read().await;
-            let target_profiles: Vec<Arc<ProfileRuntime>> = if req.profile.is_empty() {
-                profiles.values().cloned().collect()
-            } else {
-                match profiles.get(&req.profile) {
-                    Some(p) => vec![p.clone()],
-                    None => {
-                        return Response {
-                            ok: false,
-                            error: Some(format!("profile '{}' not found", req.profile)),
-                            clients: None,
-                            message: None,
-                        };
-                    }
-                }
-            };
-            drop(profiles);
-
-            let (found, save_err, published) = {
-                let auth_config = state.live_auth_config.read().await;
-                if req
-                    .expected_users_file
-                    .as_deref()
-                    .is_some_and(|expected| expected != auth_config.users_file)
-                {
-                    return Response {
-                        ok: false,
-                        error: Some("auth.users_file has changed. Restart the VPN worker to apply the new users file.".into()),
-                        clients: None,
-                        message: None,
-                    };
-                }
-                let mut config = state.config.clone();
-                config.auth = auth_config.clone();
-                let users_file = config.auth.users_file.clone();
-                let mut users = state.users_db.write().await;
-                match crate::web::api::audited_users_update(&users_file, &config, |db| {
-                    let found = match external_or_inline_user(db, &config, &req.username) {
-                        Some(user) => {
-                            user.bandwidth.limit_mbps = req.mbps;
-                            user.bandwidth.burst_mbps = req.mbps.saturating_add(req.mbps / 4);
-                            true
-                        }
-                        None => false,
-                    };
-                    let effective =
-                        crate::server::effective_users_from_external(&config, db.clone())?;
-                    Ok((found, effective))
-                }) {
-                    Ok((_fresh, (found, effective))) => {
-                        *users = effective;
-                        (found, None, found)
-                    }
-                    Err(e) => {
-                        log::error!("Failed to save users file after set-bandwidth: {}", e);
-                        let published = crate::util::atomic_write_was_published(&e);
-                        (
-                            true,
-                            Some(users_write_failure(&config, &mut users, &e)),
-                            published,
-                        )
-                    }
-                }
-            };
-            if published {
-                for profile in target_profiles {
-                    let _admission = profile.admission.lock().await;
-                    let users = state.users_db.read().await;
-                    let sessions = profile.sessions.read().await;
-                    apply_account_bandwidth(&sessions, &users, &req.username);
-                }
-                #[cfg(feature = "experimental-peer-control")]
-                reconcile_peer_policies(state).await;
-            }
-
-            if !found {
-                return Response {
-                    ok: false,
-                    error: Some(format!("user '{}' not found", req.username)),
-                    clients: None,
-                    message: None,
-                };
-            }
-
-            match save_err {
-                Some(e) => Response {
-                    ok: false,
-                    error: Some(format!(
-                        "bandwidth update for {} to {} Mbps could not be confirmed ({})",
-                        req.username, req.mbps, e
-                    )),
-                    clients: None,
-                    message: None,
-                },
-                None => Response {
-                    ok: true,
-                    error: None,
-                    clients: None,
-                    message: Some(if req.mbps == 0 {
-                        format!("personal bandwidth override cleared for {}", req.username)
-                    } else {
-                        format!("bandwidth for {} set to {} Mbps", req.username, req.mbps)
-                    }),
-                },
-            }
-        }
-
+        "reload-user-state" => reload_user_state(req, state).await,
+        "disable-user" => disable_user(req, state).await,
+        "set-limit" | "patch-limit" | "patch-current-limit" => update_user_limit(req, state).await,
+        "reset-usage" | "reset-current-usage" => reset_user_usage(req, state).await,
+        "enable-user" => enable_user(req, state).await,
+        "set-bandwidth" => set_user_bandwidth(req, state).await,
         "show-routes" => {
             if req.username.is_empty() {
                 return Response {
@@ -2606,19 +2729,37 @@ mod tests {
                 shutdown_tx,
             });
             session.mark_revoked();
-            receivers.push((terminal_rx, kick_rx, shutdown_rx));
-            batch.push((
-                format!("profile-{id}"),
-                vec![(session, SessionKick::Administrative)],
-            ));
+            let reason = match id {
+                1 => SessionKick::Administrative,
+                2 => SessionKick::AllowReconnect,
+                _ => SessionKick::AccessRevoked,
+            };
+            receivers.push((terminal_rx, kick_rx, shutdown_rx, id == 2));
+            batch.push((format!("profile-{id}"), vec![(session, reason)]));
         }
 
         let start = tokio::time::Instant::now();
         // All writers accept the request but leave its delivery receipt pending.
         assert_eq!(finish_kicks(batch).await, 3);
         assert!((Duration::from_secs(2)..Duration::from_secs(3)).contains(&start.elapsed()));
-        for (mut terminal, mut kick, shutdown) in receivers {
-            assert!(!terminal.try_recv().unwrap().frames.is_empty());
+        for (mut terminal, mut kick, shutdown, expected) in receivers {
+            use crate::protocol::control_v2::{
+                decode, decode_management, ManagementEvent, Reassembler, ReassemblyOutcome,
+            };
+            let mut receiver = Reassembler::new();
+            let mut delivered = None;
+            for frame in terminal.try_recv().unwrap().frames {
+                let result = receiver
+                    .push_management(std::time::Instant::now(), decode(&frame).unwrap())
+                    .unwrap();
+                if let ReassemblyOutcome::Complete(message) = result {
+                    delivered = decode_management(&message).unwrap();
+                }
+            }
+            let Some(ManagementEvent::Kick(event)) = delivered else {
+                panic!("missing KICK")
+            };
+            assert_eq!(event.reconnect_allowed, expected);
             assert!(kick.try_recv().is_ok());
             assert!(*shutdown.borrow());
         }
@@ -2703,6 +2844,54 @@ mod tests {
         let reply = dispatch(request(&users_file, absent), &state).await;
         assert!(reply.ok, "{:?}", reply.error);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_reloads_group_through_control_socket_on_default_runtime() {
+        let directory = crate::api_tokens::tests::TestDirectory::new();
+        let users_file = directory.path().join("users.conf");
+        let config_path = directory.path().join("server.conf");
+        let raw = format!(
+            "[auth]\nusers_file={}\n[profile:p]\nbind.port=443\n",
+            users_file.display()
+        );
+        std::fs::write(&config_path, &raw).unwrap();
+        std::fs::write(
+            &users_file,
+            "[group:staff]\nbandwidth_limit_mbps=25\nmax_sessions=2\nallowed_networks=\n",
+        )
+        .unwrap();
+        let config = crate::config::parse_server_config(&raw).unwrap();
+        let state = super::super::test_api_state(config, &config_path);
+        let (server, mut client) = tokio::net::UnixStream::pair().unwrap();
+        let worker_state = state.clone();
+        let task = tokio::spawn(async move { handle_control(server, worker_state).await });
+        let request = serde_json::json!({
+            "cmd": "reload-user-state",
+            "user_state": {
+                "users_file": users_file,
+                "group_name": "staff",
+                "expected_group": {
+                    "bandwidth_limit_mbps": 25,
+                    "max_sessions": 2,
+                    "allowed_networks": [],
+                },
+            },
+        });
+        control_io::write_line(&mut client, &request.to_string(), MAX_REQUEST, IO_TIMEOUT)
+            .await
+            .unwrap();
+        let response = control_io::read_line(&mut client, MAX_RESPONSE, RESPONSE_TIMEOUT)
+            .await
+            .unwrap()
+            .unwrap();
+        task.await.unwrap().unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            state.users_db.read().await.groups["staff"].bandwidth_limit_mbps,
+            Some(25)
+        );
     }
 
     #[tokio::test]
@@ -3067,6 +3256,7 @@ mod tests {
             "queue-stats",
             "tun-stats",
             "kick",
+            "kick-reconnect",
             "disable-user",
             "set-limit",
             "reset-usage",

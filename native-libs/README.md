@@ -8,8 +8,8 @@
 > **Это копии.** Каждый build-стек читает либу из СВОЕЙ папки (см. колонку
 > «потребляется»). При обновлении либы клади и туда, и сюда (либо синкай отсюда).
 > Источник Rust-кода — локальная `qeli/`; штатные скрипты каждый раз полностью синхронизируют
-> его в собственные `/var/tmp/qeli-native-repro/desktop-source` на .10 и
-> `/var/tmp/qeli-native-repro/android-source` на .11 перед сборкой. Каталоги исходников
+> его в собственные `/var/tmp/qeli-native-repro/desktop-source` и
+> `/var/tmp/qeli-native-repro/android-source` на VM302 перед сборкой. Каталоги исходников
 > работающих сервисов не используются.
 
 Предыдущая [сверка 7 октября 2026](../docs/ru/reports/audit-0.8.2/AUDIT-Q25-NATIVE-REBUILD.md): четыре свежих независимых A/B, все копии/SHA и PROVENANCE PASS; Windows C ABI и Android JNI проверены на пересобранных библиотеках. Mac runtime остаётся исключённым пользователем.
@@ -18,7 +18,7 @@
 
 ## Содержимое
 
-Нативные библиотеки кандидата 0.8.6
+Нативные библиотеки кандидата 0.8.8
 
 Данные о поставляемых копиях Windows x64, macOS universal2 и Android
 arm64-v8a/x86_64 приведены в [PROVENANCE](PROVENANCE) и файлах
@@ -167,11 +167,14 @@ evidence на новый digest. Windows managed conformance self-test с это
 требует новой подтверждённой A/B сборки и provenance. iOS XCFramework
 собирается отдельно с macOS/Xcode и не хранится в этом каталоге.
 
-## Как собрать (всё на лаб-сервере .10/.11, на Windows Rust-тулчейна нет)
+## Как собрать (VM302, закреплённые инструменты)
 
-Штатный путь требует чистых и закоммиченных `qeli/src`, `Cargo.toml` и `Cargo.lock`, а пароль
-лабы получает только из `QELI_LAB_PASS` (пользователь — `QELI_LAB_USER`, по умолчанию
-`root`). Desktop строится на `.10`, Android — на `.11`:
+Штатный путь требует чистых и закоммиченных `qeli/src`, `Cargo.toml`, `Cargo.lock`
+и рецептов. Обе группы строятся последовательно на `qeli-build` VM302
+(`root@192.168.50.81`), с проверкой host key и SSH-ключом
+`C:\Users\litvi\.ssh\id_ed25519`, без пароля. Инструменты закреплены в
+`/opt/qeli-release-dev-083-20261021/tools`. Старые `.10/.11` не используются;
+упоминания выше относятся только к историческим квалификациям.
 
 ```powershell
 python scripts/build_native_libs_p4.py   # qeli.dll + universal2 libqeli.dylib
@@ -185,7 +188,7 @@ python scripts/build_android_so_11.py    # arm64-v8a + x86_64 libqeli.so
    при недостатке места или ошибке inventory ничего не удаляют. Проверяют exact Rust 1.97.0; дополнительно desktop — Zig 0.13.0,
    cargo-zigbuild 0.23.0, GNU ld 2.44 и apple-codesign 0.29.0, Android — NDK
    26.3.11579264 и cargo-ndk 4.1.2; необходимые Rust targets ставятся идемпотентно;
-3. полностью синхронизируют локальный Rust source на соответствующую лабу;
+3. полностью синхронизируют локальный Rust source в изолированные каталоги VM302;
 4. дважды собирают `--locked --jobs 1` с `CARGO_INCREMENTAL=0`, `panic=unwind`, remap исходного пути
    и разными чистыми `CARGO_TARGET_DIR` (`a`/`b`); после сохранения конечного файла тяжёлый
    target-кэш прохода удаляется, чтобы A/B укладывался в свободное место лабы;

@@ -4,7 +4,768 @@
 (Linux/OpenWrt, Android, iOS, Windows и macOS). Бинарные артефакты публикуются во
 вкладке **GitHub Releases** (в git не коммитятся — см. `.gitignore`).
 
-## [0.8.7] — не выпущен
+## [0.8.8] — не выпущен
+
+### Русский
+
+#### Ядро, сетевой тракт и восстановление
+
+- **TCP и очереди TUN:** сервер выбирает очередь по внутреннему потоку, а не
+  по одному внешнему соединению. При multipath распределение не меняется с
+  каждым JOIN или восстановлением потока. Прямая пересылка минует TUN.
+- **TCP MUX на Linux:** если в пуле нет свободного буфера, клиент возвращает
+  входной буфер и повторяет запрос, сохраняя порядок пакетов. Общий срок ожидания
+  на остаток записи — 2 мс. В `stats.tcp_downlink_pool` видны нехватки, успешные
+  повторы и таймауты; в `pool_exhausted` остаются только реальные потери из-за пула.
+- **Recordizer и OBFS:** клиент повторно использует буферы TUN, а сервер передаёт
+  целые пакеты из Recordizer в TUN без лишних копий. В общей реализации OBFS
+  сокращены копирование и повторный разбор WebSocket-кадров.
+- **Адаптивный UDP:** при `opportunistic` и включённой фрагментации клиенты
+  учитывают всплески крупных пакетов даже в нескольких коротких пачках.
+  Подсказка влияет на следующие записи и не задерживает отправку. Явное
+  `obf.recordizer.record.full_probability`, даже `0.72`, отключает адаптацию.
+- **Приём UDP:** начальный запрос auto — 2 МиБ на сервере и 4 МиБ на клиенте.
+  Контроллер считает опоздание от планового времени таймера. На сервере
+  учитываются заполнение очереди и локальные потери, чтобы не увеличивать
+  буфер при устойчивой очереди без необходимости. Подробнее: [UDP-буферы](docs/ru/manuals/UDP-BUFFERS.md).
+
+- **Шаблоны UDP:** MTU 1380 в поставляемом мультипрофильном примере и новых
+  UDP-профилях «Быстрого старта», чтобы оставить запас для инкапсуляции.
+  Эта правка шаблонов не переписывает существующие профили и не меняет TCP или
+  дефолт ядра. Изменения автоматического MTU описаны отдельно ниже.
+- **Автоматический UDP MTU:** при старте PACKET_MUX-клиент учитывает вместимость
+  целого пакета на подтверждённом PMTU. Явный внутренний MTU сохраняется; IPv6
+  остаётся не ниже 1280, IPv4 — 576. Без MUX согласованный DATA_FRAG и последующие
+  изменения живого пути не перестраивают внутренний интерфейс.
+- **Прогресс UDP reassembly:** обработка частичных envelope не мешает истечению
+  старых сборок; добавлена диагностика reassembly. Целый одиночный MUX-пакет
+  принимается в исходном буфере без повторной аллокации; фрагменты, несколько
+  кадров и конфликты проходят прежние проверки. `QELI_UDP_RX_INPLACE=0` отключает
+  только этот диагностируемый быстрый путь, не протокол.
+- **Linux-клиенты и память:** автоматические очереди UDP учитывают общий бюджет
+  сокетов процесса и, при доступном безопасном tmpfs-каталоге, других процессов
+  того же UID. Если межпроцессная аренда недоступна, остаётся локальный бюджет.
+  После наблюдаемого переполнения ядра рост может повториться при появлении
+  памяти; сетевые sequence gaps не подменяют счётчик дропов. Явные, нулевые и
+  серверные настройки этим клиентским механизмом не меняются.
+- **ARM64-роутеры:** штатные standalone OpenWrt/Keenetic-сборки aarch64 включают
+  `native-record-aead` и существующий Linux backend `ring`. Канонический рецепт
+  и CI используют одинаковые флаги; другие архитектуры сохраняют переносимый
+  backend. Формат записей и проверки аутентификации не меняются; обычный Cargo
+  или SDK не включает этот флаг автоматически. Исправлена сборка общих UDP-
+  бюджетов для MIPS и parser-only конфигурации без runtime-хранилища.
+- **Пакетный UDP I/O в Linux:** сервер принимает датаграммы через `recvmmsg`,
+  отправляет готовые пачки через `sendmmsg` и повторно использует состояние обработки
+  пакетов. Размер работы за одну итерацию ограничен; при обратном давлении отправка
+  ждёт готовности сокета, не превращая очередь в неограниченный синхронный drain.
+- **UDP GSO на сервере и клиенте:** добавлена сегментация готовых QUIC-датаграмм
+  и отправка на подключённых клиентских сокетах. Пачки группируются по совместимым
+  размерам, допускают короткий последний сегмент и ограничивают всплеск отправки;
+  границы исходных датаграмм сохраняются. При отсутствии поддержки используется
+  обычный путь. Для смешанных размеров улучшено заполнение пачек при backpressure.
+- **Тракт UDP → TUN:** входящие пакеты распределяются между писателями серверного
+  TUN, а не проходят через одного общего писателя. Снижены накладные расходы
+  отдельной отправки и передачи пакета в TUN без изменения маршрутов профиля.
+- **Буферы и аллокации:** серверные TUN-read и UDP receive/write буферы возвращаются
+  в пулы пачками. Компактные TUN-слоты согласованы с пределом туннельной записи,
+  уменьшено давление на пул. Клиентский UDP Recordizer повторно использует выходные
+  буферы вместо выделения нового `Vec` для каждой записи.
+- **UDP Recordizer:** готовая ограниченная пачка завершается без ожидания будущего
+  пакета в opportunistic-режиме. При снижении PMTU пересчитываются envelope и
+  фрагментация уже поставленных пакетов с сохранением их идентификаторов;
+  изменение размера не должно терять накопленные данные.
+- **Обработка записей:** полная Linux-сборка переиспользует уже подключённый backend
+  `ring` для серверного SHA-256 в генерации nonce и ChaCha20-Poly1305 seal/open
+  в тракте записей, включая Linux UDP-приём и отправку. Это смена реализации
+  существующих операций, не новый алгоритм или формат пакета. Для standalone
+  ARM64-роутеров backend включён отдельно; остальные минимальные клиентские
+  сборки и другие платформы сохраняют свои поддерживаемые backend.
+- **Roaming и кандидаты пути:** UDP-handover вынесен из основного цикла клиента;
+  TCP/UDP используют общую логику подключения к альтернативным адресам в пределах
+  одного срока. Привязка сокета и подтверждение платформы входят в этот бюджет.
+  Упорядочены отмена socket-protect и владение дубликатом дескриптора, включая
+  позднее подтверждение; чужой переиспользованный дескриптор не подменяет запрос.
+- **Управление и остановка:** уменьшено потребление стека команд IPC и перечитывания
+  пользователей/групп; добавлен прогон через настоящий управляющий сокет на обычном
+  стеке Tokio. Остановка воркера не ждёт бесконечно блокировку запуска hooks;
+  перед сигналом сохраняется проверка владения группой процессов.
+- **Покрытие ядра:** расширены netns-проверки асимметричного PMTU, потери проб,
+  изменения физического пути и восстановления UDP. Linux release-проверки учитывают
+  GSO при захвате пакетов и ждут готовности туннеля. Отдельно проверяются минимальные
+  `server`, `client-bin` и `transport-core-ffi`, без подмены физических испытаний.
+
+- **PMTU:** различаются подтверждённый ядром потолок физического пути и временное
+  снижение после EMSGSIZE без достоверного MTU. Подтверждённое ограничение сохраняется
+  на том же пути; временное снижение снимается только успешными пробами. Учитываются
+  ошибки первой отправки, периодических проб и асинхронного приёма; смена физического
+  маршрута сбрасывает прежние ограничения. Ручной размер остаётся верхним пределом,
+  а не разрешением отправлять пакеты поверх обнаруженного PMTU.
+- **UDP:** ограничены повторные попытки при ошибках приёма; после ошибки размера
+  GSO временно используется обычная отправка с ограниченной повторной проверкой.
+  Готовность сокета и подтверждённые сведения о MTU не теряются при fallback.
+- **Сервер:** согласованное перечитывание пользователей и групп выполняется вне
+  рабочих потоков с ограничением файла пользователей 16 МиБ. Журнал DHCP записывается
+  вне блокировки пула с откатом неудавшейся операции; ускорен поиск сессий и префиксов,
+  уточнено владение сокетами кандидатов. `QELI_USAGE_FILE` задаёт единый абсолютный
+  путь учёта для supervisor, воркеров, CLI и резервного копирования.
+- **Настройки Linux:** неявный адрес DNS-слушателя следует за адресом TUN-профиля;
+  NAT различает автоматический выбор интерфейса и явный `if:eth0`. Установочный
+  multiprofile-шаблон явно задаёт `firewall = managed`, `isolate_profiles = false`
+  и показывает исключение `inter_profile_allow` в комментарии, не меняя существующие INI.
+- **История статистики:** ограничены размер SQLite, WAL, расход свободного диска
+  и снимок учётных записей в IPC. Удаление старых данных освобождает страницы постепенно;
+  проблемы диагностической истории не подменяют авторитетный учёт трафика и квот.
+- **Зависимости и сборка:** SQLite обновлена через `rusqlite 0.44.0` / `libsqlite3-sys 0.41.0`
+  с исправлением RUSTSEC-2026-0459; синхронизированы lock-файл и оригинальные лицензии.
+  Также обновлены `jni` до 0.22.5, `rustls` до 0.23.49, `rcgen` до 0.14.12,
+  `tokio` до 1.55.0 и `ml-kem` до 0.3.8. Обновлены `libc` до 0.2.192,
+  `socket2` до 0.6.7 и `regex` до 1.13.2 с зависимостями; основной и fuzz lock-файлы
+  согласованы. Android использует Core/Core-ktx 1.20.0, Gradle 9.9.4 и тестовый
+  `org.json` 20261213. Lock-файлы охватывают debug/release и тестовые конфигурации;
+  обновлены проверяемые хэши Maven и исходные лицензии.
+  В GitHub Actions обновлены закреплённые версии `gradle/actions/wrapper-validation`
+  до 6.5.0 и `actions/upload-pages-artifact` до 5.0.1.
+  Политика лицензий отдельно разрешает Zlib только для проверенного `foldhash 0.2.0`;
+  оригинальный текст сохранён в каталоге, общий список разрешений не расширен.
+  Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
+  проверяет настоящий диалог и его кнопки в языке Activity, независимо от окна SystemUI.
+  Серверный callback истории сессий исключён из client-only host-тестов без
+  отключения проверок учёта; серверная запись истории сохранена.
+
+#### Веб-панель, API и история статистики
+
+- **Recordizer PACKET_MUX:** переключатель «Адаптивная вероятность» вынесен
+  в отдельную строку над фрагментацией UDP. В автоматическом режиме видно
+  базовое значение 0,72. При возврате в ручной режим редактор восстанавливает
+  введённое для этого профиля значение. Поля размера записи выровнены.
+- **Панель:** общий диалог повторно проверяет все сессии пользователя в профиле.
+  Унифицированы единицы объёма, сортировка, пагинация, прямые пары и подсказки
+  графиков. Исправлены пересечения заголовков, ширина отчётов и подписи полей.
+  Отказ до начала восстановления теперь отличается от потери ответа.
+- **Статистика:** экспорт CSV ждёт применения поиска (до 256 символов Unicode).
+  Календарь учитывает профиль. Устранены повторные подписи периодов, исправлены
+  подсказки направлений и граница страниц сессий. API профилей сообщает о
+  состоянии записи и очистке по лимиту. Учёт и квоты не изменены.
+
+- **Сессии:** серверная фильтрация по профилю и длительности, сортировка,
+  количество и суммарная длительность за период без загрузки всей истории.
+  Личный отчёт восстанавливается после ошибки списка пользователей. Исправлены
+  смена часового пояса, обновление истёкшего среза и повторная выгрузка CSV.
+- **Восстановление:** проверка целевого хранилища SQLite до публикации, защита
+  черновика и корректный выбор базы при задержке ответа и первом включении записи.
+- **Панель:** исправлено редактирование вероятности полного размера в Alpine CSP,
+  добавлен возврат к адаптивному значению UDP. Исправлены фокус мобильного меню,
+  интервал обновления журнала, оформление выбора режима отключения и перевод.
+
+- **Пользователи:** для пользователей в сети меню «Завершить сессии» открывает
+  общий с главной страницей диалог выбора профиля и режима переподключения.
+  «Отключить учётную запись» отдельно запрещает вход до повторного включения.
+
+- **Резервные копии:** снимок SQLite можно включить при скачивании и независимо
+  выбрать при восстановлении. По умолчанию история не затрагивается. Панель
+  проверяет состав архива до подтверждения. Настройки записи и квоты сохраняются.
+
+- **Настройки:** история конфигурации и восстановление снимков перенесены
+  на вкладку «Восстановление». Кнопка «История» в редакторе убрана.
+  Восстановление из архива остаётся на вкладке «Резервные копии».
+- **Таблицы:** фильтры, выбор количества строк, очистка поиска и пагинация
+  используют общие компоненты и стили. Навигация расположена справа под списком.
+  В личной статистике фильтры сессий собраны рядом с выбором количества строк.
+  При автообновлении история остаётся видимой до получения новых данных.
+- **API:** кнопка копирования выровнена по центру строки базового URL,
+  в том числе при переносе адреса на узком экране.
+- **Подключения:** крестик в таблице входящих подключений открывает выбор режима
+  для всех сессий пользователя в выбранном профиле. По умолчанию клиенту
+  разрешено автопереподключение. Второй режим останавливает повторные попытки
+  совместимого клиента до ручного запуска. Учётная запись остаётся активной.
+  В API `/clients/{username}/kick` для разрешения повторных попыток нужно явно
+  передать `reconnect_allowed: true`; без поля сохранено прежнее поведение.
+- **Пользователи:** вкладка «Ограничения» с недельным расписанием входа,
+  временной блокировкой и опциональным отключением активных сессий.
+  Настройки сохраняются в `access_schedule` и действуют для TCP и UDP.
+  Можно задать начало и конец доступа и разовый перерыв внутри этого периода.
+  Периоды можно сворачивать и копировать, а дни выбирать по одному или сразу
+  для будней, выходных и всей недели. Обзор недели показывает часы доступа
+  с учётом пересечений и переходов через полночь, отдельно от ограничений по датам.
+  Пояснения в формах пользователей, клиента и конфигурации отделены от заголовков.
+
+- **Статистика:** отдельная страница `/statistics` для пользователей и профилей.
+  Отчёт по завершённым сессиям рассчитывается в SQLite с сортировкой, пагинацией
+  и CSV. При смене периода сохраняется выбранный профиль, личная история не меняет
+  список месяцев общего отчёта. Исправлено экранирование имён в CSV.
+- **API:** пять методов чтения статистики в `/api/v1/statistics` для токена
+  администратора и два внутренних маршрута отчёта по профилям. Исправлены
+  примеры запросов в каталоге. Для согласованных страниц и CSV в отчёте по
+  пользователям можно повторно использовать `snapshot` до 15 минут. Учёт
+  трафика и квоты не изменены.
+- **Панель:** общий стиль сетки графиков, ссылок в таблицах и пагинации.
+  Обновлён порядок пунктов меню, отчёты открываются на отдельных страницах.
+
+- **Статистика пользователей:** настраиваемое смещение UTC для календарных
+  отчётов и времени сессий, единая подпись часового пояса в заголовке. Новые
+  15-минутные агрегаты позволяют менять границы суток; старые суточные
+  итоги сохранены в архиве UTC без приближённого перерасчёта.
+
+- **Статистика пользователей:** удалена отдельная кнопка обновления; отчёты
+  используют общий интервал из шапки панели без сброса фильтров и страницы
+  и без прерывания выгрузки CSV.
+
+- **Отчёты статистики:** общая и персональная сводка, выбор нескольких
+  пользователей, точных календарных дат, независимой группировки графика
+  и таблицы по дням, неделям и месяцам. Доступны отчёты по пользователям,
+  периодам и пользователям по периодам, постраничная детализация и CSV
+  всего отфильтрованного отчёта. Учёт трафика и квоты не изменены.
+
+- **Дашборд:** компактная колонка времени подключения; дополнительная ширина
+  направлена на IP-адреса и пиры, включая длинные IPv6-адреса.
+
+- **Статистика пользователей:** выбор календарного месяца
+  и периода до 730 дней, адаптивным графиком, сводкой, поиском, сортировкой,
+  пагинацией и детализацией завершённых сессий. Удалён пункт статистики из меню
+  действий. Учёт трафика и квоты не изменены.
+- **SQLite:** настраиваемый лимит 16–4096 МиБ, отображение размера базы и WAL,
+  ограниченная очистка самых старых записей истории для продолжения записи.
+
+- **Дашборд:** убран повторяющийся счётчик входящих сессий под таблицей. Информация о результатах фильтрации и пагинация сохранены.
+- **Дашборд:** заголовки отправленного и принятого трафика выровнены по значениям своих колонок с сохранением общей сортировки.
+- **Панель, итоги аудита:** сохранение точности VPN/WAN до агрегации,
+  независимая загрузка текущих метрик и истории, защита настроек статистики
+  от перезаписи устаревшим диалогом. История пользователей до 730 дней по
+  времени сервера, диагностика полноты записи сессий, пропусков и перерывов.
+  Учёт трафика и квоты не изменены. Диагностика перезапуска показывает время
+  фактической проверки, кеш и интервал повторной проверки; исправлены мобильный
+  хедер, заголовки таблицы подключений и кеширование ресурсов по хешу содержимого.
+- **Панель:** вкладка диагностики переработана в компактный список проверок
+  со статусами, временем последней проверки и пояснениями рядом с каждой
+  службой. Команды, ссылки и рекомендации располагаются у соответствующей
+  проблемы; отключённая запись статистики не считается ошибкой.
+- **Дашборд:** длинные периоды графика показывают фактическое выбранное окно
+  времени, пропуски и правильную шкалу выбранных средних значений или пиков.
+  Наведение, касание и клавиши со стрелками показывают курсор, дату, время и
+  значения ближайшего замера (среднее и пик для агрегированных интервалов).
+- **Панель:** унифицированы крестики закрытия, отключения, удаления полей
+  и очистки поиска. Вместо пересекающихся штрихов и текстового символа
+  используется единый цельный SVG-значок без наложений.
+- **Панель:** диагностика полного перезапуска вместо неопределённого
+  статуса показывает причину неудавшейся проверки Polkit, код завершения
+  при наличии и инструкции по устранению. Те же рекомендации доступны в
+  предупреждениях дашборда; неполная проверка не считается отказом в правах.
+- **Панель:** интервал обновления в шапке применяется также к спискам
+  пользователей, исходящих подключений, состояния транспорта и блокировок.
+  В интерактивном аудите исправлены булевы привязки элементов выдачи ссылки,
+  обработка некорректных дат API-токенов и неполных деталей транспорта.
+  Добавлены тесты в настоящем Alpine CSP и headless Chromium с фиктивным API.
+- **Дашборд:** время запуска службы Qeli отображается отдельно от аптайма
+  хоста. API метрик сообщает Unix-время запуска процесса или null, если
+  оно недоступно; перезапуск воркера не изменяет время запуска службы.
+  Пустой список входящих подключений оформлен текстом без отдельной иконки.
+- **Панель:** устранено бесконечное ожидание в диагностике настроек и
+  истории сессий пользователя из-за сравнения объектов Alpine. Ответы
+  теперь привязаны к поколению запроса; отменённые проверки не изменяют
+  новый диалог, частичная недоступность отображается с возможностью
+  повторной проверки.
+- **Панель:** исправлено ошибочное отключение редактирования исходящих
+  подключений, массовых операций с учётными записями и ротации ключей
+  идентичности при отсутствии ошибки загрузки. Реальные блокировки
+  при недоступности данных и выполнении операции сохранены.
+- **Дашборд:** исходящие подключения используют общие бейджи протоколов
+  и оформление названий профилей, компактные кнопки подключения и
+  отключения. В настройках увеличен зазор между значениями сроков
+  хранения статистики и стрелками числового поля.
+- **Панель:** единый внешний вид всех встроенных страниц и диалогов:
+  таблицы, фильтры, сортировка, пагинация и кнопки в светлой и тёмной темах.
+  Статус API-токенов, компактный список ключей идентичности, копирование
+  рядом с путём API-метода и отображение изменений «до → после» в журнале.
+  Настройки и резервные копии доступны из бокового меню; период статистики
+  выбирается непосредственно на графике. Локальный прокси предпросмотра
+  не входит в бинарник.
+- **Панель:** вкладки, фильтры, сортировка и пагинация сохраняются в рамках
+  вкладки браузера; единый механизм защищает несохранённые изменения и
+  отменяет устаревшие запросы чтения. В настройках добавлена диагностика
+  готовности VPN, прав перезапуска и хранилища статистики без изменения
+  прав или состояния служб.
+- **Пользователи:** история завершённых сессий с итоговым трафиком и
+  интервальная статистика из необязательного SQLite-хранилища. Учёт и
+  квоты не изменены; пропуски истории не считаются нулевым трафиком.
+- **Быстрый старт:** выбор основного порта в пределах 1–65535, сохранение
+  текущего/стандартного порта по умолчанию и повторная проверка
+  конфликтов слушателей в конфигурации перед записью.
+
+- **Панель:** в «Требует внимания» показывается подтверждённое отсутствие
+  разрешения на полный перезапуск и подходящая команда для администратора.
+  Проверка прав выполняется без перезапуска, с минутным серверным кэшем;
+  неизвестный результат не считается отказом. Права не выдаются автоматически.
+
+- **Статистика (операторские настройки):** отдельное необязательное локальное
+  хранилище SQLite, выключенное по умолчанию. Сохраняет историю нагрузки,
+  агрегаты метрик и учтённого трафика пользователей, а также итоговые байты
+  завершённых сессий с настраиваемыми сроками хранения. Текущий учёт трафика
+  и квоты остаются независимыми; отключение записи сохраняет старую историю.
+  Периоды графика (5/15 мин, 1/6/24 ч) доступны на дашборде, а резервные копии —
+  в настройках. Сессионная история диагностическая, не биллинговая:
+  записывается пакетами, только после включения.
+
+- **Дашборд:** выбор графиков ресурсов перенесён в компактное выпадающее
+  меню над графиком. Переключение VPN/WAN/ресурсов не сдвигает график;
+  переключатели CPU, RAM, диска и RSS в хедере сохранены.
+- **Дашборд:** при открытии прямых пар автоматически выбирается профиль
+  с активными парами; ручной выбор сохраняется при обновлении. В списке
+  профилей показаны счётчики пар, пустой профиль отличён от фильтра без
+  результатов и недоступного состояния воркера. Индикатор ограничения
+  скорости выделен контрастной плашкой без текстового столбца; из автоматически
+  обновляемых списков подключений убраны лишние кнопки ручного обновления.
+- **Дашборд:** светлая рабочая область без серого фона, самостоятельный заголовок
+  подключений, общая строка вкладок и фильтров, длительность истории
+  в заголовке графика. Убраны дублирующие пояснения и индикатор загрузки,
+  уточнены подписи роуминга, режим фаервола показан как в INI; у старых действий
+  показывается дата.
+- **Веб-панель:** унифицированы высота однострочных записей и размеры
+  кнопок-иконок в таблицах; увеличен шрифт вкладок и уменьшен зазор
+  между текстом и нижней полосой активной вкладки.
+- **Тесты веб-панели:** Rust-проверки встроенных CSS и HTML синхронизированы
+  с общей системой бейджей и адаптивной сеткой нового дашборда; системный
+  тест диагностики NAT учитывает подтверждённое состояние воркера.
+
+- **Веб-панель:** финальный аудит — индивидуальный лимит скорости отделён
+  от действующего группового, требуется явное целое значение, изменение
+  применяется ко всем сессиям аккаунта с проверкой ревизии. Добавлены
+  контроль возраста снимка сессий, немедленный опрос после возобновления,
+  корректный срок актуальности при интервале 60 с, защита от повторного Kick
+  и глобальное предупреждение о неподтверждённом восстановлении. При
+  неподтверждённом сохранении политики блокировок требуется перечитать
+  настройки. Неизвестные счётчики не отображаются как ноль. Синхронизирован
+  OpenAPI, включая отдельные контракты частичных данных панели.
+
+- **Веб-панель:** управляемое скачивание резервных копий с диагностикой ошибок
+  и предупреждений, проверка размера архива до загрузки, сохранение статуса
+  восстановления и пути к снимку до подтверждения. Сохранённые и действующие
+  публичные ключи различаются; неподтверждённая ротация блокирует копирование
+  до перечитывания. Добавлены предупреждение о неполном журнале действий,
+  точный статус обновления маршрутов, минимальные права методов API, проверка
+  необходимости перезапуска в примерах, корректные блокировки истории и токенов,
+  смена языка описаний API и сравнение предрелизных версий. Обновлены руководства.
+
+- **Веб-панель:** настраиваемый интервал обновления статуса (5/10/15/30/60 с)
+  с сохранением выбора. Общий опрос дашборда и хедера больше не дублируется.
+  Запросы записи ограничены по времени без автоматического повтора, ошибки
+  сохраняются в очереди уведомлений поверх диалогов. Устаревшие данные не
+  выдаются за актуальные; при недоступности воркера сохранённый трафик остаётся
+  доступным, активные исходящие подключения видны даже при проблеме с файлом
+  профиля. Исправлены гонки сохранения групп, массовых операций, редактора
+  уведомлений и журналов. Оптимизированы чтение журналов и перевод изменённых
+  элементов интерфейса; API v1 сохраняет прежние форматы ответов.
+- **Веб-панель:** единые компактные таблицы, вкладки, индикаторы состояния,
+  бейджи транспорта, формы и диалоги во всех разделах. Удалены устаревшие
+  и дублирующиеся стили. При недоступности журнала блокировок последний снимок
+  не выдаётся за актуальный пустой список; доступный журнал остаётся рабочим.
+- **Веб-панель:** компактный дашборд с общей сводкой, цветовой индикацией
+  CPU/RAM/диска, переключаемыми графиками VPN/WAN/ресурсов, таблицами профилей,
+  входящих и исходящих подключений и Direct Peer. Учтённый трафик включает
+  сохранённые счётчики отключённых пользователей, а лимит скорости отображается
+  компактной иконкой. Обновлена общая типографика Inter, сохранены диагностика,
+  управление сессиями, резервное копирование и восстановление.
+
+#### Платформенные клиенты, совместимость и измерения
+
+- **Windows и macOS:** редактор сохраняет ID и параметры транспорта профиля,
+  даже если для комбинации нет отдельного пресета. Для службы неоднозначное
+  имя не подменяет профиль. Windows CLI проверяет INI до обращения к службе.
+- **Android и iOS:** исправлен выбор активного профиля после импорта, в том числе
+  при повторяющихся ID. Диагностика не передаёт пароль в пробном INI. Android
+  отклоняет пустые списки приложений в `include`/`exclude`; iOS сохраняет
+  такие настройки, но предупреждает, что фильтр приложений не применяется.
+- **OpenWrt:** запускаемый клиент проверяет сформированный INI до изменения
+  firewall и замены рабочей конфигурации.
+
+- **Android:** после 30 секунд с выключенным экраном клиент проверяет VPN-шлюз
+  через текущий туннель, даже если сеть не изменилась. Два таймаута от ранее
+  отвечавшего шлюза запускают штатное восстановление. Живой туннель и kill switch
+  не меняются; отсутствие поддержки ICMP не вызывает реконнект.
+- **Совместимость:** обновлены зависимости и лицензии. Android JNI
+  переведён на новый интерфейс библиотеки, сохранены совместимость REALTLS
+  и прежняя схема подписей Direct Peer. Исправлена сборка UDP-пакетов на musl.
+- **Веб-панель:** форма профиля, статус транспорта и диагностика исходящих
+  подключений показывают только применимые поля. Статус учитывает настройки
+  запущенного профиля до перезапуска; последний снимок клиента сохраняет
+  собственный транспорт после отключения. Сохранённый INI не меняется
+  ([#69](https://github.com/litvinovtd/qeli/issues/69)).
+- **Windows GUI:** журнал использует системный Consolas вместо Cascadia Mono. При
+  необработанной ошибке интерфейс показывает не больше одного окна Qeli;
+  диагностика и аварийное завершение сохраняются.
+- [Сравнение ядра на Linux amd64](docs/ru/reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md):
+  измерен коммит `355321ba`, а не итоговый бинарник 0.8.8.
+
+### English
+
+#### Core, network data path and recovery
+
+- **TCP and TUN queues:** the server picks a queue by inner flow rather than
+  outer connection. Multipath affinity remains stable across JOIN and recovery.
+  Direct forwarding still bypasses TUN.
+- **Linux TCP MUX:** when a pool slot is unavailable, the client releases its
+  input buffer and retries in packet order, with a shared 2 ms wait budget for
+  the rest of the record. `stats.tcp_downlink_pool` exposes misses, recoveries
+  and timeouts. Only actual slot shortages that cause drops count as `pool_exhausted`.
+- **Recordizer and OBFS:** clients reuse TUN buffers and servers pass whole
+  Recordizer packets to TUN without redundant copies. Shared OBFS transport
+  reduces copying and repeated parsing of WebSocket frames.
+- **Adaptive UDP:** with `opportunistic` batching and fragmentation enabled,
+  clients detect bursts of large packets even across short batches. The hint
+  affects subsequent records without delaying sends. Explicitly setting
+  `obf.recordizer.record.full_probability`, even to `0.72`, disables adaptation.
+- **UDP receive:** automatic requests start at 2 MiB on servers and 4 MiB on
+  clients. The controller measures lateness from the scheduled tick. Server
+  queue occupancy and local drops inform growth decisions to avoid unnecessary
+  buffering under persistent load. See [UDP buffers](docs/eng/manuals/UDP-BUFFERS.md).
+
+- **UDP templates:** MTU 1380 in the shipped multiprofile example and newly
+  created UDP Quick Start profiles to leave room for encapsulation.
+  This template edit does not rewrite existing profiles or change TCP or the
+  core default. Automatic-MTU changes are described separately below.
+- **Automatic UDP MTU:** at startup a PACKET_MUX client considers the whole-packet
+  capacity at the confirmed PMTU. Explicit inner MTU is preserved; IPv6 keeps
+  its 1280-byte floor and IPv4 its 576-byte floor. Non-MUX negotiated DATA_FRAG
+  sessions and subsequent live path changes do not rebuild the inner interface.
+- **UDP reassembly progress:** partial envelopes do not prevent stale assemblies
+  from expiring; added reassembly diagnostics. One whole MUX packet can reuse
+  its receive buffer without another allocation; fragments, multiple frames and
+  conflicts retain their checks. `QELI_UDP_RX_INPLACE=0` disables only this
+  observable fast path, not the protocol.
+- **Linux client memory:** automatic UDP queues account for a process-wide socket
+  budget and, when a trusted tmpfs directory is available, other processes under
+  the same UID. Without a cross-process lease, the local budget remains in force.
+  Observed kernel overflow may retry growth when memory becomes available; wire
+  sequence gaps do not replace the drop counter. Explicit, zero and server
+  settings are not changed by this client mechanism.
+- **ARM64 routers:** standard standalone aarch64 OpenWrt/Keenetic builds enable
+  `native-record-aead` and the existing Linux `ring` backend. The canonical recipe
+  and CI use the same flags; other architectures keep the portable backend.
+  Record format and authentication checks are unchanged; ordinary Cargo or SDK
+  builds do not enable the flag automatically. Fixed shared UDP-budget compilation
+  on MIPS and in parser-only configurations without runtime state storage.
+- **Linux batched UDP I/O:** the server receives datagrams through `recvmmsg`,
+  sends ready batches through `sendmmsg` and reuses packet-processing state.
+  Work per iteration is bounded; backpressured sends wait for socket readiness
+  rather than draining an unbounded queue synchronously.
+- **Server and client UDP GSO:** added segmentation of complete QUIC datagrams
+  and sends on connected client sockets. Batches group compatible sizes, allow
+  a shorter final segment and bound send bursts while preserving original
+  datagram boundaries. Unsupported systems retain ordinary sends. Mixed-size
+  batch filling under backpressure is improved.
+- **UDP → TUN path:** ingress is distributed across server TUN writers instead
+  of one shared writer. Reduced per-send and per-packet TUN handoff overhead
+  without changing profile routes.
+- **Buffers and allocations:** server TUN-read and UDP receive/write buffers
+  are returned to pools in batches. Compact TUN slots match the tunnel-record
+  limit and reduce pool pressure. Client UDP Recordizer reuses output buffers
+  instead of allocating a new `Vec` for every record.
+- **UDP Recordizer:** opportunistic mode finishes a bounded ready batch without
+  waiting for a future packet. Lowering PMTU recalculates envelopes and
+  fragmentation of queued packets while preserving their identifiers;
+  resizing must not discard buffered data.
+- **Record processing:** full Linux builds reuse the already linked `ring`
+  backend for server SHA-256 during nonce generation and ChaCha20-Poly1305
+  record seal/open, including Linux UDP send/receive. This changes the
+  implementation of existing operations, not the algorithm or packet format.
+  Standalone ARM64 routers enable the backend separately; other minimal clients
+  and other platforms retain their supported backends.
+- **Roaming and path candidates:** UDP handover is separated from the main
+  client loop. TCP/UDP share alternative-address dialing within one deadline,
+  including socket binding and platform acknowledgement. Cancellation and
+  ownership of socket-protect descriptor duplicates now handle late replies
+  without substituting an unrelated reused descriptor for the original request.
+- **Control and shutdown:** reduced stack use for IPC commands and users/group
+  reload, with a real control-socket regression on the normal Tokio stack.
+  Worker shutdown does not wait indefinitely for the hook-spawn lock;
+  process-group ownership is still checked before signaling.
+- **Core coverage:** extended netns scenarios for asymmetric PMTU, probe loss,
+  physical-path changes and UDP recovery. Linux release checks account for GSO
+  in packet captures and await tunnel readiness. Minimal `server`, `client-bin`
+  and `transport-core-ffi` configurations are checked separately; these tests
+  do not replace physical-device qualification.
+
+- **PMTU:** distinguish a kernel-confirmed physical-path ceiling from a temporary
+  reduction after EMSGSIZE without credible MTU evidence. A confirmed ceiling remains
+  on the same path; only successful probes lift a temporary reduction. Initial sends,
+  periodic probes and asynchronous receive errors retain their MTU evidence; changing
+  the physical route resets previous limits. A manual size is an upper bound, not
+  permission to send beyond the discovered PMTU.
+- **UDP:** bounded receive-error retries and a bounded GSO size-error backoff to
+  regular sends. Fallback preserves socket readiness and confirmed MTU evidence.
+- **Server:** coherent users/group reload runs off the worker threads with a 16 MiB
+  users-file limit. DHCP journal writes run outside the pool lock with rollback on
+  failure; session/prefix indexes and candidate socket ownership are improved.
+  `QELI_USAGE_FILE` provides one absolute accounting path shared by the supervisor,
+  workers, CLI and backup operations.
+- **Linux configuration:** an implicit DNS listener follows the profile TUN address;
+  NAT distinguishes automatic interface selection from explicit `if:eth0`. The
+  installation multiprofile template explicitly sets `firewall = managed` and
+  `isolate_profiles = false`, with a commented `inter_profile_allow` exception;
+  existing INI files are not changed.
+- **Statistics history:** bounded SQLite size, WAL, free-disk consumption and IPC
+  account snapshots. Expiry gradually reclaims pages; diagnostic history failures
+  do not replace authoritative traffic accounting or quotas.
+- **Dependencies and builds:** updated SQLite through `rusqlite 0.44.0` /
+  `libsqlite3-sys 0.41.0` to address RUSTSEC-2026-0459, with synchronized lock and
+  original licenses. The APK test uses the pinned VM302 SDK. Android import
+  confirmation tests inspect the real dialog and buttons in the Activity language,
+  independently of the active SystemUI accessibility window.
+  The server session-history callback is excluded from client-only host tests
+  without disabling accounting tests; server history recording is preserved.
+  Also updated `jni` to 0.22.5, `rustls` to 0.23.49, `rcgen` to 0.14.12,
+  `tokio` to 1.55.0 and `ml-kem` to 0.3.8. Updated `libc` to 0.2.192,
+  `socket2` to 0.6.7 and `regex` to 1.13.2 with their dependencies; synchronized
+  the main and fuzz locks. Android uses Core/Core-ktx 1.20.0, Gradle 9.9.4 and
+  test-only `org.json` 20261213. Locks cover debug/release and test configurations;
+  reviewed Maven hashes and original license resources are updated.
+  GitHub Actions pins now use `gradle/actions/wrapper-validation` 6.5.0
+  and `actions/upload-pages-artifact` 5.0.1.
+  License policy permits Zlib only for the reviewed `foldhash 0.2.0`; its original
+  text is retained in the catalogue and the global allow list is unchanged.
+
+#### Web panel, API and statistics history
+
+- **PACKET_MUX recordizer:** the adaptive probability switch now sits above
+  UDP fragmentation. Automatic mode shows the base value of 0.72. Switching
+  back to manual mode restores the current profile's draft. Record size
+  fields now align.
+- **Panel:** both disconnect entry points recheck all sessions for the account
+  and profile. Shared byte units, sorting, paging, peer loading and chart
+  tooltips. Fixed overlapping headers, report widths and field labels.
+  Restore now distinguishes an explicit pre-publication refusal from a lost reply.
+- **Statistics:** CSV waits for the current search (256 Unicode code points).
+  Profile-scoped month selection, distinct calendar ticks, series-aware tooltips
+  and bounded session paging. The profile API exposes recording quality and
+  capacity eviction. Traffic accounting and quotas are unchanged.
+
+- **Sessions:** server-side profile and duration filters, sorting, counts and
+  duration totals without downloading all history. Personal links recover after
+  directory errors. Fixed timezone changes, snapshot renewal and CSV retry.
+- **Restore:** check the SQLite destination before publication, protect settings
+  drafts and update database options after slow reads and first-time recording.
+- **Panel:** fixed full-size probability editing under Alpine CSP, added an
+  adaptive UDP reset, corrected mobile drawer focus, log polling interval,
+  disconnect radio styling and Russian copy.
+
+- **Users:** the End sessions action for online users opens the dashboard's
+  profile and reconnect dialog. Disable account separately blocks sign-in
+  until the account is enabled again.
+
+- **Backups:** optionally include a SQLite snapshot and independently choose
+  whether to restore it. History is untouched by default. The panel checks the
+  archive before confirmation. Recording settings and quotas are preserved.
+
+- **Settings:** configuration snapshots and rollback are now under Recovery.
+  The History button was removed from the editor. Archive import remains under Backups.
+- **Tables:** filters, row counts, search clearing and pagination share controls
+  and styles. Navigation sits below the list on the right. Personal session
+  filters are grouped with the row count. History stays visible during refresh.
+- **API:** the copy button is centered on the base URL line, including when
+  the address wraps on narrow screens.
+- **Connections:** the incoming connection dialog ends all sessions for the
+  selected user and profile. By default, clients may reconnect automatically.
+  The second mode stops automatic retries on compatible clients until manually
+  restarted. Neither mode disables the account. The kick API preserves its
+  previous behavior unless `reconnect_allowed: true` is sent explicitly.
+- **Users:** the Restrictions tab supports weekly login schedules, temporary
+  blocks and optional disconnection of active sessions. The `access_schedule`
+  policy applies to TCP and UDP. Form hints now use regular-weight text.
+  Access can start and end at specified dates, with an optional one-time pause.
+  Windows can be collapsed and copied. Select individual days, weekdays,
+  weekends or the whole week. The weekly view accounts for overlapping and
+  overnight windows independently of date limits.
+
+- **Statistics:** dedicated `/statistics` page for users and profiles. SQLite
+  aggregates completed sessions with sorting, pagination and CSV export.
+  Changing periods preserves the selected profile. Personal history has a
+  separate month list. Fixed CSV name escaping.
+- **API:** five read-only statistics methods under `/api/v1/statistics` for
+  administrator tokens and two internal profile report endpoints. Fixed
+  the catalog examples. User reports can reuse a `snapshot` for up to 15 minutes
+  to keep pages and CSV exports consistent. Traffic accounting and quotas are unchanged.
+- **Panel:** shared chart grids, table links and pagination styles. Reordered
+  the sidebar and moved reports out of dialogs.
+
+- **User statistics:** configurable UTC offset for calendar reports and session
+  timestamps, displayed once in the report heading. New quarter-hour rollups
+  support regrouping; legacy daily totals remain separately available in the
+  UTC archive without estimated redistribution.
+
+- **User statistics:** removed the separate refresh button; reports follow the
+  shared header cadence without resetting filters or pagination or interrupting
+  CSV export.
+
+- **Statistics reports:** overall and personal summaries, multiple user
+  selection, exact calendar dates, independently grouped charts and
+  daily/weekly/monthly reports. User, period and user-by-period views,
+  paginated details and bounded CSV extraction of all filtered rows.
+  Authoritative accounting and quotas are unchanged.
+
+- **Dashboard:** compact connection-duration column transfers its spare width to
+  tunnel and peer addresses, including long IPv6 addresses.
+
+- **User statistics:** exact calendar month and up to 730-day
+  periods, adaptive chart, summary, search, sorting, paging and completed-session
+  drill-down. Removed the statistics row-menu item. Accounting and quotas are unchanged.
+- **SQLite:** configurable 16–4096 MiB limit, database and WAL size display,
+  bounded oldest-history eviction to continue recording.
+
+- **Dashboard:** hide the duplicate incoming-session count below the table while retaining useful filtered counts and pagination.
+- **Dashboard:** align sent and received traffic headings with their respective values while preserving combined sorting.
+- **Panel audit:** preserve VPN/WAN rate precision before aggregation;
+  decouple live metrics from history; protect statistics settings against stale
+  writes. User history supports 730-day, server-clock-based windows and reports
+  session recording health, known losses and interruptions. Traffic accounting
+  and quotas are unchanged. Restart diagnostics report the actual probe time,
+  cached result and recheck cooldown; mobile headers, session table headings and
+  content-hashed asset cache keys are corrected.
+- **Panel:** redesigned Settings diagnostics as a compact check list with
+  per-service statuses, last check time and contextual recovery guidance,
+  commands and links. Disabled statistics recording is a neutral status.
+- **Dashboard:** historical charts use the selected time window, explicit
+  gaps and a scale for the selected average or peak values. Hover, touch
+  and arrow keys inspect the nearest recorded point with a crosshair,
+  timestamp and values, including both statistics for aggregated intervals.
+- **Panel:** close, disconnect, field removal and search clear icons
+  use one filled SVG silhouette instead of overlapping strokes or text
+  glyphs.
+- **Panel:** full restart diagnostics now show the specific inconclusive
+  Polkit probe reason, exit code when available, and troubleshooting steps.
+  Dashboard advisories share the same guidance; an inconclusive probe is
+  not treated as a permission denial.
+- **Panel:** the header refresh interval also controls account, outbound
+  connection, transport status and block lists. Interactive audit fixes
+  boolean bindings in the sharing dialog, invalid API-token dates and
+  incomplete transport settings. Added real Alpine CSP and headless Chromium
+  tests with a synthetic API.
+- **Dashboard:** shows the Qeli service start time separately from host
+  uptime. The metrics API reports the process start as Unix time or null
+  when unavailable; worker restarts do not alter the service start time.
+  Empty inbound connections use the shared text-only status style.
+- **Panel:** fixed endless loading in Settings diagnostics and user session
+  history caused by comparing reactive Alpine objects. Request generations
+  isolate stale responses; cancelled checks cannot update a newer dialog
+  and partial failures allow retry.
+- **Panel:** fixed accidentally disabled outbound profile editing, account
+  bulk actions and identity key rotation when no load error exists. Genuine
+  unavailable-data and in-progress guards remain in effect.
+- **Dashboard:** outgoing connections use shared profile and protocol badge
+  styling, compact connect/disconnect actions, and the settings retention
+  fields leave more space between numbers and spinner controls.
+- **Panel:** unified styling of every embedded page and dialog, including
+  tables, filters, sorting, pagination and buttons in both themes. API-token
+  status, compact identity keys, endpoint copy controls and before/after
+  operation changes are now visible. Settings and backups are in the sidebar;
+  the graph has its own statistics range selector. Local preview proxy files
+  are not embedded in the binary.
+- **Panel:** session-scoped tabs, filters, sorting and pagination, a shared
+  unsaved-draft guard and cancellation of obsolete reads. Settings includes
+  read-only VPN readiness, restart authorization and statistics storage checks.
+- **Users:** completed-session traffic history and interval observations from
+  optional SQLite history. Existing accounting and quotas are unchanged;
+  missing history is not interpreted as zero traffic.
+- **Quick Start:** configurable primary listener port (1–65535), preserving
+  existing/preset ports by default and revalidating configured listener
+  conflicts before saving.
+
+- **Panel:** the attention section proactively reports a confirmed full-restart
+  authorization denial and the applicable administrator command. A cached,
+  read-only check distinguishes an inconclusive result from denial; it never
+  restarts the service or changes local permissions.
+
+- **Statistics:** optional local SQLite history (off by default), with
+  configurable retention for host metrics, user traffic aggregates and final
+  counters of completed sessions. Existing accounting and quotas are
+  independent. Turning recording off retains existing history. The dashboard
+  provides 5/15-minute and 1/6/24-hour ranges, and the new Settings dialog
+  includes backups. Session history is best-effort telemetry, not billing.
+
+- **Dashboard:** resource charts now use a compact overlay selector; switching
+  VPN/WAN/resources keeps the graph in place, including the header shortcuts.
+
+- **Dashboard:** direct pairs open a profile with active pairs by default;
+  manual selection survives refreshes. The profile selector shows pair counts,
+  and empty, filtered, or unavailable peer lists have distinct messages.
+  The speed limit indicator uses a more visible compact badge; automatically
+  refreshed connection lists no longer have redundant manual refresh buttons.
+
+- **Dashboard:** white workspace in the light theme, separate connection view
+  titles, a shared tab and filter row, history duration in the chart heading,
+  reduced auxiliary text and duplicate loading indicator, clearer roaming
+  labels, literal INI firewall mode values and dates on older events.
+- **Web panel:** consistent single-line table rows and icon action sizes,
+  larger tab labels and a closer active underline.
+
+
+- **Web panel tests:** synchronized Rust checks of embedded CSS and HTML with
+  the shared transport badges and responsive dashboard grid; the native NAT
+  diagnostic test now checks the confirmed worker state.
+
+- **Web panel:** final audit — individual bandwidth overrides are distinguished
+  from effective inherited limits; explicit integer values and account revision
+  checks are required by the panel, and live changes apply across profiles.
+  Added snapshot-age guards, immediate polling resume, correct freshness at
+  60-second cadence, duplicate kick protection and a panel-wide unresolved
+  restore warning. Unconfirmed lockout-policy saves require reload; unknown
+  counters are no longer displayed as zero. Synchronized OpenAPI, including
+  separate panel partial-data contracts.
+
+- **Web panel:** controlled backup downloads with error and warning diagnostics,
+  archive-size preflight and persistent restore result/snapshot information.
+  Saved and confirmed active public keys are distinguished; unconfirmed rotation
+  blocks copying until the keys are read again. Added incomplete audit journal
+  warnings, accurate route reload status, API minimum scopes, conditional
+  restart in examples, history and token action guards, API language switching,
+  and prerelease-aware version comparison. Updated the manuals.
+
+- **Web panel:** configurable status refresh (5/10/15/30/60 s), remembered
+  locally. The dashboard and header share status polling. Bounded write
+  requests never retry automatically; prioritized notices remain visible above
+  dialogs. Stale data is distinguished from unavailable data; durable accounting
+  remains available during a worker outage, and managed outbound tunnels remain
+  visible if their saved profile is missing. Fixed group, bulk-action and
+  notification-editor races, improved log following, and reduced unnecessary log
+  reads and DOM translation work. API v1 keeps its existing response formats.
+- **Web panel:** consistent compact tables, tabs, status indicators, transport
+  badges, forms and dialogs throughout the panel. Removed obsolete and duplicate
+  styles. An unavailable block journal no longer resembles a current empty list;
+  the available journal remains usable.
+- **Web panel:** compact operations dashboard with color-coded CPU/RAM/disk,
+  switchable VPN/WAN/resource charts, profile, incoming/outgoing and Direct Peer
+  tables. Accounted traffic includes persisted counters of disconnected users;
+  a compact icon marks effective speed limits. Unified Inter typography and
+  retained diagnostics, session actions, backup and restore.
+
+#### Platform clients, compatibility and measurements
+
+- **Windows and macOS:** the editor keeps the profile ID and transport options
+  even for combinations without a dedicated preset. Ambiguous names no longer
+  select a different service profile. Windows CLI validates INI before contacting the service.
+- **Android and iOS:** fixed active profile selection after import, including
+  duplicate IDs. Diagnostic probe INI omits the password. Android rejects
+  empty `include`/`exclude` app lists; iOS retains app settings but warns that
+  per-app filtering is not applied.
+- **OpenWrt:** the selected client validates the generated INI before firewall
+  changes or replacement of the working configuration.
+
+- **Android:** after at least 30 seconds with the screen off, the client checks
+  the VPN gateway through the current tunnel even if the network is unchanged.
+  Two timeouts from a previously responsive gateway trigger normal recovery.
+  A healthy tunnel and the kill switch remain unchanged; unavailable ICMP does not trigger a reconnect.
+- **Compatibility:** updated dependencies and licenses. Migrated Android JNI
+  to the library's new API, preserved REALTLS interoperability and the
+  existing Direct Peer signature scheme, and fixed the UDP batch build on musl.
+- **Web panel:** the profile form, transport status, and outbound diagnostics
+  show only applicable fields. Status uses the running profile until restart,
+  and the last client snapshot keeps its own transport after disconnect.
+  Saved INI values are unchanged ([#69](https://github.com/litvinovtd/qeli/issues/69)).
+- **Windows GUI:** the log uses the system Consolas font instead of Cascadia Mono.
+  An unhandled UI error shows at most one Qeli dialog; diagnostics and crash
+  termination remain unchanged.
+- [Linux amd64 core comparison](docs/eng/reports/benchmarks/qeli_dev_linux_amd64_core_355321ba_2026-12-21.md):
+  measured commit `355321ba`, not the final 0.8.8 binary.
+
+## [0.8.7] — 2026-12-18
 
 ### Русский
 

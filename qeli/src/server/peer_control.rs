@@ -2115,12 +2115,13 @@ fn send(session: &SessionShared, message: Message) {
     let Ok(frames) = encode_peer_frames(message) else {
         return;
     };
-    let Some((writer, pool)) = session.pick_stream(0) else {
+    let Some(writer) = session.pick_stream(|| 0) else {
         return;
     };
     let mut packets = Vec::with_capacity(frames.len());
     for frame in frames {
-        let Some(mut packet) = pool
+        let Some(mut packet) = session
+            .wire_pool
             .try_acquire()
             .filter(|packet| frame.len() <= packet.capacity())
         else {

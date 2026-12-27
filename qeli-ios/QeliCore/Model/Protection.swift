@@ -42,8 +42,7 @@ enum ProtectionWarning: Equatable, Sendable {
     /// No pinned server key: the first connection trusts whoever answers (TOFU).
     case noPinnedKey
     /// The profile carries `apps_mode`, but iOS cannot apply per-app rules without MDM
-    /// (`NEAppRule` needs a managed configuration), so EVERY app goes through the tunnel
-    /// regardless of the selection. (Audit 2026-08-02, §7.)
+    /// (`NEAppRule` needs a managed configuration). The routes apply to all apps.
     case perAppNotApplied
 }
 
@@ -81,6 +80,11 @@ struct ProtectionSummary: Equatable, Sendable {
     let dnsThroughTunnel: Bool
     let keyPinned: Bool
     let warnings: [ProtectionWarning]
+
+    static func requestsAppSelection(_ mode: String?) -> Bool {
+        guard let mode else { return false }
+        return ["include", "exclude"].contains(mode.lowercased())
+    }
 
     private init(
         scope: ProtectionScope,
@@ -125,15 +129,14 @@ struct ProtectionSummary: Equatable, Sendable {
         //
         // Consumer iOS cannot install per-app rules: `NEAppRule` requires a managed
         // configuration, and `VPNConfig` says so itself. So a profile with
-        // `apps_mode = include` does NOT leave the unselected apps outside — every app goes
-        // through the tunnel. Mapping the mode straight onto the scope made the card confirm a
+        // `apps_mode = include` still applies the routes to all apps.
+        // Mapping the mode straight onto the scope made the card confirm a
         // restriction that is not in force: the user reads "only the selected apps are
         // protected", arranges their traffic around that belief, and the truth is the
         // opposite. The scope now follows the ROUTES, which is what this platform actually
         // enforces, and the unapplied selection gets its own warning line instead of a
         // headline. (Audit 2026-08-02, §7.)
-        let mode = config.appsMode.lowercased()
-        let perAppRequested = mode == "include" || mode == "exclude"
+        let perAppRequested = Self.requestsAppSelection(config.appsMode)
         scope = config.isFullTunnel ? .all : .splitRoutes
         appCount = config.apps.count
         excludedRouteCount = config.excludeRoutes.count

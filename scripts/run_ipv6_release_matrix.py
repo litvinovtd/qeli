@@ -28,6 +28,7 @@ DNS_SCRIPT = ROOT / "scripts" / "ipv6_dns_pair.sh"
 DNS_CASE_ID = "linux.dns.ipv4-ipv6"
 MTU_SCRIPT = ROOT / "scripts" / "ipv6_mtu_pair.sh"
 MTU_CASE_ID = "linux.mtu.1280-pmtu-ptb"
+MTU_MODES = ("pmtu", "pmtu-fixed", "mtu")
 SOAK_SCRIPT = ROOT / "scripts" / "linux_roaming_release_soak.sh"
 SOAK_CASE_ID = "linux.roaming-flap-soak"
 LEGACY_SCRIPT = ROOT / "scripts" / "ipv6_legacy_pair.sh"
@@ -270,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         results.append(
             {
                 "id": MTU_CASE_ID,
-                "parameters": ["pmtu", "mtu"],
+                "parameters": list(MTU_MODES),
                 "status": status,
                 "exit_code": process.returncode,
                 "duration_seconds": duration,

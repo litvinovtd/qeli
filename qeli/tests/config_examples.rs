@@ -104,6 +104,32 @@ fn shipped_server_examples_have_no_unread_keys() {
 }
 
 #[test]
+fn shipped_multiprofile_example_uses_transport_specific_mtu() {
+    let doc = IniDoc::parse(include_str!("../config/server-multiprofile.conf")).unwrap();
+    let cfg = ServerConfig::from_ini(&doc).unwrap();
+    let mut udp_names = std::collections::BTreeSet::new();
+    for profile in &cfg.profiles {
+        let expected = if profile.bind.transport == "udp" {
+            udp_names.insert(profile.name.as_str());
+            1380
+        } else {
+            assert_eq!(profile.bind.transport, "tcp");
+            1400
+        };
+        assert_eq!(profile.tun.mtu, expected, "{}", profile.name);
+    }
+    assert_eq!(
+        udp_names,
+        std::collections::BTreeSet::from(["udp-fake-tls", "udp-obfs", "udp-quic"])
+    );
+    // Omitting the key in an existing UDP config still selects the kernel's
+    // established default; the new value is a template choice, not a migration.
+    let legacy = IniDoc::parse("[profile:legacy-udp]\nbind.transport = udp\n").unwrap();
+    let legacy = ServerConfig::from_ini(&legacy).unwrap();
+    assert_eq!(legacy.profiles[0].tun.mtu, 1400);
+}
+
+#[test]
 fn every_shipped_server_profile_enables_roaming_explicitly() {
     for (name, text) in [
         ("server.conf", include_str!("../config/server.conf")),

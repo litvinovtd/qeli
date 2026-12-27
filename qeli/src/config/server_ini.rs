@@ -781,11 +781,13 @@ fn profile_to(p: &ProfileConfig) -> Section {
         "obf.recordizer.record.small_max_ratio",
         o.recordizer.record.small_max_ratio,
     );
-    put(
-        &mut s,
-        "obf.recordizer.record.full_probability",
-        o.recordizer.record.full_probability,
-    );
+    if !o.recordizer.record.adaptive_udp() {
+        put(
+            &mut s,
+            "obf.recordizer.record.full_probability",
+            o.recordizer.record.full_probability,
+        );
+    }
     put(
         &mut s,
         "obf.recordizer.fragment.enabled",
@@ -1019,9 +1021,9 @@ fn profile_from(s: &Section) -> ProfileConfig {
         .str_or("routing.post_down", &base.routing.post_down)
         .to_string();
     p.routing.advertised_routes = routes_from(s);
-    // dns
+    // DNS uses the effective TUN address unless the operator supplied a listener.
     p.dns.enabled = s.bool_or("dns.enabled", base.dns.enabled);
-    p.dns.listen = s.str_or("dns.listen", &base.dns.listen).to_string();
+    p.dns.listen = s.str_or("dns.listen", &p.tun.address).to_string();
     p.dns.listen_ipv6 = s
         .get("dns.listen_ipv6")
         .filter(|value| !value.trim().is_empty())
@@ -1208,6 +1210,8 @@ fn profile_from(s: &Section) -> ProfileConfig {
         "obf.recordizer.record.full_probability",
         bo.recordizer.record.full_probability,
     );
+    o.recordizer.record.full_probability_auto =
+        !s.contains_key("obf.recordizer.record.full_probability");
     o.recordizer.fragment.enabled = s.bool_or(
         "obf.recordizer.fragment.enabled",
         bo.recordizer.fragment.enabled,
@@ -1475,6 +1479,11 @@ fn user_to(u: &UserEntry) -> Section {
     if u.peer_direct_disabled {
         put(&mut s, "peer_direct_disabled", true);
     }
+    if let Some(schedule) = &u.access_schedule {
+        let value =
+            serde_json::to_string(schedule).expect("access schedule contains only JSON primitives");
+        put_str(&mut s, "access_schedule", &value);
+    }
     put_list(&mut s, "allowed_networks", &u.allowed_networks);
     if let Some(g) = &u.group {
         put_str(&mut s, "group", g);
@@ -1518,6 +1527,34 @@ fn user_to(u: &UserEntry) -> Section {
     s
 }
 
+fn access_schedule_from(s: &Section) -> Option<crate::config::users::AccessSchedule> {
+    use crate::config::users::AccessSchedule;
+    let values = s.all("access_schedule");
+    match values.as_slice() {
+        [] => None,
+        [value] => {
+            if let Ok(policy) = serde_json::from_str::<AccessSchedule>(value) {
+                if policy.validate().is_ok() {
+                    return Some(policy);
+                }
+            }
+            invalid_schedule(s)
+        }
+        _ => invalid_schedule(s),
+    }
+}
+
+fn invalid_schedule(s: &Section) -> Option<crate::config::users::AccessSchedule> {
+    s.record_bad_value("invalid or repeated access_schedule".to_string());
+    // Even non-strict readers must never turn malformed restrictions into unrestricted access.
+    Some(
+        serde_json::from_str(
+            r#"{"mode":"allow","utc_offset_minutes":0,"windows":[],"disconnect_active":true}"#,
+        )
+        .expect("deny-all sentinel"),
+    )
+}
+
 fn user_from(s: &Section) -> UserEntry {
     let mut metadata = HashMap::new();
     for (name, v) in s.entries_with_prefix("metadata.") {
@@ -1550,6 +1587,7 @@ fn user_from(s: &Section) -> UserEntry {
             .map(str::to_string),
         enabled: s.bool_or("enabled", true),
         peer_direct_disabled: s.bool_or("peer_direct_disabled", false),
+        access_schedule: access_schedule_from(s),
         allowed_networks: s.list("allowed_networks"),
         group: s.get("group").filter(|v| !v.is_empty()).map(str::to_string),
         max_sessions: s.parse_or("max_sessions", 0),
@@ -2411,6 +2449,27 @@ max_sessions = 5
             out2.contains("users_file = /etc/qeli/custom-users.conf"),
             "mixed config must preserve the authoritative users file"
         );
+    }
+
+    #[test]
+    fn udp_record_probability_round_trip_preserves_explicit_defaults() {
+        let key = "obf.recordizer.record.full_probability";
+        for value in [None, Some("0.72"), Some("0.9"), Some("1")] {
+            let line = value.map_or_else(String::new, |v| format!("{key} = {v}\n"));
+            let ini = format!("[profile:p]\nbind.port = 443\nbind.transport = udp\n{line}");
+            let parsed = crate::config::parse_server_config(&ini).unwrap();
+            let json = serde_json::to_value(&parsed).unwrap();
+            let decoded: ServerConfig = serde_json::from_value(json).unwrap();
+            let saved = decoded.to_ini_string();
+            assert_eq!(saved.contains(key), value.is_some());
+            let back = crate::config::parse_server_config(&saved).unwrap();
+            let record = &back.profiles[0].obfuscation.recordizer.record;
+            assert_eq!(record.adaptive_udp(), value.is_none());
+            assert_eq!(
+                record.full_probability,
+                value.unwrap_or("0.72").parse::<f64>().unwrap()
+            );
+        }
     }
 
     #[test]

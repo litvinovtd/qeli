@@ -3,10 +3,6 @@ import Foundation
 /// Thin adapter to the same bounded CIDR operations used by Rust NetworkPlan.
 enum RouteExclusionPlanner {
     static let maximumRoutes = 256
-    static var lanBypassExcludes: [String] {
-        // This operation contains no user input; failure means a missing/incompatible core.
-        get throws { try ConfigCore.policy("effective_excludes",["excludes":[],"full":true,"lan":true])["value"] as! [String] }
-    }
     static func effectiveExcludes(configured: [String], fullTunnel: Bool, allowLAN: Bool) throws -> [String] {
         try ConfigCore.policy("effective_excludes",["excludes":configured,"full":fullTunnel,"lan":allowLAN])["value"] as! [String]
     }

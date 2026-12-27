@@ -627,6 +627,26 @@ impl UdpClientRoaming {
         Ok(())
     }
 
+    // Only the client UDP handover driver uses this helper. The server also
+    // enables experimental-roaming but does not compile that driver.
+    #[cfg(any(
+        all(target_os = "linux", feature = "client"),
+        all(
+            any(
+                target_os = "android",
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "ios"
+            ),
+            feature = "transport-core-ffi"
+        )
+    ))]
+    pub(crate) fn awaiting_first_challenge(&self) -> bool {
+        self.candidate.as_ref().is_some_and(|candidate| {
+            matches!(candidate.phase, UdpClientCandidatePhase::WaitingChallenge)
+        })
+    }
+
     /// Drop only the exact platform candidate generation. Returns false for late cleanup from a
     /// superseded path so that cleanup cannot accidentally abort a newer transaction.
     pub fn abort_candidate(&mut self, candidate_id: u64) -> bool {

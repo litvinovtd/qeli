@@ -40,6 +40,7 @@ struct ManagedClient {
     child: Child,
     attempt: String,
     device: String,
+    wire: ClientWire,
     capture: Option<LogCapture>,
     stopping: bool,
 }
@@ -50,9 +51,16 @@ struct CleanupFailure {
     error: String,
 }
 
+#[derive(Clone)]
+pub(crate) struct ClientWire {
+    pub protocol: String,
+    pub mode: String,
+}
+
 pub(crate) struct ClientObservation {
     pub running: bool,
     pub attempt: Option<String>,
+    pub wire: Option<ClientWire>,
     pub cleanup_error: Option<String>,
 }
 
@@ -152,18 +160,46 @@ impl ClientManager {
 
     /// Names of all stored client profiles (files in CLIENTS_DIR ending in `.conf`).
     pub fn list_profiles() -> Vec<String> {
+        Self::list_profiles_checked().unwrap_or_else(|error| {
+            log::warn!("cannot list outbound client profiles: {error}");
+            Vec::new()
+        })
+    }
+
+    pub(crate) fn list_profiles_checked() -> io::Result<Vec<String>> {
+        Self::list_profiles_at(Path::new(CLIENTS_DIR))
+    }
+
+    fn list_profiles_at(path: &Path) -> io::Result<Vec<String>> {
         let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(CLIENTS_DIR) {
-            for e in rd.flatten() {
-                if let Some(n) = e.file_name().to_str().and_then(|f| f.strip_suffix(".conf")) {
-                    if Self::valid_name(n) {
-                        out.push(n.to_string());
-                    }
+        let rd = match std::fs::read_dir(path) {
+            Ok(rd) => rd,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(out),
+            Err(error) => return Err(error),
+        };
+        for entry in rd {
+            let e = entry?;
+            if let Some(n) = e.file_name().to_str().and_then(|f| f.strip_suffix(".conf")) {
+                if Self::valid_name(n) {
+                    out.push(n.to_string());
                 }
             }
         }
         out.sort();
-        out
+        Ok(out)
+    }
+
+    /// Runtime ownership is independent of files that an operator may remove.
+    pub(crate) async fn managed_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.running.lock().await.keys().cloned().collect();
+        names.extend(
+            crate::util::lock_or_recover(&self.cleanup, "outbound client cleanup")
+                .keys()
+                .cloned(),
+        );
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Does this profile carry `autostart = true` in its `[qeli]` section? Reads the
@@ -204,7 +240,7 @@ impl ClientManager {
 
     pub(crate) async fn observation(&self, name: &str) -> ClientObservation {
         let mut running = self.running.lock().await;
-        let (alive, attempt, reap) = match running.get(name) {
+        let (alive, attempt, wire, reap) = match running.get(name) {
             Some(owned) => match owned.try_lock() {
                 Ok(mut process) => {
                     let alive = match process.child.try_wait() {
@@ -220,16 +256,18 @@ impl ClientManager {
                             .capture
                             .as_ref()
                             .is_none_or(|capture| capture.task.is_finished());
+                    let current = alive && !process.stopping;
                     (
                         alive,
-                        (alive && !process.stopping).then(|| process.attempt.clone()),
+                        current.then(|| process.attempt.clone()),
+                        current.then(|| process.wire.clone()),
                         reap,
                     )
                 }
                 // During graceful stop there can be no fresh readiness confirmation.
-                Err(_) => (true, None, false),
+                Err(_) => (true, None, None, false),
             },
-            None => (false, None, false),
+            None => (false, None, None, false),
         };
         if reap {
             running.remove(name);
@@ -237,6 +275,7 @@ impl ClientManager {
         ClientObservation {
             running: alive,
             attempt,
+            wire,
             cleanup_error: self.cleanup_failure(name).map(|failure| failure.error),
         }
     }
@@ -332,6 +371,7 @@ impl ClientManager {
             .env("QELI_CLIENT_STATUS", status)
             .env("QELI_CLIENT_PROFILE", name)
             .env("QELI_CLIENT_ATTEMPT", &attempt)
+            .env("QELI_CLIENT_STATUS_PROTO", &config.server.protocol)
             .stdin(Stdio::from(startup))
             .kill_on_drop(true);
         let capture = LogCapture::start(&mut command, Path::new(&log))?;
@@ -343,6 +383,11 @@ impl ClientManager {
             child,
             attempt,
             device,
+            // Report the wire mode of this exact startup snapshot, not a later edit on disk.
+            wire: ClientWire {
+                protocol: config.server.protocol.clone(),
+                mode: config.obfuscation.mode.clone(),
+            },
             capture: Some(capture),
             stopping: false,
         };
@@ -583,6 +628,20 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::{Child, Command};
 
+    #[test]
+    fn profile_listing_distinguishes_missing_directory_and_read_failure() {
+        let path = std::env::temp_dir().join(format!(
+            "qeli-client-list-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        assert!(ClientManager::list_profiles_at(&path).unwrap().is_empty());
+        std::fs::write(&path, "fixture").unwrap();
+        let result = ClientManager::list_profiles_at(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.is_err());
+    }
+
     #[tokio::test]
     async fn external_server_does_not_spawn_outbound_clients() {
         let manager = ClientManager::with_outbound(false);
@@ -615,9 +674,41 @@ mod tests {
             child,
             attempt: "fixture".into(),
             device: "fixture0".into(),
+            wire: super::ClientWire {
+                protocol: "udp".into(),
+                mode: "fake-tls".into(),
+            },
             capture: None,
             stopping: false,
         }))
+    }
+
+    #[tokio::test]
+    async fn observation_reports_only_the_current_outbound_wire() {
+        let manager = ClientManager::new();
+        let child = ready_child("echo ready; exec sleep 30").await;
+        let process = fixture_child(child);
+        manager
+            .running
+            .lock()
+            .await
+            .insert("fixture".into(), process.clone());
+
+        let live = manager.observation("fixture").await;
+        assert!(live.running);
+        assert_eq!(live.attempt.as_deref(), Some("fixture"));
+        let live_wire = live.wire.unwrap();
+        assert_eq!(live_wire.protocol, "udp");
+        assert_eq!(live_wire.mode, "fake-tls");
+
+        let mut guard = process.lock().await;
+        let busy = manager.observation("fixture").await;
+        assert!(busy.running && busy.wire.is_none());
+        guard.stopping = true;
+        drop(guard);
+        let stopping = manager.observation("fixture").await;
+        assert!(stopping.running && stopping.wire.is_none());
+        assert!(stopping.attempt.is_none());
     }
 
     #[tokio::test]

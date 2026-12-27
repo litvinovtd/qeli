@@ -291,4 +291,5 @@
     <string name="report_clear_failed">Не удалось удалить диагностические данные. Повторите очистку.</string>
     <string name="enable_direct_peer">Разрешить прямую связь</string>
     <string name="keep_direct_peer_idle">Поддерживать прямую связь в простое</string>
+    <string name="profile_in_use">Перед удалением активного профиля или восстановлением профилей отключите VPN.</string>
 </resources>

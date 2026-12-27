@@ -32,9 +32,10 @@ upgrade cannot make an already installed client inherit the new wire implementat
 ABI 1.10 extended statistics while preserving the 64-byte V1 prefix. ABI 1.11 adds the
 dual-family NetworkPlan/platform-capability contract without changing those prefixes. The fields expose
 UDP kernel drops, internal bounded-queue drops, receive-buffer grow events and the size the OS
-actually granted. With no size key, the shared controller starts at 4 MiB and grows
-4→8→16 MiB only on local overflow or a measured rate/stall budget; an explicit size remains
-fixed and `0` leaves the OS setting alone.
+actually granted. With no size key, the client requests 4 MiB and the server 2 MiB.
+Growth up to 16 MiB depends on local drops, queue occupancy, measured demand and
+the [memory budget](../manuals/UDP-BUFFERS.md). An explicit size fixes the request;
+`0` leaves the OS setting alone.
 
 ABI 1.12 adds a gated `experimental-roaming` candidate-path transaction: a bounded,
 generation-scoped `PathUpdate`, `PREPARE/BIND/COMMIT/ABORT` commands, strict
