@@ -43,7 +43,10 @@ async fn render(
         .replace("{{page}}", page)
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
         .replace("{{content}}", content)
-        .replace("{{kick_dialog}}", include_str!("../templates/kick_dialog.html"));
+        .replace(
+            "{{kick_dialog}}",
+            include_str!("../templates/kick_dialog.html"),
+        );
 
     Html(html).into_response()
 }

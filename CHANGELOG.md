@@ -96,10 +96,14 @@
 - **История статистики:** ограничены размер SQLite, WAL, расход свободного диска
   и снимок учётных записей в IPC. Удаление старых данных освобождает страницы постепенно;
   проблемы диагностической истории не подменяют авторитетный учёт трафика и квот.
-- **Зависимости и сборка:** SQLite обновлена через `rusqlite 0.41` / `libsqlite3-sys 0.39`
+- **Зависимости и сборка:** SQLite обновлена через `rusqlite 0.44.0` / `libsqlite3-sys 0.41.0`
   с исправлением RUSTSEC-2026-0459; синхронизированы lock-файл и оригинальные лицензии.
   Также обновлены `jni` до 0.22.5, `rustls` до 0.23.49, `rcgen` до 0.14.12,
-  `tokio` до 1.54.2 и `ml-kem` до 0.3.8.
+  `tokio` до 1.55.0 и `ml-kem` до 0.3.8. Обновлены `libc` до 0.2.192,
+  `socket2` до 0.6.7 и `regex` до 1.13.2 с зависимостями; основной и fuzz lock-файлы
+  согласованы. Android использует Core/Core-ktx 1.20.0, Gradle 9.9.4 и тестовый
+  `org.json` 20261213. Lock-файлы охватывают debug/release и тестовые конфигурации;
+  обновлены проверяемые хэши Maven и исходные лицензии.
   Политика лицензий отдельно разрешает Zlib только для проверенного `foldhash 0.2.0`;
   оригинальный текст сохранён в каталоге, общий список разрешений не расширен.
   Тест APK использует закреплённый SDK VM302. Android-тест подтверждения импорта
@@ -449,15 +453,19 @@
 - **Statistics history:** bounded SQLite size, WAL, free-disk consumption and IPC
   account snapshots. Expiry gradually reclaims pages; diagnostic history failures
   do not replace authoritative traffic accounting or quotas.
-- **Dependencies and builds:** updated SQLite through `rusqlite 0.41` /
-  `libsqlite3-sys 0.39` to address RUSTSEC-2026-0459, with synchronized lock and
+- **Dependencies and builds:** updated SQLite through `rusqlite 0.44.0` /
+  `libsqlite3-sys 0.41.0` to address RUSTSEC-2026-0459, with synchronized lock and
   original licenses. The APK test uses the pinned VM302 SDK. Android import
   confirmation tests inspect the real dialog and buttons in the Activity language,
   independently of the active SystemUI accessibility window.
   The server session-history callback is excluded from client-only host tests
   without disabling accounting tests; server history recording is preserved.
   Also updated `jni` to 0.22.5, `rustls` to 0.23.49, `rcgen` to 0.14.12,
-  `tokio` to 1.54.2 and `ml-kem` to 0.3.8.
+  `tokio` to 1.55.0 and `ml-kem` to 0.3.8. Updated `libc` to 0.2.192,
+  `socket2` to 0.6.7 and `regex` to 1.13.2 with their dependencies; synchronized
+  the main and fuzz locks. Android uses Core/Core-ktx 1.20.0, Gradle 9.9.4 and
+  test-only `org.json` 20261213. Locks cover debug/release and test configurations;
+  reviewed Maven hashes and original license resources are updated.
   License policy permits Zlib only for the reviewed `foldhash 0.2.0`; its original
   text is retained in the catalogue and the global allow list is unchanged.
 

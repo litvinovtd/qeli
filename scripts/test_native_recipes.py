@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +18,61 @@ import build_mac_universal as macpack
 
 
 class NativeRecipeTests(unittest.TestCase):
+    def test_android_direct_dependency_updates_have_verified_artifacts_and_runtime_notices(self):
+        root = Path(__file__).resolve().parents[1]
+        build = (root / "qeli-android/app/build.gradle.kts").read_text(encoding="utf-8")
+        metadata = ET.parse(root / "qeli-android/gradle/verification-metadata.xml").getroot()
+        namespace = {"v": "https://schema.gradle.org/dependency-verification"}
+        self.assertEqual(metadata.findtext("v:configuration/v:verify-metadata", namespaces=namespace), "true")
+        notices = (root / "qeli-android/gradle/licenses/maven-runtime.tsv").read_text(encoding="utf-8")
+        for coordinate, extensions in (("androidx.core:core-ktx", ("aar", "module")),
+                                       ("org.json:json", ("jar", "pom"))):
+            declared = re.search(r'\("' + re.escape(coordinate) + r':([^"\s]+)"\)', build)
+            self.assertIsNotNone(declared)
+            group, name = coordinate.split(":")
+            names = (name, "core") if name == "core-ktx" else (name,)
+            for artifact_name in names:
+                version = declared.group(1)
+                with self.subTest(coordinate=f"{group}:{artifact_name}:{version}"):
+                    components = [node for node in metadata.findall("v:components/v:component", namespace)
+                                  if node.get("group") == group and node.get("name") == artifact_name
+                                  and node.get("version") == version]
+                    self.assertEqual(len(components), 1, "Review exact Maven hashes for new versions")
+                    artifacts = {node.get("name"): node for node in components[0].findall("v:artifact", namespace)}
+                    for extension in extensions:
+                        member = f"{artifact_name}-{version}.{extension}"
+                        self.assertIn(member, artifacts)
+                        checksums = artifacts[member].findall("v:sha256", namespace)
+                        self.assertTrue(checksums)
+                        for checksum in checksums:
+                            self.assertRegex(checksum.get("value", ""), r"^[0-9a-f]{64}$")
+                    if group == "androidx.core":
+                        self.assertIn(f"{group}:{artifact_name}:{version}\tApache-2.0\t", notices)
+
+    def test_android_direct_dependency_updates_cover_all_locked_variants(self):
+        root = Path(__file__).resolve().parents[1]
+        build = (root / "qeli-android/app/build.gradle.kts").read_text(encoding="utf-8")
+        rows = (root / "qeli-android/app/gradle.lockfile").read_text(encoding="utf-8").splitlines()
+        for coordinate, required in (
+            ("androidx.core:core-ktx", {"debugCompileClasspath", "releaseCompileClasspath",
+                                       "debugRuntimeClasspath", "releaseRuntimeClasspath"}),
+            ("org.json:json", {"debugUnitTestCompileClasspath", "releaseUnitTestCompileClasspath",
+                               "debugUnitTestRuntimeClasspath", "releaseUnitTestRuntimeClasspath"}),
+        ):
+            with self.subTest(coordinate=coordinate):
+                declared = re.search(r'\("' + re.escape(coordinate) + r':([^"\s]+)"\)', build)
+                self.assertIsNotNone(declared)
+                matching = [line for line in rows if line.startswith(coordinate + ":")]
+                self.assertEqual(len(matching), 1, "Do not leave old versions in release/test locks")
+                version, configurations = matching[0][len(coordinate) + 1:].split("=", 1)
+                self.assertEqual(version, declared.group(1))
+                self.assertTrue(required <= set(configurations.split(",")))
+        core = re.search(r'^androidx\.core:core:([^=]+)=', "\n".join(rows), re.M)
+        ktx = re.search(r'^androidx\.core:core-ktx:([^=]+)=', "\n".join(rows), re.M)
+        self.assertIsNotNone(core)
+        self.assertIsNotNone(ktx)
+        self.assertEqual(core.group(1), ktx.group(1))
+
     def test_release_server_requires_jemalloc_but_client_builds_stay_isolated(self):
         root = Path(__file__).resolve().parents[1]
         main = (root / "qeli/src/main.rs").read_text(encoding="utf-8")
@@ -462,7 +518,15 @@ class NativeRecipeTests(unittest.TestCase):
             "func pingAll()", 1
         )[0]
         active, offline = run_probe.split("} else if config.isUDP {", 1)
-        self.assertIn("if phase.isActive && profile.id == activeID", active)
+        self.assertIn(
+            "if phase.isActive && profile.id == tunnelSnapshot.displayedProfileID(selected: activeID)",
+            active,
+        )
+        snapshot = (root / "qeli-ios/QeliCore/Model/TunnelSnapshot.swift").read_text(
+            encoding="utf-8"
+        )
+        displayed = self.swift_method(snapshot, "displayedProfileID")
+        self.assertIn("phase.isActive ? (profileID ?? selected) : selected", displayed)
         self.assertIn("result = .activeTunnel(phase)", active)
         self.assertNotIn("ReachabilityProbe.tcp(", active)
         self.assertNotIn("QeliNativeCore.udpProbe(", active)
@@ -522,7 +586,12 @@ class NativeRecipeTests(unittest.TestCase):
         self.assertIn("form.DynamicList, 'dns_servers'", luci)
         self.assertIn("mtu >= 576 && mtu <= 16602", luci)
         self.assertIn('valid_qeli_dev "$dev" ||', init)
-        self.assertIn('sync_firewall_device || return 1', init)
+        self.assertIn('render_conf admit_client_config || return 1', init)
+        admission = init.split('admit_client_config() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('"$BIN" --config "$1" --print-gateway-owner', admission)
+        self.assertIn('sync_firewall_device "$@"', admission)
+        self.assertLess(admission.index('--print-gateway-owner'),
+                        admission.index('sync_firewall_device "$@"'))
         self.assertIn('qeli*) ;;', firewall_defaults)
         self.assertIn("/^qeli[A-Za-z0-9._-]{0,11}$/", luci)
         self.assertNotIn("o.datatype = 'maxlength(15)'", luci)

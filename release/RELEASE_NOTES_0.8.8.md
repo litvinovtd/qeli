@@ -145,9 +145,12 @@
 - Windows GUI использует системный Consolas в журнале. Необработанная ошибка
   UI показывает не более одного окна Qeli; аварийное завершение и диагностика сохранены.
 - Обновлены зависимости, musl-сборка UDP и оригинальные лицензии.
-  `rusqlite 0.41` / `libsqlite3-sys 0.39` включают исправленную SQLite для
+  `rusqlite 0.44.0` / `libsqlite3-sys 0.41.0` включают исправленную SQLite для
   RUSTSEC-2026-0459; проверяемые преобразования счётчиков сохранены.
   Рецепты нативных ядер и APK используют закреплённые инструменты VM302.
+  Обновлены Tokio 1.55.0, libc 0.2.192, socket2 0.6.7 и regex 1.13.2;
+  согласованы основной и fuzz lock-файлы. В Android обновлены Core/Core-ktx
+  1.20.0, Gradle 9.9.4 и тестовый org.json 20261213, хэши Maven и лицензии.
   Исправлена компиляция host-тестов учёта без серверной статистики в client-only
   конфигурациях; серверная запись истории не отключена.
 
@@ -306,9 +309,12 @@ history is new; live traffic accounting and quotas remain independent of it.
 - Windows GUI uses system Consolas in the log. Unhandled UI errors show at
   most one Qeli dialog; diagnostics and crash termination are preserved.
 - Updated dependencies, the musl UDP build and original license resources.
-  `rusqlite 0.41` / `libsqlite3-sys 0.39` include the SQLite fix for
+  `rusqlite 0.44.0` / `libsqlite3-sys 0.41.0` include the SQLite fix for
   RUSTSEC-2026-0459 while retaining checked counter conversions. Native-core
   and APK recipes use the pinned VM302 tools.
+  Updated Tokio 1.55.0, libc 0.2.192, socket2 0.6.7 and regex 1.13.2;
+  the main and fuzz locks agree. Android updates Core/Core-ktx 1.20.0,
+  Gradle 9.9.4, test-only org.json 20261213, Maven hashes and license resources.
   Fixed accounting host-test compilation without server statistics in client-only
   configurations; server history recording remains enabled when configured.
 

@@ -1,5 +1,8 @@
+use crate::server::statistics::{
+    backup::{check_archive_root, MEMBER as STATS_MEMBER},
+    Statistics,
+};
 use crate::server::web::auth::{self, AuthError};
-use crate::server::statistics::{backup::{check_archive_root, MEMBER as STATS_MEMBER}, Statistics};
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -407,7 +410,10 @@ pub async fn download_backup(
         .clone()
         .unwrap_or_else(|| "/etc/qeli/server.conf".to_string());
     let retained_hooks = state.retained_restore_hooks();
-    let statistics = q.statistics.unwrap_or(false).then(|| state.metrics.statistics.clone());
+    let statistics = q
+        .statistics
+        .unwrap_or(false)
+        .then(|| state.metrics.statistics.clone());
     let out = crate::config_transaction::blocking(write_guard, move || {
         build_portable_backup(&config_path, &retained_hooks, until, statistics.as_deref())
     })
@@ -470,14 +476,17 @@ fn build_portable_backup(
     }
     let (mut command, _scratch) = portable_archive_command(&hooks, plan.empty_users.as_deref())
         .map_err(|error| internal(format!("cannot prepare portable backup: {error}")))?;
-    let _statistics = statistics.map(|stats| {
-        let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
-        if !append_statistics(&mut command, stats, &scratch)
-            .map_err(|error| incompatible(format!("Cannot include statistics: {error}")))? {
-            return Err(incompatible("Statistics database does not exist".into()));
-        }
-        Ok(scratch)
-    }).transpose()?;
+    let _statistics = statistics
+        .map(|stats| {
+            let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
+            if !append_statistics(&mut command, stats, &scratch)
+                .map_err(|error| incompatible(format!("Cannot include statistics: {error}")))?
+            {
+                return Err(incompatible("Statistics database does not exist".into()));
+            }
+            Ok(scratch)
+        })
+        .transpose()?;
     let output = crate::system_command::Command::from(command)
         .output_bounded(until, PORTABLE_ARCHIVE_LIMIT, None)
         .map_err(|error| internal(format!("tar execution failed: {error}")))?;
@@ -514,7 +523,8 @@ fn build_portable_backup(
     let scratch = BackupScratch::new().map_err(|error| internal(error.to_string()))?;
     extract_archive("-", &scratch.0, until, Some(&bytes)).map_err(incompatible)?;
     if let Some(stats) = statistics {
-        stats.validate_snapshot(&scratch.0.join(STATS_MEMBER))
+        stats
+            .validate_snapshot(&scratch.0.join(STATS_MEMBER))
             .map_err(|error| incompatible(format!("Cannot verify statistics: {error}")))?;
     }
     let archived_raw = crate::server::read_config_text(scratch.0.join(&plan.config_member))
@@ -621,7 +631,11 @@ fn restore_error_status(msg: &str) -> StatusCode {
 }
 
 /// Keep SQLite outside the configuration tree, including in rollback archives.
-fn append_statistics(command: &mut std::process::Command, stats: &Statistics, scratch: &BackupScratch) -> anyhow::Result<bool> {
+fn append_statistics(
+    command: &mut std::process::Command,
+    stats: &Statistics,
+    scratch: &BackupScratch,
+) -> anyhow::Result<bool> {
     let exists = stats.snapshot_to(&scratch.0.join(STATS_MEMBER), listing::MAX_BYTES)?;
     if exists {
         command.arg("-C").arg(&scratch.0).arg(STATS_MEMBER);
@@ -661,11 +675,20 @@ pub async fn restore_backup(
         let result = tokio::task::spawn_blocking(move || {
             let _guard = restore_guard;
             inspect_upload(&body, until)
-        }).await;
+        })
+        .await;
         return Ok(match result {
             Ok(Ok(present)) => Json(json!({"ok":true,"has_statistics":present})).into_response(),
-            Ok(Err(error)) => (StatusCode::BAD_REQUEST, Json(json!({"ok":false,"error":error}))).into_response(),
-            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok":false,"error":error.to_string()}))).into_response(),
+            Ok(Err(error)) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok":false,"error":error})),
+            )
+                .into_response(),
+            Err(error) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok":false,"error":error.to_string()})),
+            )
+                .into_response(),
         });
     }
     let write_guard = match archive_lock(&state, until).await {
@@ -697,11 +720,21 @@ pub async fn restore_backup(
     // OVERLAY: exact restore removes data, and that must never be what a plain "Restore"
     // click does. (Р1)
     let exact = q.exact.unwrap_or(false);
-    let statistics = q.statistics.unwrap_or(false).then(|| state.metrics.statistics.clone());
+    let statistics = q
+        .statistics
+        .unwrap_or(false)
+        .then(|| state.metrics.statistics.clone());
     let retained_hooks = state.retained_restore_hooks();
     let result = crate::config_transaction::blocking(write_guard, move || {
         let _restore_guard = restore_guard;
-        restore_blocking(&body, exact, &config_path, until, &retained_hooks, statistics.as_deref())
+        restore_blocking(
+            &body,
+            exact,
+            &config_path,
+            until,
+            &retained_hooks,
+            statistics.as_deref(),
+        )
     })
     .await;
     // A failed restore used to answer 200 {ok:false}: the panel rendered the error, but
@@ -1076,17 +1109,21 @@ fn restore_blocking(
     let snapshot = {
         let mut command = create_archive_command(Path::new("/etc"), false);
         let _history = if let Some(stats) = statistics {
-            match BackupScratch::new().map_err(anyhow::Error::from).and_then(|scratch| {
-                append_statistics(&mut command, stats, &scratch)?;
-                Ok(scratch)
-            }) {
+            match BackupScratch::new()
+                .map_err(anyhow::Error::from)
+                .and_then(|scratch| {
+                    append_statistics(&mut command, stats, &scratch)?;
+                    Ok(scratch)
+                }) {
                 Ok(scratch) => Some(scratch),
                 Err(error) => {
                     stage_cleanup();
                     return Err(format!("Cannot save statistics for rollback: {error}").into());
                 }
             }
-        } else { None };
+        } else {
+            None
+        };
         crate::system_command::Command::from(command).output_bounded(until, SNAPSHOT_LIMIT, None)
     };
     let snapshot = match snapshot {
@@ -1161,7 +1198,9 @@ fn restore_blocking(
         });
     let publication = publication.and_then(|pruned| {
         if let Some(stats) = statistics {
-            stats.restore_history(&history).map_err(|error| format!("Configuration published, statistics restore failed: {error}"))?;
+            stats.restore_history(&history).map_err(|error| {
+                format!("Configuration published, statistics restore failed: {error}")
+            })?;
         }
         Ok(pruned)
     });
@@ -2300,7 +2339,10 @@ mod tests {
             restore_backup(
                 axum::extract::State(state.clone()),
                 auth::AuthGuard,
-                axum::extract::Query(RestoreQuery { exact: Some(true), ..Default::default() }),
+                axum::extract::Query(RestoreQuery {
+                    exact: Some(true),
+                    ..Default::default()
+                }),
                 Bytes::from_static(b"unused"),
             ),
         )

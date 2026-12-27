@@ -106,7 +106,7 @@ serde_json = "1"
 serde_ignored = "0.1"
 # Keep checked u64/i64 SQLite conversions and the statement cache. The default
 # wasm backend is not part of any supported server target.
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"], optional = true }
 rand = "0.10"
 x25519-dalek = { version = "3", features = ["static_secrets", "getrandom", "zeroize"] }
 chacha20poly1305 = "0.11"
