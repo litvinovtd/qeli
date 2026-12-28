@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="636" viewBox="0 0 1020 636" role="img">
+<title>ICMP RTT percentiles</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#152e45" font-size="16">
+<text x="20" y="29" font-weight="bold" font-size="20">ICMP ping · milliseconds · 3 pooled runs</text>
+<rect x="20" y="46" width="15" height="13" fill="#75889b"/>
+<text x="43" y="58" >Direct</text>
+<rect x="155" y="46" width="15" height="13" fill="#b55419"/>
+<text x="178" y="58" >Off</text>
+<rect x="290" y="46" width="15" height="13" fill="#057568"/>
+<text x="313" y="58" >Opportunistic</text>
+<text x="240" y="86" font-weight="bold">p50  ·  0–1 ms</text>
+<text x="500" y="86" font-weight="bold">p95  ·  0–8 ms</text>
+<text x="760" y="86" font-weight="bold">p99  ·  0–12 ms</text>
+<rect x="10" y="98" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="132" >Direct · idle</text>
+<rect x="240" y="116" width="53.64" height="17" rx="2" fill="#75889b"/>
+<text x="299.64" y="130" font-size="15">0.298</text>
+<rect x="500" y="116" width="7.81" height="17" rx="2" fill="#75889b"/>
+<text x="513.8075" y="130" font-size="15">0.347</text>
+<rect x="760" y="116" width="5.58" height="17" rx="2" fill="#75889b"/>
+<text x="771.58" y="130" font-size="15">0.372</text>
+<text x="20" y="191" >Direct · up</text>
+<rect x="240" y="175" width="15.48" height="17" rx="2" fill="#75889b"/>
+<text x="261.48" y="189" font-size="15">0.086</text>
+<rect x="500" y="175" width="3.60" height="17" rx="2" fill="#75889b"/>
+<text x="509.6" y="189" font-size="15">0.160</text>
+<rect x="760" y="175" width="3.72" height="17" rx="2" fill="#75889b"/>
+<text x="769.72" y="189" font-size="15">0.248</text>
+<rect x="10" y="216" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="250" >Direct · down</text>
+<rect x="240" y="234" width="16.74" height="17" rx="2" fill="#75889b"/>
+<text x="262.74" y="248" font-size="15">0.093</text>
+<rect x="500" y="234" width="4.09" height="17" rx="2" fill="#75889b"/>
+<text x="510.095" y="248" font-size="15">0.182</text>
+<rect x="760" y="234" width="3.42" height="17" rx="2" fill="#75889b"/>
+<text x="769.42" y="248" font-size="15">0.228</text>
+<text x="20" y="309" >UDP-QUIC · idle</text>
+<rect x="240" y="281" width="142.02" height="17" rx="2" fill="#b55419"/>
+<text x="388.02" y="295" font-size="15">0.789</text>
+<rect x="240" y="306" width="145.62" height="17" rx="2" fill="#057568"/>
+<text x="391.62" y="320" font-size="15">0.809</text>
+<rect x="500" y="281" width="20.16" height="17" rx="2" fill="#b55419"/>
+<text x="526.16" y="295" font-size="15">0.896</text>
+<rect x="500" y="306" width="20.75" height="17" rx="2" fill="#057568"/>
+<text x="526.745" y="320" font-size="15">0.922</text>
+<rect x="760" y="281" width="14.70" height="17" rx="2" fill="#b55419"/>
+<text x="780.7" y="295" font-size="15">0.980</text>
+<rect x="760" y="306" width="15.15" height="17" rx="2" fill="#057568"/>
+<text x="781.15" y="320" font-size="15">1.010</text>
+<rect x="10" y="334" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="368" >UDP-QUIC · up</text>
+<rect x="240" y="340" width="56.88" height="17" rx="2" fill="#b55419"/>
+<text x="302.88" y="354" font-size="15">0.316</text>
+<rect x="240" y="365" width="54.72" height="17" rx="2" fill="#057568"/>
+<text x="300.72" y="379" font-size="15">0.304</text>
+<rect x="500" y="340" width="29.48" height="17" rx="2" fill="#b55419"/>
+<text x="535.475" y="354" font-size="15">1.310</text>
+<rect x="500" y="365" width="14.56" height="17" rx="2" fill="#057568"/>
+<text x="520.5575" y="379" font-size="15">0.647</text>
+<rect x="760" y="340" width="62.85" height="17" rx="2" fill="#b55419"/>
+<text x="828.85" y="354" font-size="15">4.190</text>
+<rect x="760" y="365" width="31.80" height="17" rx="2" fill="#057568"/>
+<text x="797.8" y="379" font-size="15">2.120</text>
+<text x="20" y="427" >UDP-QUIC · down</text>
+<rect x="240" y="399" width="44.28" height="17" rx="2" fill="#b55419"/>
+<text x="290.28" y="413" font-size="15">0.246</text>
+<rect x="240" y="424" width="47.34" height="17" rx="2" fill="#057568"/>
+<text x="293.34000000000003" y="438" font-size="15">0.263</text>
+<rect x="500" y="399" width="8.60" height="17" rx="2" fill="#b55419"/>
+<text x="514.595" y="413" font-size="15">0.382</text>
+<rect x="500" y="424" width="10.53" height="17" rx="2" fill="#057568"/>
+<text x="516.53" y="438" font-size="15">0.468</text>
+<rect x="760" y="399" width="12.27" height="17" rx="2" fill="#b55419"/>
+<text x="778.27" y="413" font-size="15">0.818</text>
+<rect x="760" y="424" width="16.65" height="17" rx="2" fill="#057568"/>
+<text x="782.65" y="438" font-size="15">1.110</text>
+<rect x="10" y="452" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="486" >UDP-FakeTLS · idle</text>
+<rect x="240" y="458" width="144.72" height="17" rx="2" fill="#b55419"/>
+<text x="390.72" y="472" font-size="15">0.804</text>
+<rect x="240" y="483" width="143.82" height="17" rx="2" fill="#057568"/>
+<text x="389.82000000000005" y="497" font-size="15">0.799</text>
+<rect x="500" y="458" width="20.18" height="17" rx="2" fill="#b55419"/>
+<text x="526.1825" y="472" font-size="15">0.897</text>
+<rect x="500" y="483" width="21.08" height="17" rx="2" fill="#057568"/>
+<text x="527.0825" y="497" font-size="15">0.937</text>
+<rect x="760" y="458" width="15.00" height="17" rx="2" fill="#b55419"/>
+<text x="781" y="472" font-size="15">1.000</text>
+<rect x="760" y="483" width="18.15" height="17" rx="2" fill="#057568"/>
+<text x="784.15" y="497" font-size="15">1.210</text>
+<text x="20" y="545" >UDP-FakeTLS · up</text>
+<rect x="240" y="517" width="86.04" height="17" rx="2" fill="#b55419"/>
+<text x="332.03999999999996" y="531" font-size="15">0.478</text>
+<rect x="240" y="542" width="56.88" height="17" rx="2" fill="#057568"/>
+<text x="302.88" y="556" font-size="15">0.316</text>
+<rect x="500" y="517" width="133.65" height="17" rx="2" fill="#b55419"/>
+<text x="639.65" y="531" font-size="15">5.940</text>
+<rect x="500" y="542" width="15.79" height="17" rx="2" fill="#057568"/>
+<text x="521.795" y="556" font-size="15">0.702</text>
+<rect x="760" y="517" width="159.00" height="17" rx="2" fill="#b55419"/>
+<text x="925" y="531" font-size="15">10.600</text>
+<rect x="760" y="542" width="27.45" height="17" rx="2" fill="#057568"/>
+<text x="793.45" y="556" font-size="15">1.830</text>
+<rect x="10" y="570" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="604" >UDP-FakeTLS · down</text>
+<rect x="240" y="576" width="61.20" height="17" rx="2" fill="#b55419"/>
+<text x="307.2" y="590" font-size="15">0.340</text>
+<rect x="240" y="601" width="52.56" height="17" rx="2" fill="#057568"/>
+<text x="298.56" y="615" font-size="15">0.292</text>
+<rect x="500" y="576" width="70.42" height="17" rx="2" fill="#b55419"/>
+<text x="576.425" y="590" font-size="15">3.130</text>
+<rect x="500" y="601" width="24.75" height="17" rx="2" fill="#057568"/>
+<text x="530.75" y="615" font-size="15">1.100</text>
+<rect x="760" y="576" width="159.00" height="17" rx="2" fill="#b55419"/>
+<text x="925" y="590" font-size="15">10.600</text>
+<rect x="760" y="601" width="64.35" height="17" rx="2" fill="#057568"/>
+<text x="830.35" y="615" font-size="15">4.290</text>
+</g>
+</svg>

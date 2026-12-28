@@ -12,6 +12,8 @@ Current settings and defaults belong in the
 specific results belong in the [20 October required/off throughput measurements](../reports/benchmarks/recordizer_required_off_2026-10-20.md)
 and [26–29 October latency/low latency report with charts](../reports/benchmarks/recordizer_latency_2026-10-29.md).
 
+[Qeli 0.8.8: ping, UDP RTT and Recordizer CPU](../reports/benchmarks/recordizer_latency_0.8.8_1a2d1782_2026-12-29.md) — UDP-QUIC and UDP-FakeTLS: off and opportunistic at idle and at 500 Mbit/s.
+
 ## Data path
 
 ```text

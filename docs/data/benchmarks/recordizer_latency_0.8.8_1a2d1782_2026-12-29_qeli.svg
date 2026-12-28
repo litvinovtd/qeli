@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="459" viewBox="0 0 1020 459" role="img">
+<title>Qeli CPU, median of three windows</title>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" fill="#152e45" font-size="16">
+<text x="20" y="29" font-weight="bold" font-size="20">Qeli CPU · median of 3 runs · % of one vCPU</text>
+<rect x="20" y="46" width="15" height="13" fill="#75889b"/>
+<text x="43" y="58" >Direct</text>
+<rect x="155" y="46" width="15" height="13" fill="#b55419"/>
+<text x="178" y="58" >Off</text>
+<rect x="290" y="46" width="15" height="13" fill="#057568"/>
+<text x="313" y="58" >Opportunistic</text>
+<text x="240" y="86" font-weight="bold">Client  ·  0–100%</text>
+<text x="630" y="86" font-weight="bold">Server  ·  0–100%</text>
+<rect x="10" y="98" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="132" >UDP-QUIC · idle</text>
+<rect x="240" y="104" width="3.81" height="17" rx="2" fill="#b55419"/>
+<text x="249.8099" y="118" font-size="15">1.2</text>
+<rect x="240" y="129" width="4.69" height="17" rx="2" fill="#057568"/>
+<text x="250.6903" y="143" font-size="15">1.5</text>
+<rect x="630" y="104" width="4.69" height="17" rx="2" fill="#b55419"/>
+<text x="640.6903" y="118" font-size="15">1.5</text>
+<rect x="630" y="129" width="4.22" height="17" rx="2" fill="#057568"/>
+<text x="640.2222" y="143" font-size="15">1.4</text>
+<text x="20" y="191" >UDP-QUIC · up</text>
+<rect x="240" y="163" width="226.22" height="17" rx="2" fill="#b55419"/>
+<text x="472.21630000000005" y="177" font-size="15">73.0</text>
+<rect x="240" y="188" width="139.87" height="17" rx="2" fill="#057568"/>
+<text x="385.8689" y="202" font-size="15">45.1</text>
+<rect x="630" y="163" width="251.05" height="17" rx="2" fill="#b55419"/>
+<text x="887.0473" y="177" font-size="15">81.0</text>
+<rect x="630" y="188" width="168.95" height="17" rx="2" fill="#057568"/>
+<text x="804.9531" y="202" font-size="15">54.5</text>
+<rect x="10" y="216" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="250" >UDP-QUIC · down</text>
+<rect x="240" y="222" width="167.51" height="17" rx="2" fill="#b55419"/>
+<text x="413.5085" y="236" font-size="15">54.0</text>
+<rect x="240" y="247" width="171.76" height="17" rx="2" fill="#057568"/>
+<text x="417.76480000000004" y="261" font-size="15">55.4</text>
+<rect x="630" y="222" width="208.40" height="17" rx="2" fill="#b55419"/>
+<text x="844.4037000000001" y="236" font-size="15">67.2</text>
+<rect x="630" y="247" width="207.46" height="17" rx="2" fill="#057568"/>
+<text x="843.4613" y="261" font-size="15">66.9</text>
+<text x="20" y="309" >UDP-FakeTLS · idle</text>
+<rect x="240" y="281" width="5.16" height="17" rx="2" fill="#b55419"/>
+<text x="251.1584" y="295" font-size="15">1.7</text>
+<rect x="240" y="306" width="5.16" height="17" rx="2" fill="#057568"/>
+<text x="251.1584" y="320" font-size="15">1.7</text>
+<rect x="630" y="281" width="4.29" height="17" rx="2" fill="#b55419"/>
+<text x="640.2873" y="295" font-size="15">1.4</text>
+<rect x="630" y="306" width="4.28" height="17" rx="2" fill="#057568"/>
+<text x="640.2842" y="320" font-size="15">1.4</text>
+<rect x="10" y="334" width="1000" height="58" fill="#f3f7fa"/>
+<text x="20" y="368" >UDP-FakeTLS · up</text>
+<rect x="240" y="340" width="228.11" height="17" rx="2" fill="#b55419"/>
+<text x="474.1135" y="354" font-size="15">73.6</text>
+<rect x="240" y="365" width="152.54" height="17" rx="2" fill="#057568"/>
+<text x="398.5417" y="379" font-size="15">49.2</text>
+<rect x="630" y="340" width="255.65" height="17" rx="2" fill="#b55419"/>
+<text x="891.6477" y="354" font-size="15">82.5</text>
+<rect x="630" y="365" width="171.98" height="17" rx="2" fill="#057568"/>
+<text x="807.9787" y="379" font-size="15">55.5</text>
+<text x="20" y="427" >UDP-FakeTLS · down</text>
+<rect x="240" y="399" width="178.34" height="17" rx="2" fill="#b55419"/>
+<text x="424.33680000000004" y="413" font-size="15">57.5</text>
+<rect x="240" y="424" width="178.33" height="17" rx="2" fill="#057568"/>
+<text x="424.3306" y="438" font-size="15">57.5</text>
+<rect x="630" y="399" width="239.96" height="17" rx="2" fill="#b55419"/>
+<text x="875.9617" y="413" font-size="15">77.4</text>
+<rect x="630" y="424" width="238.57" height="17" rx="2" fill="#057568"/>
+<text x="874.5729" y="438" font-size="15">77.0</text>
+</g>
+</svg>

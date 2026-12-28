@@ -19,6 +19,29 @@ cells exceeded the proposed 5% speed-loss tolerance; latency success does not ma
 the entire initial A/B an unconditional pass. Two later ACK experiments failed to
 produce the required recovery and were removed from working sources.
 
+## Follow-up: Qeli 0.8.8, 29 December 2026
+
+The October study compared two batching strategies. The December test asked a different question: **what changes when Recordizer is enabled** on the same 0.8.8 binary (`1a2d1782`)? We compared `off` with `required/opportunistic` on UDP-QUIC and UDP-FakeTLS over IPv4, VM301 → VM300, 2 vCPUs each. The October figures and conclusions apply to the earlier builds.
+
+**At idle** in the first series, median ICMP ping changed from 0.789 to 0.809 ms on QUIC and from 0.804 to 0.799 ms on FakeTLS. Median UDP RTT measured by IRTT changed from 0.744 to 0.779 ms and from 0.772 to 0.768 ms, respectively. These are percentiles of probes pooled across three windows.
+
+**At 500 Mbit/s** we repeated the test with Qeli process CPU measurements and alternating mode order. The table shows medians of three windows; for RTT, these are medians of per-window percentiles. Arrows mean `off` → `required/opportunistic`. CPU is a percentage of one vCPU; server figures include both supervisor and worker. Latencies are in ms.
+
+| Profile | Direction | Client CPU | Server CPU | UDP p50 | UDP p95 | UDP p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| UDP-QUIC | Upload | 73.0% → 45.1% | 81.0% → 54.5% | 0.372 → 0.374 | 0.648 → 0.528 | 1.960 → 0.700 |
+| UDP-QUIC | Download | 54.0% → 55.4% | 67.2% → 66.9% | 0.344 → 0.343 | 0.516 → 0.555 | 0.818 → 1.131 |
+| UDP-FakeTLS | Upload | 73.6% → 49.2% | 82.5% → 55.5% | 0.376 → 0.387 | 0.690 → 0.517 | 1.100 → 0.822 |
+| UDP-FakeTLS | Download | 57.5% → 57.5% | 77.4% → 77.0% | 0.408 → 0.370 | 0.836 → 0.541 | 1.576 → 0.913 |
+
+**Upload used 32–38% less Qeli CPU** at nearly identical goodput (499.7–499.9 Mbit/s across the loaded rows). Download showed no comparable saving. On download, p99 rose by 0.313 ms on QUIC and fell by 0.663 ms on FakeTLS.
+
+In the first series, FakeTLS upload p99 reached 10.971 ms with `off` versus 1.957 ms with `opportunistic`. That spike did not recur after the VM reboot and the change in window order. The difference between series cannot be attributed to a single factor.
+
+![Qeli client and server CPU, medians of three windows](../../../data/benchmarks/recordizer_latency_0.8.8_1a2d1782_2026-12-29_qeli.svg)
+
+[0.8.8 report: ICMP and UDP p50/p95/p99, losses, CPU and charts](recordizer_latency_0.8.8_1a2d1782_2026-12-29.md) · [Per-window data](../../../data/benchmarks/recordizer_latency_0.8.8_1a2d1782_2026-12-29.json).
+
 ## Experiments performed
 
 | Series | Changed factor | Workload and replication |

@@ -143,6 +143,7 @@ Mechanism design, interactions and dated engineering verification.
 | [TCP FakeTLS socket batching: 0.8.7 A/B](reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md) | TCP/UDP, CPU, RTT and drops; why the default is limited to Linux with `Recordizer off` |
 | [Linux UDP buffers](manuals/UDP-BUFFERS.md) | Auto and actual sizes: [readiness](reports/UDP-BUFFERS-READY-2026-10-31.md), [installation and defaults](reports/UDP-INSTALL-DEFAULTS-2026-10-31.md), [.deb and reboot](reports/DEB-AUTO-REBOOT-2026-10-31.md) |
 | [Recordizer: latency and low latency strategy, 26–29 October](reports/benchmarks/recordizer_latency_2026-10-29.md) | Off/required and timed/opportunistic A/B, RTT/jitter/throughput charts, around 8–9% FakeTLS upload trade-off |
+| [Qeli 0.8.8: ping, UDP RTT and Recordizer CPU](reports/benchmarks/recordizer_latency_0.8.8_1a2d1782_2026-12-29.md) | UDP-QUIC and UDP-FakeTLS: off and opportunistic at idle and at 500 Mbit/s |
 | [Recordizer: timing and distinguishability, 29 October](reports/benchmarks/recordizer_masking_pilot_2026-10-29.md) | Timed/opportunistic and H2-control pilot, correlation/ROC charts; not industrial DPI qualification |
 | [Required versus off on 12 profiles on 20 October 2026](reports/benchmarks/recordizer_required_off_2026-10-20.md) | Engineering n=1 comparison of one 0.8.2 build, not a public release benchmark |
 

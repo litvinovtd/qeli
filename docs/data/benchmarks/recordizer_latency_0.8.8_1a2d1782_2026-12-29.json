@@ -1,0 +1,2629 @@
+{
+  "binary_sha256": "1a2d1782adf96ef05eb3c0a3b4f42f218a795c5f7275082f79ff3452d724b362",
+  "date": "2026-12-29",
+  "protocol": "IPv4",
+  "percentiles": [
+    50,
+    95,
+    99
+  ],
+  "units": {
+    "icmp": "ms",
+    "udp": "ms",
+    "cpu": "% of one vCPU; iperf3 client/server median",
+    "loss": "% iperf3",
+    "mbps": "Mbit/s"
+  },
+  "modes": {
+    "fake": "udp-faketls",
+    "quic": "udp-quic",
+    "required": "required/opportunistic",
+    "direct": "no tunnel"
+  },
+  "latency": {
+    "direct-base-idle": {
+      "icmp": [
+        0.298,
+        0.347,
+        0.372
+      ],
+      "udp": [
+        0.371,
+        0.479,
+        0.793
+      ],
+      "windows": [
+        {
+          "id": "direct-base-1",
+          "icmp": [
+            0.212,
+            0.326,
+            0.418
+          ],
+          "udp": [
+            0.358,
+            0.549,
+            1.629
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "direct-base-2",
+          "icmp": [
+            0.305,
+            0.352,
+            0.366
+          ],
+          "udp": [
+            0.378,
+            0.466,
+            0.501
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "direct-base-3",
+          "icmp": [
+            0.31,
+            0.35,
+            0.371
+          ],
+          "udp": [
+            0.376,
+            0.455,
+            0.497
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "fake-off-idle": {
+      "icmp": [
+        0.804,
+        0.897,
+        1
+      ],
+      "udp": [
+        0.772,
+        0.919,
+        0.97
+      ],
+      "windows": [
+        {
+          "id": "fake-off-1",
+          "icmp": [
+            0.798,
+            0.911,
+            1
+          ],
+          "udp": [
+            0.769,
+            0.912,
+            0.963
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "fake-off-2",
+          "icmp": [
+            0.815,
+            0.902,
+            0.972
+          ],
+          "udp": [
+            0.788,
+            0.928,
+            0.97
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "fake-off-3",
+          "icmp": [
+            0.802,
+            0.876,
+            1.01
+          ],
+          "udp": [
+            0.763,
+            0.915,
+            0.964
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "fake-required-idle": {
+      "icmp": [
+        0.799,
+        0.937,
+        1.21
+      ],
+      "udp": [
+        0.768,
+        0.899,
+        0.976
+      ],
+      "windows": [
+        {
+          "id": "fake-required-1",
+          "icmp": [
+            0.761,
+            0.893,
+            1.23
+          ],
+          "udp": [
+            0.756,
+            0.866,
+            0.924
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "fake-required-2",
+          "icmp": [
+            0.826,
+            0.962,
+            1.34
+          ],
+          "udp": [
+            0.789,
+            0.904,
+            1.274
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "fake-required-3",
+          "icmp": [
+            0.814,
+            0.914,
+            1.02
+          ],
+          "udp": [
+            0.762,
+            0.902,
+            0.931
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "quic-off-idle": {
+      "icmp": [
+        0.789,
+        0.896,
+        0.98
+      ],
+      "udp": [
+        0.744,
+        0.907,
+        2.062
+      ],
+      "windows": [
+        {
+          "id": "quic-off-1",
+          "icmp": [
+            0.758,
+            0.882,
+            0.967
+          ],
+          "udp": [
+            0.704,
+            0.986,
+            2.468
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "quic-off-2",
+          "icmp": [
+            0.795,
+            0.895,
+            0.98
+          ],
+          "udp": [
+            0.771,
+            0.904,
+            0.955
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "quic-off-3",
+          "icmp": [
+            0.812,
+            0.924,
+            0.969
+          ],
+          "udp": [
+            0.754,
+            0.918,
+            1.936
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "quic-required-idle": {
+      "icmp": [
+        0.809,
+        0.922,
+        1.01
+      ],
+      "udp": [
+        0.779,
+        0.899,
+        0.936
+      ],
+      "windows": [
+        {
+          "id": "quic-required-1",
+          "icmp": [
+            0.788,
+            0.912,
+            0.977
+          ],
+          "udp": [
+            0.787,
+            0.878,
+            0.921
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "quic-required-2",
+          "icmp": [
+            0.812,
+            0.929,
+            0.98
+          ],
+          "udp": [
+            0.762,
+            0.901,
+            0.924
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        },
+        {
+          "id": "quic-required-3",
+          "icmp": [
+            0.822,
+            0.893,
+            1.02
+          ],
+          "udp": [
+            0.781,
+            0.903,
+            0.966
+          ],
+          "icmp_received": 200,
+          "udp_received": 300
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "direct-base-down": {
+      "icmp": [
+        0.093,
+        0.182,
+        0.228
+      ],
+      "udp": [
+        0.16,
+        0.254,
+        0.769
+      ],
+      "cpu": [
+        12.2,
+        27.38
+      ],
+      "mbps": 499.903,
+      "loss": 0.02,
+      "windows": [
+        {
+          "id": "direct-base-1-down-1",
+          "icmp": [
+            0.089,
+            0.152,
+            0.209
+          ],
+          "udp": [
+            0.146,
+            0.229,
+            0.287
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            11.74,
+            26.68
+          ],
+          "mbps": 499.963,
+          "loss": 0.0077
+        },
+        {
+          "id": "direct-base-1-down-2",
+          "icmp": [
+            0.097,
+            0.202,
+            0.228
+          ],
+          "udp": [
+            0.166,
+            0.254,
+            0.493
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.2,
+            27.38
+          ],
+          "mbps": 499.903,
+          "loss": 0.0196
+        },
+        {
+          "id": "direct-base-1-down-3",
+          "icmp": [
+            0.095,
+            0.187,
+            1.06
+          ],
+          "udp": [
+            0.166,
+            0.284,
+            1.265
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.43,
+            27.77
+          ],
+          "mbps": 499.486,
+          "loss": 0.1037
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "direct-base-up": {
+      "icmp": [
+        0.086,
+        0.16,
+        0.248
+      ],
+      "udp": [
+        0.148,
+        0.237,
+        0.36
+      ],
+      "cpu": [
+        25.63,
+        11.67
+      ],
+      "mbps": 499.884,
+      "loss": 0.02,
+      "windows": [
+        {
+          "id": "direct-base-1-up-1",
+          "icmp": [
+            0.088,
+            0.168,
+            0.691
+          ],
+          "udp": [
+            0.146,
+            0.246,
+            0.417
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            25.63,
+            11.67
+          ],
+          "mbps": 499.933,
+          "loss": 0.0068
+        },
+        {
+          "id": "direct-base-1-up-2",
+          "icmp": [
+            0.085,
+            0.169,
+            0.248
+          ],
+          "udp": [
+            0.149,
+            0.237,
+            0.356
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            25.75,
+            12.09
+          ],
+          "mbps": 499.825,
+          "loss": 0.0303
+        },
+        {
+          "id": "direct-base-1-up-3",
+          "icmp": [
+            0.084,
+            0.143,
+            0.211
+          ],
+          "udp": [
+            0.146,
+            0.224,
+            0.29
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            25.51,
+            11.59
+          ],
+          "mbps": 499.884,
+          "loss": 0.0201
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "fake-off-down": {
+      "icmp": [
+        0.34,
+        3.13,
+        10.6
+      ],
+      "udp": [
+        0.46,
+        2.681,
+        11.832
+      ],
+      "cpu": [
+        14.18,
+        26.7
+      ],
+      "mbps": 497.384,
+      "loss": 0.527,
+      "windows": [
+        {
+          "id": "fake-off-1-down-1",
+          "icmp": [
+            0.333,
+            0.612,
+            1.74
+          ],
+          "udp": [
+            0.439,
+            0.851,
+            1.53
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            14.18,
+            26.7
+          ],
+          "mbps": 498.996,
+          "loss": 0.2005
+        },
+        {
+          "id": "fake-off-1-down-2",
+          "icmp": [
+            0.316,
+            0.978,
+            3.63
+          ],
+          "udp": [
+            0.436,
+            0.94,
+            4.513
+          ],
+          "icmp_received": 149,
+          "udp_received": 300,
+          "iperf_cpu": [
+            14.05,
+            26.43
+          ],
+          "mbps": 497.384,
+          "loss": 0.5266
+        },
+        {
+          "id": "fake-off-1-down-3",
+          "icmp": [
+            0.4,
+            7.49,
+            23.2
+          ],
+          "udp": [
+            0.512,
+            9.176,
+            19.221
+          ],
+          "icmp_received": 149,
+          "udp_received": 296,
+          "iperf_cpu": [
+            14.78,
+            26.83
+          ],
+          "mbps": 481.042,
+          "loss": 3.793
+        }
+      ],
+      "icmp_lost": 2,
+      "udp_lost": 4
+    },
+    "fake-off-up": {
+      "icmp": [
+        0.478,
+        5.94,
+        10.6
+      ],
+      "udp": [
+        0.692,
+        6.21,
+        10.971
+      ],
+      "cpu": [
+        23.6,
+        17.35
+      ],
+      "mbps": 495.691,
+      "loss": 0.853,
+      "windows": [
+        {
+          "id": "fake-off-1-up-1",
+          "icmp": [
+            0.478,
+            8.52,
+            10.8
+          ],
+          "udp": [
+            0.744,
+            7.669,
+            11.507
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            23.6,
+            17.25
+          ],
+          "mbps": 495.691,
+          "loss": 0.8529
+        },
+        {
+          "id": "fake-off-1-up-2",
+          "icmp": [
+            0.606,
+            5.94,
+            12.5
+          ],
+          "udp": [
+            0.895,
+            5.756,
+            10.293
+          ],
+          "icmp_received": 150,
+          "udp_received": 299,
+          "iperf_cpu": [
+            23.69,
+            19.23
+          ],
+          "mbps": 494.696,
+          "loss": 1.0527
+        },
+        {
+          "id": "fake-off-1-up-3",
+          "icmp": [
+            0.369,
+            4.38,
+            8.08
+          ],
+          "udp": [
+            0.513,
+            4.265,
+            8.663
+          ],
+          "icmp_received": 149,
+          "udp_received": 300,
+          "iperf_cpu": [
+            22.57,
+            17.35
+          ],
+          "mbps": 497.645,
+          "loss": 0.4635
+        }
+      ],
+      "icmp_lost": 1,
+      "udp_lost": 1
+    },
+    "fake-required-down": {
+      "icmp": [
+        0.292,
+        1.1,
+        4.29
+      ],
+      "udp": [
+        0.404,
+        1.148,
+        3.714
+      ],
+      "cpu": [
+        13.86,
+        26.57
+      ],
+      "mbps": 497.465,
+      "loss": 0.513,
+      "windows": [
+        {
+          "id": "fake-required-1-down-1",
+          "icmp": [
+            0.263,
+            0.46,
+            0.738
+          ],
+          "udp": [
+            0.383,
+            0.588,
+            1.24
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            13.74,
+            25.93
+          ],
+          "mbps": 499.836,
+          "loss": 0.035
+        },
+        {
+          "id": "fake-required-1-down-2",
+          "icmp": [
+            0.28,
+            1.53,
+            4.37
+          ],
+          "udp": [
+            0.395,
+            1.473,
+            4.016
+          ],
+          "icmp_received": 150,
+          "udp_received": 299,
+          "iperf_cpu": [
+            13.86,
+            26.57
+          ],
+          "mbps": 497.465,
+          "loss": 0.5134
+        },
+        {
+          "id": "fake-required-1-down-3",
+          "icmp": [
+            0.36,
+            1.72,
+            4.63
+          ],
+          "udp": [
+            0.475,
+            1.309,
+            3.726
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            14.7,
+            26.78
+          ],
+          "mbps": 495.313,
+          "loss": 0.9383
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 1
+    },
+    "fake-required-up": {
+      "icmp": [
+        0.316,
+        0.702,
+        1.83
+      ],
+      "udp": [
+        0.415,
+        0.881,
+        1.957
+      ],
+      "cpu": [
+        22.35,
+        12.66
+      ],
+      "mbps": 499.39,
+      "loss": 0.115,
+      "windows": [
+        {
+          "id": "fake-required-1-up-1",
+          "icmp": [
+            0.337,
+            1.25,
+            2.76
+          ],
+          "udp": [
+            0.426,
+            1.053,
+            3.628
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            23.06,
+            13.3
+          ],
+          "mbps": 497.402,
+          "loss": 0.5122
+        },
+        {
+          "id": "fake-required-1-up-2",
+          "icmp": [
+            0.308,
+            0.561,
+            0.989
+          ],
+          "udp": [
+            0.416,
+            0.744,
+            1.224
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            22.35,
+            12.66
+          ],
+          "mbps": 499.39,
+          "loss": 0.1148
+        },
+        {
+          "id": "fake-required-1-up-3",
+          "icmp": [
+            0.309,
+            0.526,
+            0.954
+          ],
+          "udp": [
+            0.401,
+            0.687,
+            1.416
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            22.31,
+            12.66
+          ],
+          "mbps": 499.791,
+          "loss": 0.0348
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "quic-off-down": {
+      "icmp": [
+        0.246,
+        0.382,
+        0.818
+      ],
+      "udp": [
+        0.343,
+        0.531,
+        1.253
+      ],
+      "cpu": [
+        12.62,
+        25.96
+      ],
+      "mbps": 499.777,
+      "loss": 0.046,
+      "windows": [
+        {
+          "id": "quic-off-1-down-1",
+          "icmp": [
+            0.245,
+            0.383,
+            1.04
+          ],
+          "udp": [
+            0.347,
+            0.559,
+            1.094
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.64,
+            26.08
+          ],
+          "mbps": 499.777,
+          "loss": 0.0465
+        },
+        {
+          "id": "quic-off-1-down-2",
+          "icmp": [
+            0.255,
+            0.375,
+            0.618
+          ],
+          "udp": [
+            0.345,
+            0.541,
+            1.742
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.62,
+            25.96
+          ],
+          "mbps": 499.37,
+          "loss": 0.1293
+        },
+        {
+          "id": "quic-off-1-down-3",
+          "icmp": [
+            0.235,
+            0.396,
+            0.547
+          ],
+          "udp": [
+            0.338,
+            0.488,
+            0.645
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.61,
+            25.91
+          ],
+          "mbps": 499.975,
+          "loss": 0.0081
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "quic-off-up": {
+      "icmp": [
+        0.316,
+        1.31,
+        4.19
+      ],
+      "udp": [
+        0.405,
+        1.595,
+        4.217
+      ],
+      "cpu": [
+        21.42,
+        16.08
+      ],
+      "mbps": 499.63,
+      "loss": 0.066,
+      "windows": [
+        {
+          "id": "quic-off-1-up-1",
+          "icmp": [
+            0.439,
+            3.55,
+            5.28
+          ],
+          "udp": [
+            0.553,
+            3.501,
+            6.429
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            23.04,
+            16.31
+          ],
+          "mbps": 498.315,
+          "loss": 0.3285
+        },
+        {
+          "id": "quic-off-1-up-2",
+          "icmp": [
+            0.29,
+            0.531,
+            1.05
+          ],
+          "udp": [
+            0.38,
+            0.773,
+            1.993
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            21.42,
+            15.75
+          ],
+          "mbps": 499.63,
+          "loss": 0.0657
+        },
+        {
+          "id": "quic-off-1-up-3",
+          "icmp": [
+            0.295,
+            0.624,
+            1.61
+          ],
+          "udp": [
+            0.379,
+            0.742,
+            1.136
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            21.3,
+            16.08
+          ],
+          "mbps": 499.742,
+          "loss": 0.0424
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "quic-required-down": {
+      "icmp": [
+        0.263,
+        0.468,
+        1.11
+      ],
+      "udp": [
+        0.367,
+        0.636,
+        1.204
+      ],
+      "cpu": [
+        12.69,
+        26.22
+      ],
+      "mbps": 499.474,
+      "loss": 0.108,
+      "windows": [
+        {
+          "id": "quic-required-1-down-1",
+          "icmp": [
+            0.254,
+            0.436,
+            0.537
+          ],
+          "udp": [
+            0.362,
+            0.542,
+            0.898
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.69,
+            26.01
+          ],
+          "mbps": 499.732,
+          "loss": 0.0589
+        },
+        {
+          "id": "quic-required-1-down-2",
+          "icmp": [
+            0.256,
+            0.494,
+            1.32
+          ],
+          "udp": [
+            0.358,
+            0.713,
+            1.309
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.53,
+            26.22
+          ],
+          "mbps": 499.416,
+          "loss": 0.1186
+        },
+        {
+          "id": "quic-required-1-down-3",
+          "icmp": [
+            0.289,
+            0.551,
+            0.839
+          ],
+          "udp": [
+            0.391,
+            0.667,
+            1.359
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            12.81,
+            27.04
+          ],
+          "mbps": 499.474,
+          "loss": 0.1084
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    },
+    "quic-required-up": {
+      "icmp": [
+        0.304,
+        0.647,
+        2.12
+      ],
+      "udp": [
+        0.391,
+        0.859,
+        1.882
+      ],
+      "cpu": [
+        23.05,
+        12.5
+      ],
+      "mbps": 498.943,
+      "loss": 0.205,
+      "windows": [
+        {
+          "id": "quic-required-1-up-1",
+          "icmp": [
+            0.319,
+            0.931,
+            2.34
+          ],
+          "udp": [
+            0.393,
+            0.93,
+            3.216
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            23.05,
+            12.5
+          ],
+          "mbps": 498.943,
+          "loss": 0.2054
+        },
+        {
+          "id": "quic-required-1-up-2",
+          "icmp": [
+            0.322,
+            0.714,
+            2.1
+          ],
+          "udp": [
+            0.422,
+            1.085,
+            1.882
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            23.54,
+            12.74
+          ],
+          "mbps": 497.094,
+          "loss": 0.5739
+        },
+        {
+          "id": "quic-required-1-up-3",
+          "icmp": [
+            0.284,
+            0.445,
+            0.653
+          ],
+          "udp": [
+            0.364,
+            0.496,
+            1.006
+          ],
+          "icmp_received": 150,
+          "udp_received": 300,
+          "iperf_cpu": [
+            21.75,
+            12.06
+          ],
+          "mbps": 499.915,
+          "loss": 0.0092
+        }
+      ],
+      "icmp_lost": 0,
+      "udp_lost": 0
+    }
+  },
+  "qeli_cpu_followup": {
+    "status": "interrupted; not included in comparison",
+    "units": "% of one vCPU; process user + system, server supervisor + worker; softirq and steal are VM-wide",
+    "windows": {
+      "fake-required-1-down": {
+        "icmp": [
+          0.269,
+          0.595,
+          1.14
+        ],
+        "udp": [
+          0.384,
+          0.777,
+          2.774
+        ],
+        "icmp_lost": 1,
+        "udp_lost": 0,
+        "mbps": 499.025,
+        "loss": 0.1971,
+        "server": {
+          "cpu": 78.471,
+          "softirq": 6.172,
+          "steal": 2.057,
+          "tun_tx_drops": 0,
+          "seconds": 6.805
+        },
+        "client": {
+          "cpu": 59.017,
+          "softirq": 14.065,
+          "steal": 5.51,
+          "tun_tx_drops": 0,
+          "seconds": 6.896
+        }
+      },
+      "fake-required-1-idle": {
+        "icmp": [
+          0.699,
+          0.929,
+          1.14
+        ],
+        "udp": [
+          0.722,
+          0.912,
+          1.075
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "server": {
+          "cpu": 1.513,
+          "softirq": 0,
+          "steal": 0.151,
+          "tun_tx_drops": 0,
+          "seconds": 6.608
+        },
+        "client": {
+          "cpu": 1.383,
+          "softirq": 0.307,
+          "steal": 0,
+          "tun_tx_drops": 0,
+          "seconds": 6.508
+        }
+      },
+      "fake-required-1-up": {
+        "icmp": [
+          0.315,
+          1.47,
+          13.9
+        ],
+        "udp": [
+          0.425,
+          1.296,
+          2.668
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 496.6,
+        "loss": 0.6724,
+        "server": {
+          "cpu": 57.214,
+          "softirq": 15.136,
+          "steal": 6.357,
+          "tun_tx_drops": 0,
+          "seconds": 6.607
+        },
+        "client": {
+          "cpu": 51.019,
+          "softirq": 6.813,
+          "steal": 5.147,
+          "tun_tx_drops": 0,
+          "seconds": 6.605
+        }
+      }
+    }
+  },
+  "qeli_cpu_repeat": {
+    "status": "complete",
+    "units": "% of one vCPU; 3 medians of user + system ticks per role; softirq and steal per VM",
+    "percentiles": "median of three per-window percentiles",
+    "results": {
+      "fake-off-down": {
+        "windows": [
+          {
+            "icmp": [
+              0.266,
+              0.475,
+              1.75
+            ],
+            "udp": [
+              0.408,
+              0.836,
+              1.576
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.68,
+            "loss": 0.071,
+            "server": {
+              "cpu": 77.407,
+              "softirq": 7.01,
+              "steal": 2.237,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 57.528,
+              "softirq": 13.625,
+              "steal": 5.601,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-off-2-down"
+          },
+          {
+            "icmp": [
+              0.317,
+              3.88,
+              10.8
+            ],
+            "udp": [
+              0.439,
+              4.168,
+              11.411
+            ],
+            "icmp_lost": 1,
+            "udp_lost": 1,
+            "mbps": 487.563,
+            "loss": 2.4923,
+            "server": {
+              "cpu": 79.357,
+              "softirq": 7.268,
+              "steal": 14.685,
+              "tun_tx_drops": 0,
+              "seconds": 6.742
+            },
+            "client": {
+              "cpu": 59.515,
+              "softirq": 14.99,
+              "steal": 18.997,
+              "tun_tx_drops": 0,
+              "seconds": 6.738
+            },
+            "id": "fake-off-3-down"
+          },
+          {
+            "icmp": [
+              0.242,
+              0.348,
+              0.705
+            ],
+            "udp": [
+              0.366,
+              0.523,
+              1.128
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.668,
+            "loss": 0.0678,
+            "server": {
+              "cpu": 76.66,
+              "softirq": 7.606,
+              "steal": 0.149,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 56.167,
+              "softirq": 15.139,
+              "steal": 0.757,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-off-retry1-down"
+          }
+        ],
+        "icmp": [
+          0.266,
+          0.475,
+          1.75
+        ],
+        "udp": [
+          0.408,
+          0.836,
+          1.576
+        ],
+        "cpu": [
+          57.528,
+          77.407
+        ],
+        "icmp_lost": 1,
+        "udp_lost": 1,
+        "mbps": 499.668,
+        "loss": 0.071
+      },
+      "fake-off-idle": {
+        "windows": [
+          {
+            "icmp": [
+              0.796,
+              0.892,
+              1.06
+            ],
+            "udp": [
+              0.786,
+              0.93,
+              1.009
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.382,
+              "softirq": 0.307,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.512
+            },
+            "client": {
+              "cpu": 1.665,
+              "softirq": 0.303,
+              "steal": 0.151,
+              "tun_tx_drops": 0,
+              "seconds": 6.609
+            },
+            "id": "fake-off-2-idle"
+          },
+          {
+            "icmp": [
+              0.758,
+              0.899,
+              1.2
+            ],
+            "udp": [
+              0.776,
+              0.917,
+              1.073
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.383,
+              "softirq": 0.614,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.509
+            },
+            "client": {
+              "cpu": 1.229,
+              "softirq": 5.377,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.509
+            },
+            "id": "fake-off-3-idle"
+          },
+          {
+            "icmp": [
+              0.754,
+              0.892,
+              1.11
+            ],
+            "udp": [
+              0.784,
+              0.943,
+              1.113
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.513,
+              "softirq": 0.454,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.61
+            },
+            "client": {
+              "cpu": 1.664,
+              "softirq": 0.605,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.611
+            },
+            "id": "fake-off-retry1-idle"
+          }
+        ],
+        "icmp": [
+          0.758,
+          0.892,
+          1.11
+        ],
+        "udp": [
+          0.784,
+          0.93,
+          1.073
+        ],
+        "cpu": [
+          1.664,
+          1.383
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0
+      },
+      "fake-off-up": {
+        "windows": [
+          {
+            "icmp": [
+              0.297,
+              0.479,
+              0.697
+            ],
+            "udp": [
+              0.392,
+              0.69,
+              2.073
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.855,
+            "loss": 0.0186,
+            "server": {
+              "cpu": 80.82,
+              "softirq": 25.946,
+              "steal": 3.281,
+              "tun_tx_drops": 0,
+              "seconds": 6.706
+            },
+            "client": {
+              "cpu": 73.585,
+              "softirq": 14.989,
+              "steal": 0.606,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-off-2-up"
+          },
+          {
+            "icmp": [
+              0.299,
+              0.467,
+              1.09
+            ],
+            "udp": [
+              0.376,
+              0.746,
+              1.1
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.774,
+            "loss": 0.0341,
+            "server": {
+              "cpu": 82.467,
+              "softirq": 24.755,
+              "steal": 2.237,
+              "tun_tx_drops": 0,
+              "seconds": 6.706
+            },
+            "client": {
+              "cpu": 73.584,
+              "softirq": 10.447,
+              "steal": 0.454,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-off-3-up"
+          },
+          {
+            "icmp": [
+              0.296,
+              0.407,
+              2.03
+            ],
+            "udp": [
+              0.366,
+              0.507,
+              0.688
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.976,
+            "loss": 0.0011,
+            "server": {
+              "cpu": 82.917,
+              "softirq": 25.501,
+              "steal": 1.193,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 73.733,
+              "softirq": 10.901,
+              "steal": 0.303,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-off-retry1-up"
+          }
+        ],
+        "icmp": [
+          0.297,
+          0.467,
+          1.09
+        ],
+        "udp": [
+          0.376,
+          0.69,
+          1.1
+        ],
+        "cpu": [
+          73.585,
+          82.467
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.855,
+        "loss": 0.0186
+      },
+      "fake-required-down": {
+        "windows": [
+          {
+            "icmp": [
+              0.243,
+              0.431,
+              1.23
+            ],
+            "udp": [
+              0.361,
+              0.511,
+              1.031
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.729,
+            "loss": 0.0544,
+            "server": {
+              "cpu": 76.806,
+              "softirq": 8.203,
+              "steal": 0.447,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 57.227,
+              "softirq": 14.534,
+              "steal": 0.908,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-required-1-down"
+          },
+          {
+            "icmp": [
+              0.263,
+              0.352,
+              0.56
+            ],
+            "udp": [
+              0.37,
+              0.541,
+              0.659
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.946,
+            "loss": 0.0179,
+            "server": {
+              "cpu": 76.959,
+              "softirq": 7.606,
+              "steal": 0.597,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 57.526,
+              "softirq": 14.533,
+              "steal": 1.665,
+              "tun_tx_drops": 0,
+              "seconds": 6.606
+            },
+            "id": "fake-required-2-down"
+          },
+          {
+            "icmp": [
+              0.27,
+              0.373,
+              0.524
+            ],
+            "udp": [
+              0.371,
+              0.543,
+              0.913
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.935,
+            "loss": 0.0169,
+            "server": {
+              "cpu": 77.213,
+              "softirq": 6.813,
+              "steal": 0.908,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 58.135,
+              "softirq": 13.777,
+              "steal": 1.514,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-required-3-down"
+          }
+        ],
+        "icmp": [
+          0.263,
+          0.373,
+          0.56
+        ],
+        "udp": [
+          0.37,
+          0.541,
+          0.913
+        ],
+        "cpu": [
+          57.526,
+          76.959
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.935,
+        "loss": 0.0179
+      },
+      "fake-required-idle": {
+        "windows": [
+          {
+            "icmp": [
+              0.827,
+              0.907,
+              1.1
+            ],
+            "udp": [
+              0.813,
+              0.944,
+              1.029
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.383,
+              "softirq": 0.461,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.509
+            },
+            "client": {
+              "cpu": 1.665,
+              "softirq": 0.454,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.609
+            },
+            "id": "fake-required-1-idle"
+          },
+          {
+            "icmp": [
+              0.8,
+              0.915,
+              1.12
+            ],
+            "udp": [
+              0.805,
+              0.932,
+              0.986
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.229,
+              "softirq": 0.154,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.51
+            },
+            "client": {
+              "cpu": 1.664,
+              "softirq": 0.605,
+              "steal": 0.151,
+              "tun_tx_drops": 0,
+              "seconds": 6.612
+            },
+            "id": "fake-required-2-idle"
+          },
+          {
+            "icmp": [
+              0.794,
+              0.881,
+              0.926
+            ],
+            "udp": [
+              0.81,
+              0.938,
+              1.042
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.382,
+              "softirq": 0.461,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.51
+            },
+            "client": {
+              "cpu": 1.664,
+              "softirq": 1.21,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.609
+            },
+            "id": "fake-required-3-idle"
+          }
+        ],
+        "icmp": [
+          0.8,
+          0.907,
+          1.1
+        ],
+        "udp": [
+          0.81,
+          0.938,
+          1.029
+        ],
+        "cpu": [
+          1.664,
+          1.382
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0
+      },
+      "fake-required-up": {
+        "windows": [
+          {
+            "icmp": [
+              0.277,
+              0.402,
+              0.758
+            ],
+            "udp": [
+              0.373,
+              0.49,
+              0.57
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.829,
+            "loss": 0.0284,
+            "server": {
+              "cpu": 55.477,
+              "softirq": 13.72,
+              "steal": 0.447,
+              "tun_tx_drops": 0,
+              "seconds": 6.706
+            },
+            "client": {
+              "cpu": 49.206,
+              "softirq": 5.753,
+              "steal": 0.454,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-required-1-up"
+          },
+          {
+            "icmp": [
+              0.299,
+              0.413,
+              1.43
+            ],
+            "udp": [
+              0.387,
+              0.517,
+              0.919
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.833,
+            "loss": 0.0213,
+            "server": {
+              "cpu": 55.925,
+              "softirq": 14.764,
+              "steal": 0.447,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 49.207,
+              "softirq": 4.996,
+              "steal": 0.303,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-required-2-up"
+          },
+          {
+            "icmp": [
+              0.297,
+              0.417,
+              0.647
+            ],
+            "udp": [
+              0.393,
+              0.562,
+              0.822
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.945,
+            "loss": 0.0006,
+            "server": {
+              "cpu": 55.41,
+              "softirq": 14.231,
+              "steal": 0.454,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 49.964,
+              "softirq": 5.602,
+              "steal": 0.303,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "fake-required-3-up"
+          }
+        ],
+        "icmp": [
+          0.297,
+          0.413,
+          0.758
+        ],
+        "udp": [
+          0.387,
+          0.517,
+          0.822
+        ],
+        "cpu": [
+          49.207,
+          55.477
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.833,
+        "loss": 0.0213
+      },
+      "quic-off-down": {
+        "windows": [
+          {
+            "icmp": [
+              0.239,
+              0.444,
+              4.23
+            ],
+            "udp": [
+              0.335,
+              0.516,
+              0.818
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.658,
+            "loss": 0.0704,
+            "server": {
+              "cpu": 67.227,
+              "softirq": 7.116,
+              "steal": 0.454,
+              "tun_tx_drops": 0,
+              "seconds": 6.604
+            },
+            "client": {
+              "cpu": 53.893,
+              "softirq": 11.505,
+              "steal": 0.454,
+              "tun_tx_drops": 0,
+              "seconds": 6.606
+            },
+            "id": "quic-off-1-down"
+          },
+          {
+            "icmp": [
+              0.234,
+              0.322,
+              0.528
+            ],
+            "udp": [
+              0.344,
+              0.49,
+              0.553
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.906,
+            "loss": 0.0262,
+            "server": {
+              "cpu": 66.774,
+              "softirq": 8.025,
+              "steal": 0.757,
+              "tun_tx_drops": 0,
+              "seconds": 6.604
+            },
+            "client": {
+              "cpu": 54.882,
+              "softirq": 12.826,
+              "steal": 1.044,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "id": "quic-off-2-down"
+          },
+          {
+            "icmp": [
+              0.268,
+              0.531,
+              0.963
+            ],
+            "udp": [
+              0.354,
+              0.57,
+              0.9
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.852,
+            "loss": 0.032,
+            "server": {
+              "cpu": 67.378,
+              "softirq": 6.965,
+              "steal": 0.606,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 54.035,
+              "softirq": 14.53,
+              "steal": 0.757,
+              "tun_tx_drops": 0,
+              "seconds": 6.607
+            },
+            "id": "quic-off-3-down"
+          }
+        ],
+        "icmp": [
+          0.239,
+          0.444,
+          0.963
+        ],
+        "udp": [
+          0.344,
+          0.516,
+          0.818
+        ],
+        "cpu": [
+          54.035,
+          67.227
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.852,
+        "loss": 0.032
+      },
+      "quic-off-idle": {
+        "windows": [
+          {
+            "icmp": [
+              0.796,
+              0.892,
+              1.27
+            ],
+            "udp": [
+              0.77,
+              0.932,
+              1.117
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.382,
+              "softirq": 0.154,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.512
+            },
+            "client": {
+              "cpu": 1.816,
+              "softirq": 2.724,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.608
+            },
+            "id": "quic-off-1-idle"
+          },
+          {
+            "icmp": [
+              0.809,
+              0.922,
+              1.04
+            ],
+            "udp": [
+              0.802,
+              0.936,
+              1.009
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.536,
+              "softirq": 0.307,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.51
+            },
+            "client": {
+              "cpu": 1.229,
+              "softirq": 0.614,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.51
+            },
+            "id": "quic-off-2-idle"
+          },
+          {
+            "icmp": [
+              0.797,
+              0.889,
+              0.954
+            ],
+            "udp": [
+              0.734,
+              0.888,
+              0.961
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.513,
+              "softirq": 0.454,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.609
+            },
+            "client": {
+              "cpu": 1.229,
+              "softirq": 0.154,
+              "steal": 0.154,
+              "tun_tx_drops": 0,
+              "seconds": 6.508
+            },
+            "id": "quic-off-3-idle"
+          }
+        ],
+        "icmp": [
+          0.797,
+          0.892,
+          1.04
+        ],
+        "udp": [
+          0.77,
+          0.932,
+          1.009
+        ],
+        "cpu": [
+          1.229,
+          1.513
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0
+      },
+      "quic-off-up": {
+        "windows": [
+          {
+            "icmp": [
+              0.303,
+              0.615,
+              1.86
+            ],
+            "udp": [
+              0.361,
+              0.586,
+              1.96
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.806,
+            "loss": 0.0328,
+            "server": {
+              "cpu": 82.961,
+              "softirq": 25.585,
+              "steal": 3.633,
+              "tun_tx_drops": 0,
+              "seconds": 6.606
+            },
+            "client": {
+              "cpu": 73.885,
+              "softirq": 10.295,
+              "steal": 1.06,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "quic-off-1-up"
+          },
+          {
+            "icmp": [
+              0.303,
+              0.692,
+              2.32
+            ],
+            "udp": [
+              0.39,
+              0.814,
+              2.019
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.689,
+            "loss": 0.0461,
+            "server": {
+              "cpu": 80.376,
+              "softirq": 24.456,
+              "steal": 3.579,
+              "tun_tx_drops": 0,
+              "seconds": 6.706
+            },
+            "client": {
+              "cpu": 72.178,
+              "softirq": 12.378,
+              "steal": 0.895,
+              "tun_tx_drops": 0,
+              "seconds": 6.706
+            },
+            "id": "quic-off-2-up"
+          },
+          {
+            "icmp": [
+              0.304,
+              0.458,
+              0.587
+            ],
+            "udp": [
+              0.372,
+              0.648,
+              1.843
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.911,
+            "loss": 0.0083,
+            "server": {
+              "cpu": 80.983,
+              "softirq": 25.733,
+              "steal": 1.968,
+              "tun_tx_drops": 0,
+              "seconds": 6.606
+            },
+            "client": {
+              "cpu": 72.973,
+              "softirq": 13.626,
+              "steal": 0.606,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "quic-off-3-up"
+          }
+        ],
+        "icmp": [
+          0.303,
+          0.615,
+          1.86
+        ],
+        "udp": [
+          0.372,
+          0.648,
+          1.96
+        ],
+        "cpu": [
+          72.973,
+          80.983
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.806,
+        "loss": 0.0328
+      },
+      "quic-required-down": {
+        "windows": [
+          {
+            "icmp": [
+              0.234,
+              0.309,
+              0.665
+            ],
+            "udp": [
+              0.341,
+              0.559,
+              1.131
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.702,
+            "loss": 0.0591,
+            "server": {
+              "cpu": 66.923,
+              "softirq": 7.722,
+              "steal": 0.606,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 55.479,
+              "softirq": 13.721,
+              "steal": 0.597,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "id": "quic-required-1-down"
+          },
+          {
+            "icmp": [
+              0.236,
+              0.383,
+              0.485
+            ],
+            "udp": [
+              0.343,
+              0.458,
+              0.545
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.961,
+            "loss": 0.0188,
+            "server": {
+              "cpu": 67.677,
+              "softirq": 9.236,
+              "steal": 0.303,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 55.258,
+              "softirq": 16.653,
+              "steal": 0.303,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "quic-required-2-down"
+          },
+          {
+            "icmp": [
+              0.255,
+              0.487,
+              0.95
+            ],
+            "udp": [
+              0.349,
+              0.555,
+              1.356
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.429,
+            "loss": 0.116,
+            "server": {
+              "cpu": 66.318,
+              "softirq": 8.479,
+              "steal": 1.211,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 55.408,
+              "softirq": 12.868,
+              "steal": 1.968,
+              "tun_tx_drops": 0,
+              "seconds": 6.606
+            },
+            "id": "quic-required-3-down"
+          }
+        ],
+        "icmp": [
+          0.236,
+          0.383,
+          0.665
+        ],
+        "udp": [
+          0.343,
+          0.555,
+          1.131
+        ],
+        "cpu": [
+          55.408,
+          66.923
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.702,
+        "loss": 0.0591
+      },
+      "quic-required-idle": {
+        "windows": [
+          {
+            "icmp": [
+              0.803,
+              0.902,
+              1
+            ],
+            "udp": [
+              0.788,
+              0.916,
+              1.045
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.362,
+              "softirq": 0.151,
+              "steal": 0.151,
+              "tun_tx_drops": 0,
+              "seconds": 6.61
+            },
+            "client": {
+              "cpu": 1.229,
+              "softirq": 0.461,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.508
+            },
+            "id": "quic-required-1-idle"
+          },
+          {
+            "icmp": [
+              0.806,
+              0.901,
+              0.979
+            ],
+            "udp": [
+              0.789,
+              0.935,
+              0.996
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.664,
+              "softirq": 0.151,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.612
+            },
+            "client": {
+              "cpu": 1.513,
+              "softirq": 1.21,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.611
+            },
+            "id": "quic-required-2-idle"
+          },
+          {
+            "icmp": [
+              0.798,
+              0.865,
+              0.982
+            ],
+            "udp": [
+              0.776,
+              0.94,
+              1.024
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "server": {
+              "cpu": 1.229,
+              "softirq": 0,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.51
+            },
+            "client": {
+              "cpu": 1.664,
+              "softirq": 0.908,
+              "steal": 0,
+              "tun_tx_drops": 0,
+              "seconds": 6.611
+            },
+            "id": "quic-required-3-idle"
+          }
+        ],
+        "icmp": [
+          0.803,
+          0.901,
+          0.982
+        ],
+        "udp": [
+          0.788,
+          0.935,
+          1.024
+        ],
+        "cpu": [
+          1.513,
+          1.362
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0
+      },
+      "quic-required-up": {
+        "windows": [
+          {
+            "icmp": [
+              0.269,
+              0.514,
+              2.89
+            ],
+            "udp": [
+              0.359,
+              0.478,
+              0.651
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.92,
+            "loss": 0.0113,
+            "server": {
+              "cpu": 54.047,
+              "softirq": 12.717,
+              "steal": 0.151,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 45.043,
+              "softirq": 5.668,
+              "steal": 0.447,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "id": "quic-required-1-up"
+          },
+          {
+            "icmp": [
+              0.272,
+              0.557,
+              0.859
+            ],
+            "udp": [
+              0.374,
+              0.812,
+              2.244
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.731,
+            "loss": 0.0397,
+            "server": {
+              "cpu": 54.501,
+              "softirq": 13.625,
+              "steal": 1.211,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "client": {
+              "cpu": 45.119,
+              "softirq": 5.602,
+              "steal": 0.757,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "quic-required-2-up"
+          },
+          {
+            "icmp": [
+              0.296,
+              0.411,
+              0.702
+            ],
+            "udp": [
+              0.38,
+              0.528,
+              0.7
+            ],
+            "icmp_lost": 0,
+            "udp_lost": 0,
+            "mbps": 499.96,
+            "loss": 0,
+            "server": {
+              "cpu": 54.583,
+              "softirq": 14.764,
+              "steal": 0.746,
+              "tun_tx_drops": 0,
+              "seconds": 6.705
+            },
+            "client": {
+              "cpu": 45.271,
+              "softirq": 5.905,
+              "steal": 0.757,
+              "tun_tx_drops": 0,
+              "seconds": 6.605
+            },
+            "id": "quic-required-3-up"
+          }
+        ],
+        "icmp": [
+          0.272,
+          0.514,
+          0.859
+        ],
+        "udp": [
+          0.374,
+          0.528,
+          0.7
+        ],
+        "cpu": [
+          45.119,
+          54.501
+        ],
+        "icmp_lost": 0,
+        "udp_lost": 0,
+        "mbps": 499.92,
+        "loss": 0.0113
+      }
+    }
+  }
+}

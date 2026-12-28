@@ -143,6 +143,7 @@
 | [Пакетная запись TCP FakeTLS: A/B 0.8.7](reports/benchmarks/faketls_legacy_socket_batch_2026-12-13.md) | TCP/UDP, CPU, RTT и дропы; почему дефолт только для Linux с `Recordizer off` |
 | [UDP-буферы Linux](manuals/UDP-BUFFERS.md) | Auto и фактические размеры: [готовность](reports/UDP-BUFFERS-READY-2026-10-31.md), [установка и defaults](reports/UDP-INSTALL-DEFAULTS-2026-10-31.md), [.deb и reboot](reports/DEB-AUTO-REBOOT-2026-10-31.md) |
 | [Recordizer: задержки и низколатентный режим, 26–29 октября](reports/benchmarks/recordizer_latency_2026-10-29.md) | A/B off/required и timed/opportunistic, графики RTT/jitter/скорости, компромисс около 8–9% FakeTLS upload |
+| [Qeli 0.8.8: пинг, UDP RTT и CPU с Recordizer](reports/benchmarks/recordizer_latency_0.8.8_1a2d1782_2026-12-29.md) | UDP-QUIC и UDP-FakeTLS: off и opportunistic без фона и при 500 Мбит/с |
 | [Recordizer: временной рисунок и распознаваемость, 29 октября](reports/benchmarks/recordizer_masking_pilot_2026-10-29.md) | Пилот timed/opportunistic и H2-контроль, графики корреляции/ROC; не оценка промышленного DPI |
 | [Required и off на 12 профилях 20 октября 2026](reports/benchmarks/recordizer_required_off_2026-10-20.md) | Инженерный n=1 прогон одной сборки 0.8.2; не публичный бенчмарк релиза |
 

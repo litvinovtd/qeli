@@ -12,6 +12,8 @@ Qeli. Он меняет отношение «один пакет — одна з
 результаты находятся в [throughput required/off 20 октября](../reports/benchmarks/recordizer_required_off_2026-10-20.md)
 и [отчёте о задержках и низколатентном режиме с графиками 26–29 октября](../reports/benchmarks/recordizer_latency_2026-10-29.md).
 
+[Qeli 0.8.8: пинг, UDP RTT и CPU с Recordizer](../reports/benchmarks/recordizer_latency_0.8.8_1a2d1782_2026-12-29.md) — UDP-QUIC и UDP-FakeTLS: off и opportunistic без фона и при 500 Мбит/с.
+
 ## Путь данных
 
 ```text
