@@ -49,6 +49,7 @@ case "$1" in
     [[ "$2" == --supervisor-pid && "$3" == 123 ]] || exit 2
     mode="$(< /records/mode)"
     if [[ "$mode" == worker_unavailable && "$(/usr/bin/qeli --version)" == 'qeli 0.8.2' ]]; then
+      echo "fixture worker not ready" >&2
       exit 1
     fi
     if [[ "$mode" == repack_fail ]] && grep -q '^# candidate repack$' /usr/bin/qeli; then
@@ -132,9 +133,22 @@ esac'''.replace('/usr/bin/cp /fixtures/releases.json /dev/stdout','while IFS= re
 
     def mode(self,name):(self.root/'records/mode').write_text(name)
 
-    def run_update(self,installer=False):
-        p=subprocess.run([self.chroot,str(self.root),'/bin/bash','/install.sh' if installer else '/update.sh'],env=self.env,capture_output=True,text=True,timeout=10)
+    def run_update(self,installer=False,*,noexec_run=False):
+        argv = [self.chroot,str(self.root),'/bin/bash','/install.sh' if installer else '/update.sh']
+        if noexec_run:
+            # Mount only this fixture's /run, in a child namespace. The mount
+            # disappears on exit and the host's /run is never touched.
+            argv = ['unshare','--mount','--propagation','private','--','/bin/bash','-ec',r'''
+                mount -t tmpfs -o noexec,nosuid,nodev tmpfs "$2/run"
+                cp "$2/usr/bin/qeli" "$2/run/canary"
+                rc=0
+                "$1" "$2" /run/canary --version 2>/dev/null || rc=$?
+                [[ "$rc" == 126 ]] || exit 90
+                exec "$@"
+            ''','fixture',*argv]
+        p=subprocess.run(argv,env=self.env,capture_output=True,text=True,timeout=20)
         for name,data in self.snap.items():self.assertEqual((self.root/name).read_bytes(),data,name)
+        self.assertFalse(list((self.root/'usr/bin').glob('.qeli-probe.*')))
         return p
 
     def version(self):return subprocess.check_output([self.chroot,str(self.root),'/usr/bin/dpkg-query','-W','-f=${Version}','qeli'],text=True)
@@ -154,6 +168,50 @@ esac'''.replace('/usr/bin/cp /fixtures/releases.json /dev/stdout','while IFS= re
     def test_local_update_needs_no_curl(self):
         (self.root/'usr/local/bin/curl').unlink()
         p=self.run_update();self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(self.version(),'0.8.2')
+
+    def test_noexec_run_with_legacy_installed_binary(self):
+        old = self.root/'usr/bin/qeli'
+        old.write_text('#!/bin/bash\nif [[ "$1" == --version ]]; then echo "qeli 0.8.1"; exit 0; fi\n'
+                       'echo "unrecognized subcommand \'server-ready\'" >&2\nexit 2\n')
+        result = self.run_update(noexec_run=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.version(), '0.8.2')
+        self.assertEqual(self.binary_version(), 'qeli 0.8.2')
+        self.assertIn('restart qeli', (self.root/'records/systemctl.log').read_text())
+
+    def candidate_with_binary(self, script):
+        package = Path(self.temp.name)/'candidate'
+        subprocess.run(['dpkg-deb','-R',str(self.root/'fixtures/qeli_0.8.2_amd64.deb'),str(package)],check=True)
+        (package/'usr/bin/qeli').write_text('#!/bin/bash\n'+script)
+        subprocess.run(['dpkg-deb','--root-owner-group','--build',str(package),
+                        str(self.root/'fixtures/candidate.deb')],check=True,capture_output=True)
+        self.env['QELI_DEB'] = '/fixtures/candidate.deb'
+
+    def test_bad_candidate_reports_cause_before_install_even_with_working_backup(self):
+        self.candidate_with_binary('echo "fixture loader failure" >&2\nexit 126\n')
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('fixture loader failure', result.stderr)
+        self.assertIn('exit 126', result.stderr)
+        self.assertNotIn('neither package', result.stderr)
+        self.assertEqual(self.version(), self.old)
+        self.assertFalse((self.root/'records/apt.log').exists())
+        self.assertFalse((self.root/'records/systemctl.log').exists())
+
+    def test_legacy_candidate_uses_the_installed_probe(self):
+        self.candidate_with_binary('if [[ "$1" == --version ]]; then echo "qeli 0.8.2"; exit 0; fi\n'
+                                   'echo "error: unrecognized subcommand \'server-ready\'" >&2\nexit 2\n')
+        result = self.run_update(noexec_run=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.version(), '0.8.2')
+
+    def test_writable_probe_parent_is_rejected_before_install(self):
+        (self.root/'usr/bin').chmod(0o777)
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unsafe probe parent', result.stderr)
+        self.assertFalse((self.root/'records/apt.log').exists())
+        self.assertFalse((self.root/'records/systemctl.log').exists())
 
     def test_required_attestation_without_gh_refuses(self):
         self.online();self.env['QELI_VERIFY_ATTESTATION']='1';p=self.run_update();self.assertNotEqual(p.returncode,0);self.assertIn('gh',p.stderr);self.assertFalse((self.root/'records/apt.log').exists());self.assertFalse(list((self.root/'tmp').iterdir()))
@@ -194,6 +252,7 @@ esac'''.replace('/usr/bin/cp /fixtures/releases.json /dev/stdout','while IFS= re
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.version(), self.old)
         self.assertIn('rolled back', result.stderr)
+        self.assertIn('fixture worker not ready', result.stderr)
         self.assertFalse((self.root/'var/cache/qeli/qeli_0.8.2_amd64.deb').exists())
 
     def test_same_version_reinstall_keeps_the_original_rollback_bytes(self):

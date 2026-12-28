@@ -513,10 +513,19 @@ else
   echo "  no cached .deb for ${CUR:-unknown} — a rollback would restore only the binary"
 fi
 
-# Keep a private copy of the new binary as a probe, even if a downgrade replaces /usr/bin/qeli.
-PROBE_DIR="$(mktemp -d "$UPDATE_LOCK_DIR/probe.XXXXXXXX")"
+# /run is suitable for the transaction lock, but is often mounted noexec.
+# Keep the probe on the installed binary's filesystem, outside the package's
+# filenames, so it remains executable and survives a downgrade. Never stage
+# an executable in a service-owned or publicly writable directory.
+PROBE_PARENT="$(dirname "$QBIN")"
+case "$(stat -c '%u %a %F' "$PROBE_PARENT")" in
+  "0 755 directory"|"0 750 directory"|"0 700 directory") ;;
+  *) die "unsafe probe parent: $PROBE_PARENT must be a root-owned, non-writable directory." ;;
+esac
+PROBE_DIR="$(mktemp -d "$PROBE_PARENT/.qeli-probe.XXXXXXXX")" \
+  || die "cannot create the private probe directory in $PROBE_PARENT."
 CANDIDATE="$PROBE_DIR/qeli"
-QELI_TMP_PATHS+=("$CANDIDATE")
+QELI_TMP_PATHS+=("$CANDIDATE" "$CANDIDATE.stderr")
 extract_candidate() {
   dpkg-deb --fsys-tarfile "$TMP_DEB" | tar -xOf - "$1" > "$CANDIDATE"
 }
@@ -525,9 +534,24 @@ if ! extract_candidate ./usr/bin/qeli 2>/dev/null && ! extract_candidate usr/bin
 fi
 chmod 700 "$CANDIDATE"
 PROBE="$CANDIDATE"
-if ! "$PROBE" server-ready --help >/dev/null 2>&1; then
-  [ -n "$BAK" ] && "$BAK" server-ready --help >/dev/null 2>&1 \
-    || die "neither package provides the server-ready probe; update with a current Qeli package."
+if probe_output="$("$PROBE" server-ready --help 2>&1)"; then
+  :
+else
+  probe_rc=$?
+  printf 'Candidate %s (%s): server-ready --help failed (exit %s): %s\n' \
+    "$DEB_VERSION" "$PROBE" "$probe_rc" "${probe_output:-no diagnostic output}" >&2
+  # Only an explicitly unsupported subcommand is a legacy package. A loader,
+  # permission or execution failure must not be masked by a working backup.
+  if [ "$probe_rc" != 2 ] || [[ "$probe_output" != *"unrecognized subcommand 'server-ready'"* ]]; then
+    die "cannot run the candidate readiness probe; package not installed."
+  fi
+  [ -n "$BAK" ] || die "legacy candidate has no server-ready and no backup probe is available."
+  if probe_output="$("$BAK" server-ready --help 2>&1)"; then
+    :
+  else
+    probe_rc=$?
+    die "backup $BAK: server-ready --help failed (exit $probe_rc): ${probe_output:-no diagnostic output}"
+  fi
   PROBE="$BAK"
 fi
 
@@ -558,7 +582,7 @@ service_healthy() {
     [ -z "$initial" ] || [ "$initial" = "$pid" ] || return 1
     initial="$pid"
     systemctl is-active --quiet "$SERVICE" || return 1
-    if worker="$("$PROBE" server-ready --supervisor-pid "$pid" 2>/dev/null)" \
+    if worker="$("$PROBE" server-ready --supervisor-pid "$pid" 2>"$CANDIDATE.stderr")" \
       && [[ "$worker" =~ ^[1-9][0-9]*$ ]]; then
       if [ "$previous" = "$worker" ] \
         && [ "$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null)" = "$pid" ]; then
@@ -571,6 +595,9 @@ service_healthy() {
     sleep 2
   done
   echo "VPN worker did not report stable readiness." >&2
+  if [ -s "$CANDIDATE.stderr" ]; then
+    printf 'Last server-ready diagnostic: %s\n' "$(<"$CANDIDATE.stderr")" >&2
+  fi
   return 1
 }
 
