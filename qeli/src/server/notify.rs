@@ -518,8 +518,7 @@ fn load_cached() -> Arc<NotifyConfig> {
 
 /// Persist atomically only while the sidecar still matches the editor snapshot.
 pub fn save_if_unchanged(cfg: &NotifyConfig, checked_raw: &str) -> anyhow::Result<ConditionalSave> {
-    let cell = NOTIFY_CACHE.get_or_init(|| Mutex::new(None));
-    let mut cached = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Delivery must be able to read the last committed settings during a writer's flock wait.
     let outcome = crate::config::notify::save_path_if_unchanged(
         std::path::Path::new(NOTIFY_PATH),
         cfg,
@@ -529,7 +528,8 @@ pub fn save_if_unchanged(cfg: &NotifyConfig, checked_raw: &str) -> anyhow::Resul
         // A manual editor may replace the published file before a pathname stat.
         // Pairing that newer stamp with cfg would cache stale settings indefinitely.
         // Reload a stable current snapshot on the next event instead.
-        *cached = None;
+        let cell = NOTIFY_CACHE.get_or_init(|| Mutex::new(None));
+        *cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
     Ok(outcome)
 }

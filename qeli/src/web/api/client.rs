@@ -717,6 +717,19 @@ pub async fn save_profile(
     _g: auth::AuthGuard,
     Json(body): Json<Value>,
 ) -> Json<Value> {
+    super::user_transaction(save_profile_transaction(state, body))
+        .await
+        .unwrap_or_else(|error| Json(super::err_json(error)))
+}
+
+// All three writers are already on the transaction pool. Hold the lock
+// through the revision check and publication, even after HTTP cancellation.
+fn lock_profile(path: &str) -> Result<crate::util::FileLock, String> {
+    crate::util::FileLock::acquire_timeout(path, crate::util::STATE_LOCK_TIMEOUT)
+        .map_err(|error| format!("cannot lock client profile for writing: {error}"))
+}
+
+async fn save_profile_transaction(state: Arc<ServerState>, body: Value) -> Json<Value> {
     let _write_guard = state.config_write_lock.lock().await;
     let name = body
         .get("name")
@@ -741,7 +754,7 @@ pub async fn save_profile(
             "cannot create client profile directory: {error}"
         )));
     }
-    let _file_lock = match super::config::lock_server_config(FsPath::new(&path)).await {
+    let _file_lock = match lock_profile(&path) {
         Ok(lock) => lock,
         Err(error) => return Json(super::err_json(error)),
     };
@@ -783,6 +796,12 @@ pub async fn import_link(
     _g: auth::AuthGuard,
     Json(body): Json<Value>,
 ) -> Json<Value> {
+    super::user_transaction(import_link_transaction(state, body))
+        .await
+        .unwrap_or_else(|error| Json(super::err_json(error)))
+}
+
+async fn import_link_transaction(state: Arc<ServerState>, body: Value) -> Json<Value> {
     let _write_guard = state.config_write_lock.lock().await;
     let link = body
         .get("link")
@@ -811,7 +830,7 @@ pub async fn import_link(
             "cannot create client profile directory: {error}"
         )));
     }
-    let _file_lock = match super::config::lock_server_config(FsPath::new(&path)).await {
+    let _file_lock = match lock_profile(&path) {
         Ok(lock) => lock,
         Err(error) => return Json(super::err_json(error)),
     };
@@ -841,7 +860,9 @@ pub async fn get_profile(
     if !ClientManager::valid_name(&name) {
         return Json(super::err_json("invalid name"));
     }
-    match read_profile(&ClientManager::profile_path(&name)) {
+    let path = ClientManager::profile_path(&name);
+    let result = tokio::task::spawn_blocking(move || read_profile(&path)).await;
+    match result.map_err(anyhow::Error::from).and_then(|v| v) {
         Ok(Some(ini)) => {
             let revision = super::config::config_revision(&ini);
             Json(json!({ "ok": true, "name": name, "raw": ini, "revision": revision }))
@@ -857,6 +878,16 @@ pub async fn delete_profile(
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Json<Value> {
+    super::user_transaction(delete_profile_transaction(state, name, headers))
+        .await
+        .unwrap_or_else(|error| Json(super::err_json(error)))
+}
+
+async fn delete_profile_transaction(
+    state: Arc<ServerState>,
+    name: String,
+    headers: HeaderMap,
+) -> Json<Value> {
     if !ClientManager::valid_name(&name) {
         return Json(super::err_json("invalid name"));
     }
@@ -865,7 +896,7 @@ pub async fn delete_profile(
     if !FsPath::new(crate::server::client_manager::CLIENTS_DIR).is_dir() {
         return Json(super::err_json("profile not found"));
     }
-    let _file_lock = match super::config::lock_server_config(FsPath::new(&profile_path)).await {
+    let _file_lock = match lock_profile(&profile_path) {
         Ok(lock) => lock,
         Err(error) => return Json(super::err_json(error)),
     };

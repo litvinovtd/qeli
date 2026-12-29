@@ -51,12 +51,20 @@ fn load_or_create_key_at(
     path: &std::path::Path,
     legacy: Option<&std::path::Path>,
 ) -> anyhow::Result<[u8; 32]> {
+    load_key_with_timeout(path, legacy, crate::util::STATE_LOCK_TIMEOUT)
+}
+
+fn load_key_with_timeout(
+    path: &std::path::Path,
+    legacy: Option<&std::path::Path>,
+    timeout: std::time::Duration,
+) -> anyhow::Result<[u8; 32]> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     // Modern load, migration and generation share one lock and re-check. Migration
     // must never replace a modern key published while this process was waiting.
-    let _lock = crate::util::FileLock::acquire(path)?;
+    let _lock = crate::util::FileLock::acquire_timeout(path, timeout)?;
     if let Some(key) = super::key_file::read(path)? {
         return Ok(*key);
     }
@@ -115,6 +123,19 @@ pub fn encrypt_password(plaintext: &str) -> anyhow::Result<String> {
     )
 }
 
+/// Preserve hash-only provisioning on systems without key storage, but never
+/// discard the recoverable copy merely because another writer holds the lock.
+pub fn optional_password_copy(plaintext: &str) -> anyhow::Result<Option<String>> {
+    match encrypt_password(plaintext) {
+        Ok(copy) => Ok(Some(copy)),
+        Err(error) if error.is::<crate::util::FileLockTimeout>() => Err(error),
+        Err(error) => {
+            log::warn!("could not encrypt password for re-issue: {error}");
+            Ok(None)
+        }
+    }
+}
+
 /// Convenience: decrypt with the default panel key.
 pub fn decrypt_password(b64: &str) -> anyhow::Result<String> {
     decrypt(
@@ -141,6 +162,11 @@ mod tests {
         let legacy = dir.join("legacy.key");
         std::fs::write(&legacy, [3; 32]).unwrap();
         let lock = crate::util::FileLock::acquire(&modern).unwrap();
+        let error =
+            load_key_with_timeout(&modern, Some(&legacy), std::time::Duration::ZERO).unwrap_err();
+        assert!(error.is::<crate::util::FileLockTimeout>());
+        assert!(!modern.exists());
+        assert_eq!(std::fs::read(&legacy).unwrap(), [3; 32]);
         let (tx, rx) = mpsc::channel();
         let m = modern.clone();
         let l = legacy.clone();

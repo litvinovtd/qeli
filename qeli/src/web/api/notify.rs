@@ -34,6 +34,19 @@ fn public_config(c: &NotifyConfig) -> Value {
     })
 }
 
+// The blocking transaction owns the tree guard through completion, including
+// when the HTTP client disconnects. Preserve the request's audit context.
+async fn notify_io<T: Send + 'static>(
+    state: Arc<crate::server::ServerState>,
+    operation: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    super::user_transaction(async move {
+        let _guard = state.config_write_lock.lock().await;
+        operation()
+    })
+    .await
+}
+
 /// Current notify config. The Telegram token is never sent back in clear — only a
 /// "set" flag and a masked hint — so the panel shows it's configured without
 /// leaking it to the browser. Telegram and the webhook are independent.
@@ -42,15 +55,19 @@ pub async fn get_notify(
     _guard: auth::AuthGuard,
 ) -> Result<Json<Value>, AuthError> {
     // Serialize the INI read with backup/restore so the panel sees one stable tree.
-    let _write_guard = state.config_write_lock.lock().await;
-    Ok(Json(match notify::load_checked_with_raw() {
-        Ok((config, raw)) => json!({
-            "ok": true,
-            "config": public_config(&config),
-            "revision": super::config::config_revision(&raw),
-        }),
-        Err(error) => json!({ "ok": false, "error": error }),
-    }))
+    Ok(Json(
+        match notify_io(state, notify::load_checked_with_raw)
+            .await
+            .and_then(|result| result)
+        {
+            Ok((config, raw)) => json!({
+                "ok": true,
+                "config": public_config(&config),
+                "revision": super::config::config_revision(&raw),
+            }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        },
+    ))
 }
 
 pub(super) async fn delivery_status(_guard: auth::AuthGuard) -> Json<Value> {
@@ -161,8 +178,12 @@ pub async fn put_notify(
     _guard: auth::AuthGuard,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AuthError> {
-    // Keep the read/merge/write transaction on one revision, including restore.
-    let _write_guard = state.config_write_lock.lock().await;
+    notify_io(state, move || save_notify(body))
+        .await
+        .unwrap_or_else(|error| Ok(Json(super::err_json(error))))
+}
+
+fn save_notify(body: Value) -> Result<Json<Value>, AuthError> {
     let (base, checked_raw) = match notify::load_checked_with_raw() {
         Ok(config) => config,
         Err(error) => return Ok(Json(json!({ "ok": false, "error": error }))),
@@ -215,8 +236,10 @@ pub async fn test_notify(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, AuthError> {
     let c = {
-        let _write_guard = state.config_write_lock.lock().await;
-        let base = match notify::load_checked() {
+        let base = match notify_io(state, notify::load_checked)
+            .await
+            .and_then(|result| result)
+        {
             Ok(config) => config,
             Err(error) => return Ok(Json(json!({ "ok": false, "error": error }))),
         };
@@ -233,6 +256,33 @@ pub async fn test_notify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn notify_contention_keeps_executor_live_and_holds_guard_until_done() {
+        use std::time::Duration;
+        let dir = crate::api_tokens::tests::TestDirectory::new();
+        let path = dir.path().join("notify.ini");
+        let state =
+            crate::server::test_api_state(Default::default(), &dir.path().join("server.conf"));
+        let lock = crate::util::FileLock::acquire(&path).unwrap();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let target = path.clone();
+        let task = tokio::spawn(notify_io(state.clone(), move || {
+            started.send(()).unwrap();
+            crate::config::notify::save_path(&target, &NotifyConfig::default())
+        }));
+        ready.await.unwrap();
+        assert!(state.config_write_lock.try_lock().is_err());
+        task.abort();
+        let _ = task.await;
+        assert!(state.config_write_lock.try_lock().is_err());
+        drop(lock);
+        let _guard = tokio::time::timeout(Duration::from_secs(2), state.config_write_lock.lock())
+            .await
+            .unwrap();
+        assert!(path.is_file());
+    }
 
     #[test]
     fn log_filter_updates_keep_omitted_lists_and_allow_clearing() {

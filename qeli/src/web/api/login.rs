@@ -72,6 +72,9 @@ pub async fn login(
         }
     }
 
+    if let Err(error) = auth::prepare_session(web.persist_session_key).await {
+        return error.into_response();
+    }
     // `Secure` when the panel is served over HTTPS — native TLS (web.tls), an explicit
     // opt-in (web.secure_cookie), or auto-detected behind a TLS-terminating proxy that
     // forwards `X-Forwarded-Proto: https` AND is a configured trusted_proxy. Never on
@@ -92,10 +95,17 @@ pub async fn login(
     } else {
         auth::SESSION_TTL_SECS
     };
+    let Some(token) = auth::make_session_token(web) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(super::err_json("Session storage unavailable")),
+        )
+            .into_response();
+    };
     let cookie = format!(
         "{}={}; HttpOnly; Path=/; Max-Age={}; SameSite=Strict{}",
         auth::COOKIE_NAME,
-        auth::make_session_token(web),
+        token,
         ttl,
         secure,
     );
@@ -115,11 +125,16 @@ pub async fn login(
 /// without it an anonymous POST could repeatedly invalidate every administrator session.
 /// (Audit 2026-08-04, follow-up 2026-08-14.)
 pub async fn logout(_auth: auth::AuthGuard) -> Response {
+    let result = tokio::task::spawn_blocking(auth::revoke_all_sessions).await;
+    logout_response(result.map_err(anyhow::Error::from).and_then(|v| v))
+}
+
+fn logout_response(result: anyhow::Result<u64>) -> Response {
     let cookie = format!(
         "{}=; HttpOnly; Path=/; Max-Age=0; SameSite=Strict",
         auth::COOKIE_NAME,
     );
-    match auth::revoke_all_sessions() {
+    match result {
         Ok(_) => with_cookie(super::ok_json(), &cookie),
         Err(error) => {
             log::error!(
@@ -140,6 +155,26 @@ pub async fn logout(_auth: auth::AuthGuard) -> Response {
 
 fn with_cookie(body: Value, cookie: &str) -> Response {
     with_cookie_status(StatusCode::OK, body, cookie)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn failed_revocation_clears_the_cookie_but_never_reports_success() {
+    let response = logout_response(Err(anyhow::anyhow!("session file busy")));
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["ok"], false);
+    assert!(json["error"]
+        .as_str()
+        .unwrap()
+        .contains("session file busy"));
 }
 
 fn with_cookie_status(status: StatusCode, body: Value, cookie: &str) -> Response {

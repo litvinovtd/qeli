@@ -472,7 +472,7 @@ mod tests {
         let cookie = format!(
             "{}={}",
             super::super::auth::COOKIE_NAME,
-            super::super::auth::make_session_token(&config.web)
+            super::super::auth::make_session_token(&config.web).unwrap()
         );
         let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
         let app = axum::Router::new()
@@ -560,7 +560,7 @@ mod tests {
         let cookie = format!(
             "{}={}",
             super::super::auth::COOKIE_NAME,
-            super::super::auth::make_session_token(&config.web)
+            super::super::auth::make_session_token(&config.web).unwrap()
         );
         let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
         let app = axum::Router::new()
@@ -747,7 +747,7 @@ mod tests {
         let cookie = format!(
             "{}={}",
             super::super::auth::COOKIE_NAME,
-            super::super::auth::make_session_token(&config.web)
+            super::super::auth::make_session_token(&config.web).unwrap()
         );
         let state = crate::server::test_api_state(config, &directory.path().join("server.conf"));
         let app = axum::Router::new()

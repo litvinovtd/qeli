@@ -2314,19 +2314,12 @@ fn validate_identity_profile_name(pcfg: &ProfileConfig) -> anyhow::Result<()> {
 /// Each profile (interface) has its own identity so clients pin a key specific
 /// to the interface they connect to.
 pub fn load_or_generate_profile_key(pcfg: &ProfileConfig) -> anyhow::Result<StaticKeypair> {
-    load_profile_key_with_budget(pcfg, None)
+    load_or_generate_profile_key_timeout(pcfg, crate::util::STATE_LOCK_TIMEOUT)
 }
 
 pub(crate) fn load_or_generate_profile_key_timeout(
     pcfg: &ProfileConfig,
     timeout: Duration,
-) -> anyhow::Result<StaticKeypair> {
-    load_profile_key_with_budget(pcfg, Some(timeout))
-}
-
-fn load_profile_key_with_budget(
-    pcfg: &ProfileConfig,
-    timeout: Option<Duration>,
 ) -> anyhow::Result<StaticKeypair> {
     validate_identity_profile_name(pcfg)?;
     let path = profile_identity_path(pcfg);
@@ -2339,10 +2332,7 @@ fn load_profile_key_with_budget(
     // every already-pinned client would then fail to verify a server it never changed. The
     // lock makes "load if present, else generate once" atomic across processes. (identity race)
     prepare_identity_parent(path_ref)?;
-    let _lock = match timeout {
-        Some(timeout) => crate::util::FileLock::acquire_timeout(path_ref, timeout)?,
-        None => crate::util::FileLock::acquire(path_ref)?,
-    };
+    let _lock = crate::util::FileLock::acquire_timeout(path_ref, timeout)?;
 
     match crate::crypto::key_file::read(path_ref)? {
         Some(key) => {
@@ -2356,28 +2346,18 @@ fn load_profile_key_with_budget(
 /// Generate a fresh identity key for a profile and persist it (0600), creating
 /// the identity directory (0700) if needed. Overwrites any existing key.
 pub fn generate_profile_key(pcfg: &ProfileConfig) -> anyhow::Result<StaticKeypair> {
-    generate_profile_key_with_budget(pcfg, None)
+    generate_profile_key_timeout(pcfg, crate::util::STATE_LOCK_TIMEOUT)
 }
 
 pub(crate) fn generate_profile_key_timeout(
     pcfg: &ProfileConfig,
     timeout: Duration,
 ) -> anyhow::Result<StaticKeypair> {
-    generate_profile_key_with_budget(pcfg, Some(timeout))
-}
-
-fn generate_profile_key_with_budget(
-    pcfg: &ProfileConfig,
-    timeout: Option<Duration>,
-) -> anyhow::Result<StaticKeypair> {
     validate_identity_profile_name(pcfg)?;
     let path = profile_identity_path(pcfg);
     let path_ref = std::path::Path::new(&path);
     prepare_identity_parent(path_ref)?;
-    let _lock = match timeout {
-        Some(timeout) => crate::util::FileLock::acquire_timeout(path_ref, timeout)?,
-        None => crate::util::FileLock::acquire(path_ref)?,
-    };
+    let _lock = crate::util::FileLock::acquire_timeout(path_ref, timeout)?;
     generate_profile_key_unlocked(pcfg, path_ref)
 }
 
@@ -7769,7 +7749,13 @@ async fn run_profile_generation(
     };
 
     // Per-profile server identity (its own static key, bound to this interface).
-    let static_keypair = Arc::new(load_or_generate_profile_key(&pcfg)?);
+    let identity_profile = pcfg.clone();
+    let static_keypair = Arc::new(
+        crate::profile_teardown::blocking("qeli-profile-identity", move || {
+            load_or_generate_profile_key(&identity_profile)
+        })
+        .await??,
+    );
     let pub_hex: String = static_keypair
         .public
         .as_bytes()

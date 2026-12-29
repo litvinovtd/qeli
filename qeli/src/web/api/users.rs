@@ -13,17 +13,11 @@ pub(super) use crate::config::validate_argon2_hash;
 
 /// Hash a plaintext password (Argon2id) and reversibly-encrypt it under the panel
 /// key, so the config/QR can be re-issued later without the plaintext. Encryption
-/// is best-effort: on key failure we still return the hash (enc = None) so user
+/// is best-effort except on lock timeout: on key failure we still return the hash (enc = None) so user
 /// creation isn't blocked — re-issue then needs a one-time reset.
 pub(crate) async fn hash_and_enc(pw: &str) -> Result<(String, Option<String>), String> {
     let hash = super::hash::bounded_hash(pw.to_string()).await?;
-    let enc = match crate::crypto::secret::encrypt_password(pw) {
-        Ok(e) => Some(e),
-        Err(e) => {
-            log::warn!("could not encrypt password for re-issue: {}", e);
-            None
-        }
-    };
+    let enc = crate::crypto::secret::optional_password_copy(pw).map_err(|e| e.to_string())?;
     Ok((hash, enc))
 }
 

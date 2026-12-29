@@ -8,10 +8,12 @@
 
 ### Русский
 
+- **Панель и сервер:** ограничено ожидание файловых блокировок для ключей, уведомлений и выхода из панели. Операции с файлами перенесены из рабочих потоков Tokio. Если ключ временно занят, выдача ссылки не предлагает сбросить пароль и панель не переходит на временный ключ сессий. [#258](https://github.com/litvinovtd/qeli/issues/258)
 - **Панель и сервер:** IPv4 и его запись в виде `::ffff:IPv4` учитываются одинаково в правилах доступа, списке доверенных прокси, лимитах подключений и блокировках. [#257](https://github.com/litvinovtd/qeli/issues/257)
 
 ### English
 
+- **Panel and server:** bounded file lock waits for keys, notifications and logout. File operations run off Tokio worker threads. A busy key no longer prompts a password reset when sharing a link or forces a temporary session key. [#258](https://github.com/litvinovtd/qeli/issues/258)
 - **Panel and server:** IPv4 and its `::ffff:IPv4` form now match the same access rules, trusted proxies, connection limits and lockouts. [#257](https://github.com/litvinovtd/qeli/issues/257)
 
 ## [0.8.8] — не выпущен

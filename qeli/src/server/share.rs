@@ -31,9 +31,27 @@ fn check_usage(user: &UserEntry, profile: &str, usage: &usage::UsageStore) -> an
     Ok(())
 }
 
-pub fn recover_password(user: &UserEntry) -> Option<String> {
-    let password = crate::crypto::secret::decrypt_password(user.password_enc.as_deref()?).ok()?;
-    verified_recovery(password, &user.password_hash)
+// An unavailable key is a storage error, not permission to offer or execute
+// a password reset. A missing copy or a copy from an old key still permits reset.
+fn stored_password(
+    encrypted: Option<&str>,
+    load: impl FnOnce() -> anyhow::Result<[u8; 32]>,
+) -> anyhow::Result<Option<String>> {
+    let Some(encrypted) = encrypted else {
+        return Ok(None);
+    };
+    let key = zeroize::Zeroizing::new(load()?);
+    Ok(crate::crypto::secret::decrypt(&key, encrypted).ok())
+}
+
+fn read_password(user: &UserEntry) -> anyhow::Result<Option<String>> {
+    stored_password(user.password_enc.as_deref(), || {
+        crate::crypto::secret::load_or_create_key(crate::crypto::secret::PANEL_KEY_PATH)
+    })
+}
+
+pub fn recover_password(user: &UserEntry) -> anyhow::Result<Option<String>> {
+    Ok(read_password(user)?.and_then(|pw| verified_recovery(pw, &user.password_hash)))
 }
 
 fn verified_recovery(password: String, hash: &str) -> Option<String> {
@@ -41,14 +59,16 @@ fn verified_recovery(password: String, hash: &str) -> Option<String> {
 }
 
 pub(crate) async fn recover_password_bounded(user: &UserEntry) -> anyhow::Result<Option<String>> {
-    if user.password_enc.is_none() {
+    // Both callers run inside a blocking transaction. Never hold an Argon2
+    // permit while waiting on another process's file lock.
+    let Some(password) = read_password(user)? else {
         return Ok(None);
-    }
+    };
     let permit = super::argon2_gate()
         .try_acquire()
         .map_err(|_| anyhow::anyhow!("password verification busy; retry later"))?;
-    let user = user.clone();
-    Ok(super::run_argon2(permit, move || recover_password(&user)).await?)
+    let hash = user.password_hash.clone();
+    Ok(super::run_argon2(permit, move || verified_recovery(password, &hash)).await?)
 }
 
 pub fn build_uri(
@@ -336,6 +356,22 @@ mod tests {
         assert!(reset(&pending, &pending.auth.users[0]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn busy_password_store_does_not_request_a_reset() {
+        let key = [42; 32];
+        let copy = crate::crypto::secret::encrypt(&key, "example").unwrap();
+        assert!(stored_password(Some(&copy), || anyhow::bail!("busy")).is_err());
+        assert_eq!(
+            stored_password(Some(&copy), || Ok(key)).unwrap().as_deref(),
+            Some("example")
+        );
+        assert_eq!(stored_password(Some(&copy), || Ok([0; 32])).unwrap(), None);
+        assert_eq!(
+            stored_password(None, || panic!("no key needed")).unwrap(),
+            None
+        );
     }
 
     #[test]

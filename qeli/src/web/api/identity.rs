@@ -30,6 +30,8 @@ fn format_bind_endpoint(transport: impl std::fmt::Display, address: &str, port: 
     format!("{transport}://{host}:{port}")
 }
 
+pub(super) const IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Key reads can create the first identity. Keep both paths in the same
 /// config-tree transaction as restore/config edits. user_transaction retains
 /// ownership after cancellation and runs file IO on the bounded blocking pool.
@@ -37,7 +39,7 @@ async fn identity_transaction(state: Arc<ServerState>, rotate: Option<String>) -
     let result = super::user_transaction(async move {
         let _guard = state.config_write_lock.lock().await;
         let cfg = super::current_server_config(&state).await.map_err(anyhow::Error::msg)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + IDENTITY_TIMEOUT;
         if let Some(name) = rotate {
             let profile = cfg.profiles.iter().find(|p| p.name == name)
                 .ok_or_else(|| anyhow::anyhow!("profile '{}' not found", name))?;

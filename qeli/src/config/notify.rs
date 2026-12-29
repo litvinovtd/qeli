@@ -343,6 +343,9 @@ impl NotifyConfig {
     }
 }
 
+// On Unix the sidecar serializes writers (including other processes). Readers
+// open an atomic snapshot and must not wait behind a contended writer.
+#[cfg(not(unix))]
 static IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Notification settings are small. Refuse oversized or non-regular INI files before
@@ -388,6 +391,7 @@ pub fn load_path_with_raw(path: &Path) -> anyhow::Result<(NotifyConfig, String)>
 /// Read trusted settings even when a log rule needs repair. Publication still
 /// validates every rule, while runtime activates each channel's rules independently.
 pub(crate) fn load_editable_path_with_raw(path: &Path) -> anyhow::Result<(NotifyConfig, String)> {
+    #[cfg(not(unix))]
     let _guard = IO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     load_path_unlocked(path)
 }
@@ -408,9 +412,10 @@ fn bounded_ini(config: &NotifyConfig) -> anyhow::Result<String> {
 
 pub fn save_path(path: &Path, config: &NotifyConfig) -> anyhow::Result<()> {
     let raw = bounded_ini(config)?;
+    #[cfg(not(unix))]
     let _guard = IO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     #[cfg(unix)]
-    let _file_lock = crate::util::FileLock::acquire(path)?;
+    let _file_lock = crate::util::FileLock::acquire_timeout(path, crate::util::STATE_LOCK_TIMEOUT)?;
     crate::util::write_atomic_private(path, raw.as_bytes())
 }
 
@@ -427,10 +432,20 @@ pub fn save_path_if_unchanged(
     config: &NotifyConfig,
     checked_raw: &str,
 ) -> anyhow::Result<ConditionalSave> {
+    save_checked(path, config, checked_raw, crate::util::STATE_LOCK_TIMEOUT)
+}
+
+fn save_checked(
+    path: &Path,
+    config: &NotifyConfig,
+    checked_raw: &str,
+    _timeout: std::time::Duration,
+) -> anyhow::Result<ConditionalSave> {
     let raw = bounded_ini(config)?;
+    #[cfg(not(unix))]
     let _guard = IO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     #[cfg(unix)]
-    let _file_lock = crate::util::FileLock::acquire(path)?;
+    let _file_lock = crate::util::FileLock::acquire_timeout(path, _timeout)?;
     let (_, current_raw) = load_path_unlocked(path)?;
     if current_raw != checked_raw {
         return Ok(ConditionalSave::Conflict(current_raw));
@@ -621,6 +636,29 @@ log_filter = "any:^client #[0-9]+:"
             .unwrap_err()
             .to_string()
             .contains("symlink"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn notify_lock_timeout_preserves_revision_and_allows_retry() {
+        let dir = directory("timeout");
+        let ini = dir.join("notify.ini");
+        let mut config = fixture();
+        save_path(&ini, &config).unwrap();
+        let raw = std::fs::read_to_string(&ini).unwrap();
+        config.server_name = "new".into();
+        let owner = crate::util::FileLock::acquire(&ini).unwrap();
+        let err =
+            save_checked(&ini, &config, &raw, std::time::Duration::from_millis(25)).unwrap_err();
+        assert!(err.is::<crate::util::FileLockTimeout>());
+        assert_eq!(load_path_with_raw(&ini).unwrap().1, raw);
+        drop(owner);
+        assert!(matches!(
+            save_path_if_unchanged(&ini, &config, &raw).unwrap(),
+            ConditionalSave::Saved(_)
+        ));
+        assert_eq!(load_path(&ini).unwrap().server_name, "new");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

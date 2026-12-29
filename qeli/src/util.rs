@@ -391,6 +391,16 @@ fn broken_down_time(secs: i64, utc: bool) -> (i64, u32, u32, u32, u32, u32) {
 /// be attached to an inode the rename discards.
 pub struct FileLock(#[allow(dead_code)] std::fs::File);
 
+/// Bound sidecar contention, not filesystem operations such as open or fsync.
+pub const STATE_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+#[error("timed out waiting for lock {path} after {timeout:?}")]
+pub struct FileLockTimeout {
+    path: String,
+    timeout: std::time::Duration,
+}
+
 impl FileLock {
     #[cfg(unix)]
     pub fn acquire(path: impl AsRef<Path>) -> anyhow::Result<Self> {
@@ -485,11 +495,11 @@ impl FileLock {
                 {
                     let remaining = timeout.saturating_sub(started.elapsed());
                     if remaining.is_zero() {
-                        anyhow::bail!(
-                            "timed out waiting for lock {} after {:?}",
-                            lock_path,
-                            timeout
-                        );
+                        return Err(FileLockTimeout {
+                            path: lock_path,
+                            timeout,
+                        }
+                        .into());
                     }
                     std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
                     continue;
@@ -999,7 +1009,10 @@ mod file_lock_tests {
         let started = Instant::now();
         assert!(FileLock::acquire_timeout(f.path(), Duration::from_millis(30)).is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(FileLock::acquire_timeout(f.path(), Duration::ZERO).is_err());
+        assert!(FileLock::acquire_timeout(f.path(), Duration::ZERO)
+            .err()
+            .unwrap()
+            .is::<super::FileLockTimeout>());
         drop(owner);
         // A parallel subprocess may briefly inherit the fd between fork and exec
         // despite CLOEXEC. Wait for that inherited reference instead of assuming

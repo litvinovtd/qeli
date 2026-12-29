@@ -123,8 +123,11 @@ async fn share_link_transaction(
             .ok_or_else(|| anyhow::anyhow!(
                 "Enable profile '{profile_name}' and restart the VPN worker before resetting the password."
             ))?;
-        let key = crate::server::load_or_generate_profile_key(profile)
-            .map_err(|error| anyhow::anyhow!("identity key unavailable: {error}"))?;
+        let key = crate::server::load_or_generate_profile_key_timeout(
+            profile,
+            super::identity::IDENTITY_TIMEOUT,
+        )
+        .map_err(|error| anyhow::anyhow!("identity key unavailable: {error}"))?;
         ShareReply {
             uri: Some(share::build_uri(
                 profile,

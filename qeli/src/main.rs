@@ -1327,7 +1327,7 @@ fn add_client(
     entry.password_hash = qeli::crypto::hash_password(plaintext.as_bytes())
         .map_err(|e| anyhow::anyhow!("hashing failed: {e}"))?;
     // Keep a recoverable copy for panel reissue when the panel key is available.
-    entry.password_enc = qeli::crypto::secret::encrypt_password(&plaintext).ok();
+    entry.password_enc = qeli::crypto::secret::optional_password_copy(&plaintext)?;
 
     let added = qeli::config::users::UsersDb::update_locked_checked(&users_file, |fresh| {
         // Re-check on the just-read state: the name may have appeared since.
@@ -1511,7 +1511,7 @@ fn share_link(
     let (_, port) = config::share::supported_public_endpoint(&host, profile.bind.port)
         .map_err(anyhow::Error::msg)?;
 
-    let recovered = server::share::recover_password(user);
+    let recovered = server::share::recover_password(user)?;
     let (plaintext, was_reset) = match recovered {
         Some(p) => (p, false),
         None if !reset => anyhow::bail!(
@@ -1542,7 +1542,7 @@ fn share_link(
     if was_reset {
         let hash = qeli::crypto::hash_password(plaintext.as_bytes())
             .map_err(|e| anyhow::anyhow!("hashing failed: {}", e))?;
-        let encrypted = qeli::crypto::secret::encrypt_password(&plaintext).ok();
+        let encrypted = qeli::crypto::secret::optional_password_copy(&plaintext)?;
         let usage = server::usage::UsageStore::load_read_only(&server::usage::runtime_path()?);
         let warning = server::share::persist_password(
             &server_cfg,

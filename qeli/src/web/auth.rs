@@ -119,7 +119,7 @@ async fn verify_tracked_credentials(
 /// restart; with the flag off it is a per-process random value that ends every session on
 /// restart (H-4). The admin password hash is mixed in as the HKDF salt, so changing the
 /// password still invalidates every session. No server-side session store is needed.
-pub fn make_session_token(web_cfg: &WebConfig) -> String {
+pub fn make_session_token(web_cfg: &WebConfig) -> Option<String> {
     // Session lifetime is operator-configurable (`web.session_ttl_secs`); the const
     // is just the default. Guard against a zero/negative misconfig so a bad value
     // can't mint an already-expired (or never-expiring) token.
@@ -131,8 +131,8 @@ pub fn make_session_token(web_cfg: &WebConfig) -> String {
     };
     let exp = now() + ttl;
     let payload = exp.to_string();
-    let sig = sign(&payload, web_cfg);
-    format!("{payload}.{sig}")
+    let sig = sign(&payload, web_cfg)?;
+    Some(format!("{payload}.{sig}"))
 }
 
 fn cookie_authed(headers: &HeaderMap, web_cfg: &WebConfig) -> bool {
@@ -151,7 +151,9 @@ fn verify_session_token(token: &str, web_cfg: &WebConfig) -> bool {
         Some(parts) => parts,
         None => return false,
     };
-    let expected = sign(payload, web_cfg);
+    let Some(expected) = sign(payload, web_cfg) else {
+        return false;
+    };
     if !constant_time_eq(sig.as_bytes(), expected.as_bytes()) {
         return false;
     }
@@ -161,28 +163,76 @@ fn verify_session_token(token: &str, web_cfg: &WebConfig) -> bool {
     }
 }
 
+static SECRET: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+
+pub(super) fn needs_session_init(headers: &HeaderMap) -> bool {
+    SECRET.get().is_none() && cookie_value(headers, COOKIE_NAME).is_some()
+}
+
+/// Initialize before the first cookie check or successful login. Only the
+/// first request needs disk I/O. Concurrent requests must not exhaust the
+/// blocking pool, and a busy sidecar must not cache a temporary key.
+pub(super) async fn prepare_session(persist: bool) -> Result<(), AuthError> {
+    if SECRET.get().is_some() {
+        return Ok(());
+    }
+    static INIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let unavailable = || {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ok":false,"error":"Session storage is busy; retry later"})),
+        )
+    };
+    let budget = crate::util::STATE_LOCK_TIMEOUT;
+    let start = std::time::Instant::now();
+    let permit = tokio::time::timeout(budget, INIT.acquire())
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    if SECRET.get().is_some() {
+        return Ok(());
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let key = load_session_key(persist, || {
+            load_secret_with_timeout(&session_key_path(), budget.saturating_sub(start.elapsed()))
+        })?;
+        session_generation();
+        SECRET.get_or_init(|| key);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    result
+        .map_err(anyhow::Error::from)
+        .and_then(|v| v)
+        .map_err(|error| {
+            log::error!("web: cannot initialize panel sessions: {error}");
+            unavailable()
+        })
+}
+
 /// Secret for signing session tokens. By DEFAULT (`web.persist_session_key`, on) it is
 /// loaded from — or created in — a 0600 file, so panel logins SURVIVE a full restart. With
 /// the flag off it is a per-process random value (H-4: a config/hash leak can't forge tokens,
 /// but every restart ends all sessions and forces a re-login). Initialised once per process
 /// (a flag change needs a restart).
-fn session_secret(web_cfg: &WebConfig) -> &'static [u8; 32] {
-    static SECRET: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-    let persist = web_cfg.persist_session_key;
-    SECRET.get_or_init(move || {
-        if persist {
-            match load_or_create_persistent_secret() {
-                Ok(key) => return key,
-                Err(error) => log::warn!(
-                    "web.persist_session_key is on but the key file could not be used ({error}) — \
+fn load_session_key(
+    persist: bool,
+    load: impl FnOnce() -> anyhow::Result<[u8; 32]>,
+) -> anyhow::Result<[u8; 32]> {
+    if persist {
+        match load() {
+            Ok(key) => return Ok(key),
+            Err(error) if error.is::<crate::util::FileLockTimeout>() => return Err(error),
+            Err(error) => log::warn!(
+                "web.persist_session_key is on but the key file could not be used ({error}) — \
                      falling back to a per-process key (sessions won't survive a restart)"
-                ),
-            }
+            ),
         }
-        let mut k = [0u8; 32];
-        rand::Rng::fill_bytes(&mut rand::rng(), &mut k);
-        k
-    })
+    }
+    let mut k = [0u8; 32];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut k);
+    Ok(k)
 }
 
 /// Monotonic session GENERATION, mixed into the signing key so existing tokens can be
@@ -264,15 +314,26 @@ fn session_generation() -> u64 {
 
 /// Invalidate every session token issued so far. Returns the new generation.
 pub fn revoke_all_sessions() -> anyhow::Result<u64> {
+    revoke_at(
+        &session_gen_path(),
+        &SESSION_GEN,
+        crate::util::STATE_LOCK_TIMEOUT,
+    )
+}
+
+fn revoke_at(
+    path: &std::path::Path,
+    generation: &std::sync::atomic::AtomicU64,
+    timeout: std::time::Duration,
+) -> anyhow::Result<u64> {
     use std::sync::atomic::Ordering;
-    let path = session_gen_path();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     // The sidecar lock survives the atomic rename and serialises concurrent panel processes.
-    let _lock = crate::util::FileLock::acquire(&path)?;
-    let persisted = read_session_generation(&path)?.unwrap_or(0);
-    let cached = SESSION_GEN.load(Ordering::Acquire);
+    let _lock = crate::util::FileLock::acquire_timeout(path, timeout)?;
+    let persisted = read_session_generation(path)?.unwrap_or(0);
+    let cached = generation.load(Ordering::Acquire);
     let current = if cached == u64::MAX {
         persisted
     } else {
@@ -283,10 +344,10 @@ pub fn revoke_all_sessions() -> anyhow::Result<u64> {
         .filter(|generation| *generation != u64::MAX)
         .ok_or_else(|| anyhow::anyhow!("session generation counter is exhausted"))?;
 
-    crate::util::write_atomic_private(&path, next.to_string().as_bytes())?;
+    crate::util::write_atomic_private(path, next.to_string().as_bytes())?;
     // Publish immediately after the successful rename: from this point old tokens are invalid
     // in the running process even if the directory durability check below reports an error.
-    SESSION_GEN.store(next, Ordering::Release);
+    generation.store(next, Ordering::Release);
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         std::fs::File::open(parent)?.sync_all()?;
@@ -319,16 +380,19 @@ fn session_key_path() -> std::path::PathBuf {
 }
 
 /// Read the persisted 32-byte session key, or create it atomically (0600) on first use.
-fn load_or_create_persistent_secret() -> anyhow::Result<[u8; 32]> {
-    let path = session_key_path();
-    load_or_create_persistent_secret_at(&path)
+#[cfg(test)]
+fn load_or_create_persistent_secret_at(path: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+    load_secret_with_timeout(path, crate::util::STATE_LOCK_TIMEOUT)
 }
 
-fn load_or_create_persistent_secret_at(path: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+fn load_secret_with_timeout(
+    path: &std::path::Path,
+    timeout: std::time::Duration,
+) -> anyhow::Result<[u8; 32]> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let _lock = crate::util::FileLock::acquire(path)?;
+    let _lock = crate::util::FileLock::acquire_timeout(path, timeout)?;
     if let Some(key) = crate::crypto::key_file::read(path)? {
         log::info!(
             "web: session-signing key loaded from {} — panel logins survive restarts",
@@ -350,16 +414,18 @@ fn load_or_create_persistent_secret_at(path: &std::path::Path) -> anyhow::Result
     Ok(k)
 }
 
-fn sign(payload: &str, web_cfg: &WebConfig) -> String {
+fn sign(payload: &str, web_cfg: &WebConfig) -> Option<String> {
     use hkdf::Hkdf;
     use zeroize::Zeroize;
     // HMAC key = HKDF(ikm = per-process random secret, salt = admin password hash).
     // The random ikm means a config/hash leak can't forge tokens; the password-hash
     // salt means changing the admin password invalidates every existing session.
-    let hk = Hkdf::<Sha256>::new(
-        Some(web_cfg.password_hash.as_bytes()),
-        session_secret(web_cfg),
-    );
+    let secret = if web_cfg.persist_session_key {
+        SECRET.get()?
+    } else {
+        SECRET.get_or_init(rand::random)
+    };
+    let hk = Hkdf::<Sha256>::new(Some(web_cfg.password_hash.as_bytes()), secret);
     let mut key = [0u8; 32];
     // The GENERATION is part of the HKDF info, so `revoke_all_sessions` re-derives a
     // different key and every token minted under the old one stops verifying.
@@ -370,11 +436,13 @@ fn sign(payload: &str, web_cfg: &WebConfig) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("HMAC accepts a key of any length");
     key.zeroize();
     mac.update(payload.as_bytes());
-    mac.finalize()
-        .into_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    Some(
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -724,6 +792,42 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn busy_session_files_do_not_rotate_or_publish_state() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::Duration;
+        let dir = crate::api_tokens::tests::TestDirectory::new();
+        let key = dir.path().join("session.key");
+        crate::util::write_atomic_private(&key, &[7; 32]).unwrap();
+        let owner = crate::util::FileLock::acquire(&key).unwrap();
+        let error =
+            load_session_key(true, || load_secret_with_timeout(&key, Duration::ZERO)).unwrap_err();
+        assert!(error.is::<crate::util::FileLockTimeout>());
+        assert_eq!(std::fs::read(&key).unwrap(), [7; 32]);
+        drop(owner);
+        assert_eq!(
+            load_session_key(true, || load_or_create_persistent_secret_at(&key)).unwrap(),
+            [7; 32]
+        );
+
+        let path = dir.path().join("session.gen");
+        crate::util::write_atomic_private(&path, b"8").unwrap();
+        let generation = AtomicU64::new(8);
+        let owner = crate::util::FileLock::acquire(&path).unwrap();
+        let error = revoke_at(&path, &generation, Duration::ZERO).unwrap_err();
+        assert!(error.is::<crate::util::FileLockTimeout>());
+        assert_eq!(generation.load(Ordering::Acquire), 8);
+        assert_eq!(read_session_generation(&path).unwrap(), Some(8));
+        drop(owner);
+        assert_eq!(
+            revoke_at(&path, &generation, Duration::from_secs(1)).unwrap(),
+            9
+        );
+        assert_eq!(generation.load(Ordering::Acquire), 9);
+        assert_eq!(read_session_generation(&path).unwrap(), Some(9));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn concurrent_session_key_creation_converges_and_corruption_is_preserved() {
         let dir =
             std::env::temp_dir().join(format!("qeli-session-key-test-{}", std::process::id()));
@@ -753,7 +857,7 @@ mod tests {
     #[test]
     fn a_freshly_minted_token_verifies() {
         let c = cfg("$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaA");
-        let t = make_session_token(&c);
+        let t = make_session_token(&c).unwrap();
         assert!(verify_session_token(&t, &c), "our own token must verify");
         assert!(cookie_authed(&headers_with_cookie(&t), &c));
     }
@@ -761,7 +865,7 @@ mod tests {
     #[test]
     fn a_tampered_signature_is_refused() {
         let c = cfg("$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaA");
-        let t = make_session_token(&c);
+        let t = make_session_token(&c).unwrap();
         let (payload, sig) = t.split_once('.').expect("token is <exp>.<hmac>");
 
         // Flip one hex digit of the MAC.
@@ -782,11 +886,11 @@ mod tests {
         // Sign a payload that is already in the past — the signature is VALID, so this
         // isolates the expiry check from the MAC check.
         let past = (now() - 60).to_string();
-        let expired = format!("{past}.{}", sign(&past, &c));
+        let expired = format!("{past}.{}", sign(&past, &c).unwrap());
         assert!(!verify_session_token(&expired, &c), "exp in the past");
 
         for junk in ["abc", "", "9999999999999999999999", "-1"] {
-            let t = format!("{junk}.{}", sign(junk, &c));
+            let t = format!("{junk}.{}", sign(junk, &c).unwrap());
             assert!(
                 !verify_session_token(&t, &c),
                 "non-numeric/absurd exp must not pass: {junk:?}"
@@ -800,7 +904,7 @@ mod tests {
     fn a_password_change_invalidates_existing_tokens() {
         let old = cfg("$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$b2xkaGFzaA");
         let new = cfg("$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$bmV3aGFzaA");
-        let t = make_session_token(&old);
+        let t = make_session_token(&old).unwrap();
         assert!(verify_session_token(&t, &old));
         assert!(
             !verify_session_token(&t, &new),
@@ -817,13 +921,13 @@ mod tests {
         for bad in [0, -1, -86400] {
             c.session_ttl_secs = bad;
             assert!(
-                exp_of(&make_session_token(&c)) > now(),
+                exp_of(&make_session_token(&c).unwrap()) > now(),
                 "ttl {bad} must not mint an expired token"
             );
         }
         // Absurdly large is capped at 30 days, not honoured verbatim.
         c.session_ttl_secs = i64::MAX / 2;
-        let exp = exp_of(&make_session_token(&c));
+        let exp = exp_of(&make_session_token(&c).unwrap());
         assert!(
             exp <= now() + 30 * 24 * 3600 + 5,
             "a huge ttl must be clamped to 30 days, got exp {exp}"

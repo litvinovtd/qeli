@@ -520,6 +520,17 @@ pub(crate) fn forwarded_https(
         .unwrap_or(false)
 }
 
+async fn prepare_cookie(
+    State(state): State<Arc<ServerState>>,
+    req: Request<Body>,
+    next: Next,
+) -> Result<Response, auth::AuthError> {
+    if auth::needs_session_init(req.headers()) {
+        auth::prepare_session(state.config.web.persist_session_key).await?;
+    }
+    Ok(next.run(req).await)
+}
+
 /// Restrict the panel to an operator-defined set of source IPs/CIDRs. When the
 /// allowlist is empty the panel is open to any source (relies on TLS + auth).
 /// Applies to every route (pages, assets, API) — the first line of defence for a
@@ -805,6 +816,10 @@ pub async fn start(
         .layer(middleware::from_fn_with_state(
             state.clone(),
             base_path_rewrite,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            prepare_cookie,
         ))
         // Security headers wrap everything (outermost), so even an allowlist 403
         // carries them; the IP allowlist runs before any handler. (Layers apply
