@@ -482,7 +482,7 @@ impl RateLimiter {
             self.last_cleanup = now;
         }
         let window = self.window;
-        let entry = self.attempts.entry(ip).or_default();
+        let entry = self.attempts.entry(ip.to_canonical()).or_default();
         while entry
             .front()
             .map(|t| now.duration_since(*t) > window)
@@ -1658,7 +1658,7 @@ impl FailedAuthTracker {
             return Ok(());
         }
         let now = Instant::now();
-        if let Some((_, Some(until))) = self.by_ip.get(&ip) {
+        if let Some((_, Some(until))) = self.by_ip.get(&ip.to_canonical()) {
             if now < *until {
                 let secs = until.duration_since(now).as_secs();
                 return Err(format!(
@@ -1712,6 +1712,7 @@ impl FailedAuthTracker {
         let window = self.window;
         let max = self.max_attempts as usize;
         let lockout = self.lockout;
+        let ip = ip.to_canonical();
         let ip_entry = self.by_ip.entry(ip).or_default();
         ip_entry.0.retain(|t| now.duration_since(*t) < window);
         ip_entry.0.push_back(now);
@@ -1782,6 +1783,7 @@ impl FailedAuthTracker {
     /// Manually unblock ONE IP: clears its lockout and failure history.
     /// Returns true if the IP had any tracked state.
     pub fn unblock_ip(&mut self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
         let existed = self.by_ip.remove(&ip).is_some();
         if existed {
             log::info!("AUTH UNBLOCK (manual): {} cleared", ip);
@@ -11049,6 +11051,30 @@ pool.cidr = 10.{net}.0.0/24
         assert!(!rl.check_and_record(ip("203.0.113.1")));
         // a different IP has its own independent budget
         assert!(rl.check_and_record(ip("203.0.113.2")));
+    }
+
+    #[test]
+    fn mapped_ipv4_shares_admission_and_lockout_buckets_in_both_directions() {
+        let v4 = ip("192.0.2.1");
+        let mapped = ip("::ffff:192.0.2.1");
+        let v6 = ip("2001:db8::1");
+        for (first, second) in [(v4, mapped), (mapped, v4)] {
+            let mut limiter = RateLimiter::new(1, 60);
+            assert!(limiter.check_and_record(first));
+            assert!(!limiter.check_and_record(second));
+            assert!(limiter.check_and_record(v6));
+
+            let mut t = FailedAuthTracker::new(true, 2, 300, 900);
+            assert!(!t.record_ip_failure(first));
+            assert!(t.record_failure("alice", second));
+            assert!(t.check_ip(first).is_err());
+            assert!(t.check_ip(second).is_err());
+            assert!(t.check_ip(v6).is_ok());
+            assert!(matches!(t.list_blocked_ips().as_slice(), [(addr, 2, _)] if *addr == v4));
+            assert!(t.unblock_ip(first));
+            assert!(t.check_ip(second).is_ok());
+            assert!(!t.unblock_ip(second));
+        }
     }
 
     #[test]

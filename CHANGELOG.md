@@ -4,6 +4,16 @@
 (Linux/OpenWrt, Android, iOS, Windows и macOS). Бинарные артефакты публикуются во
 вкладке **GitHub Releases** (в git не коммитятся — см. `.gitignore`).
 
+## [0.8.9] — не выпущен
+
+### Русский
+
+- **Панель и сервер:** IPv4 и его запись в виде `::ffff:IPv4` учитываются одинаково в правилах доступа, списке доверенных прокси, лимитах подключений и блокировках. [#257](https://github.com/litvinovtd/qeli/issues/257)
+
+### English
+
+- **Panel and server:** IPv4 and its `::ffff:IPv4` form now match the same access rules, trusted proxies, connection limits and lockouts. [#257](https://github.com/litvinovtd/qeli/issues/257)
+
 ## [0.8.8] — не выпущен
 
 ### Русский

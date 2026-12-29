@@ -435,12 +435,20 @@ async fn csrf_same_origin(
 /// True if `ip` matches any entry in `list` (each a CIDR like `1.2.3.0/24` or a
 /// bare IP). Used by the panel's source-IP allowlist.
 fn ip_allowed(ip: IpAddr, list: &[String]) -> bool {
+    let ip = ip.to_canonical();
     list.iter().any(|e| {
         let e = e.trim();
         if let Ok(net) = e.parse::<ipnet::IpNet>() {
-            net.contains(&ip)
+            match (net, ip) {
+                // Only an explicit subnet inside ::ffff:0:0/96 denotes IPv4.
+                // In particular, never extend a trusted IPv6 ::/0 to IPv4.
+                (ipnet::IpNet::V6(v6), IpAddr::V4(v4)) => {
+                    v6.prefix_len() >= 96 && v6.contains(&v4.to_ipv6_mapped())
+                }
+                _ => net.contains(&ip),
+            }
         } else if let Ok(single) = e.parse::<IpAddr>() {
-            single == ip
+            single.to_canonical() == ip
         } else {
             false
         }
@@ -468,6 +476,7 @@ pub(crate) fn effective_client_ip(
     peer: std::net::IpAddr,
     trusted_proxies: &[String],
 ) -> std::net::IpAddr {
+    let peer = peer.to_canonical();
     if trusted_proxies.is_empty() || !ip_allowed(peer, trusted_proxies) {
         return peer;
     }
@@ -481,7 +490,7 @@ pub(crate) fn effective_client_ip(
             return peer;
         };
         if !ip_allowed(ip, trusted_proxies) {
-            return ip;
+            return ip.to_canonical();
         }
     }
     // Every hop was a trusted proxy (or the header was empty): nothing identifies the
@@ -1087,6 +1096,59 @@ mod tests {
         assert!(!v.contains(&"1.2.3.4:9443:8080".to_string()));
         // blank entry added nothing extra
         assert_eq!(v.iter().filter(|s| s.is_empty()).count(), 0);
+    }
+
+    #[test]
+    fn mapped_ips_match_explicit_rules_without_extending_ipv6_trust() {
+        let matches =
+            |ip: &str, rule: &str| super::ip_allowed(ip.parse().unwrap(), &[rule.to_owned()]);
+        for ip in ["192.0.2.1", "::ffff:192.0.2.1"] {
+            for rule in [
+                "192.0.2.1",
+                "192.0.2.0/24",
+                "::ffff:c000:201",
+                "::ffff:192.0.2.0/120",
+                "::ffff:0:0/96",
+            ] {
+                assert!(matches(ip, rule), "{ip} vs {rule}");
+            }
+            for rule in [
+                "::/0",
+                "::ffff:0:0/95",
+                "::ffff:192.0.2.2/128",
+                "192.0.3.0/24",
+            ] {
+                assert!(!matches(ip, rule), "{ip} vs {rule}");
+            }
+        }
+        assert!(matches("2001:db8::1", "2001:db8::/32"));
+        assert!(!matches("::192.0.2.1", "192.0.2.1"));
+        assert!(!matches("::1", "0.0.0.0/0"));
+    }
+
+    #[test]
+    fn mapped_proxy_and_forwarded_hops_keep_the_same_trust_boundary() {
+        let proxy = "::ffff:10.0.0.2".parse().unwrap();
+        let v4 = "10.0.0.2".parse::<std::net::IpAddr>().unwrap();
+        let trusted = ["10.0.0.2".to_owned(), "198.51.100.0/24".to_owned()];
+        let mut h = HeaderMap::new();
+        assert_eq!(effective_client_ip(&h, proxy, &trusted), v4);
+        h.insert("x-forwarded-proto", "https".parse().unwrap());
+        h.insert(
+            "x-forwarded-for",
+            "192.0.2.5, ::ffff:203.0.113.9, ::ffff:198.51.100.7"
+                .parse()
+                .unwrap(),
+        );
+        assert!(super::forwarded_https(&h, proxy, &trusted));
+        assert_eq!(
+            effective_client_ip(&h, proxy, &trusted).to_string(),
+            "203.0.113.9"
+        );
+        assert_eq!(effective_client_ip(&h, proxy, &[]), v4);
+        assert!(!super::forwarded_https(&h, proxy, &["::/0".into()]));
+        h.insert("x-forwarded-for", "192.0.2.5, bad-hop".parse().unwrap());
+        assert_eq!(effective_client_ip(&h, proxy, &trusted), v4);
     }
 
     #[test]
